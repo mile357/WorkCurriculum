@@ -1,10 +1,9 @@
 """WorkCurriculum HTTP server (Python 3 stdlib ThreadingHTTPServer).
 
 Routing is a declarative table of `Route(method, pattern, handler, policy)` entries.
-Each route's `policy` declares its authentication requirement (`public`, `session`,
-`admin`) and is enforced centrally before the handler runs, so Phase 1's
-`lc_engine/authz.py` can hang subject-scoped, deny-by-default checks off the same
-metadata instead of scattered `role == "admin"` branches.
+Each route's `policy` declares its authentication & capability requirement
+(`public`, `session`, `curriculum`, `admin`), enforced centrally before the handler
+runs, with subject-scoped checks delegated to `lc_engine/authz.py`.
 """
 
 from __future__ import annotations
@@ -31,9 +30,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Pattern, Tuple
 
-from lc_engine.auth import (
-    SESSION_COOKIE_NAME,
-    SESSION_TTL_DAYS,
+from lc_engine import authz
+from lc_engine.audit_log import list_security_events, record_security_event
+from lc_engine.db import DB_LOCK, get_connection, init_db, utc_now_iso
+from lc_engine.errors import (
     AppError,
     AuthError,
     ForbiddenError,
@@ -41,38 +41,69 @@ from lc_engine.auth import (
     RateLimitError,
     UnsupportedMediaTypeError,
     ValidationError,
-    bootstrap_admin,
-    create_user,
-    delete_user,
-    get_bootstrap_status,
-    get_session_user,
-    login_user,
-    logout_session,
-    restore_user,
-    update_user,
-    update_user_preferences,
-    verify_user_pin,
 )
-from lc_engine.db import DB_LOCK, get_connection, init_db
 from lc_engine.graph import get_quiz_schema_version
+from lc_engine.identity import (
+    SESSION_COOKIE_NAME_DEV,
+    SESSION_COOKIE_NAME_HTTPS,
+    begin_totp_setup,
+    bootstrap_super_admin,
+    change_own_password,
+    complete_oidc_callback,
+    disable_totp,
+    enable_totp,
+    ensure_setup_token,
+    extract_client_ip,
+    get_local_auth_mode,
+    get_oidc_config,
+    get_session_absolute_hours,
+    get_session_user,
+    is_oidc_enabled,
+    login_with_password,
+    revoke_all_user_sessions,
+    revoke_session,
+    start_oidc_login,
+    verify_mfa_challenge,
+)
 from lc_engine.ledger import (
     acknowledge_celebrations,
     build_learner_state,
+    build_team_view,
+    cancel_signoff_request,
     commit_rollback,
+    create_signoff_request,
     get_active_skill_ids,
     get_audit_log,
     get_latest_placement_submission,
     grant_endorsement,
     list_admin_users_with_stats,
     list_pending_placements,
+    list_signoff_requests,
     preview_rollback,
+    resolve_signoff_request,
     review_placement_submission,
+    search_people,
     set_user_tree_visibility,
     submit_placement_quiz,
     toggle_active_skill,
     undo_rollback,
 )
 from lc_engine.logging_setup import log_access, log_event, log_exception, new_request_id
+from lc_engine.org import (
+    _UNSET,
+    archive_user,
+    create_user,
+    create_visibility_grant,
+    get_ancestor_ids,
+    import_users_csv,
+    list_visibility_grants,
+    purge_archived_user,
+    restore_user,
+    revoke_visibility_grant,
+    set_mentor_listing_opt_in,
+    update_user,
+    update_user_preferences,
+)
 from lc_engine.packs import create_custom_skill, get_packs_dir, load_catalog, save_override, set_pack_disabled
 from lc_engine.sync import (
     apply_github_sync,
@@ -124,7 +155,7 @@ MIME_OVERRIDES = {
 
 
 def discover_themes(themes_dir: Path = THEMES_DIR) -> List[Dict[str, Any]]:
-    """Auto-discover public/themes/*/theme.json matching HeyJournal contract."""
+    """Auto-discover public/themes/*/theme.json."""
     if not themes_dir.is_dir():
         return []
     themes: List[Dict[str, Any]] = []
@@ -153,9 +184,32 @@ def discover_themes(themes_dir: Path = THEMES_DIR) -> List[Dict[str, Any]]:
     return themes
 
 
-def compute_default_view(user: Dict[str, Any], active_skill_count: int) -> str:
-    if user.get("role") == "admin":
-        return "admin"
+def _count_incoming_requests(conn: sqlite3.Connection, user_id: int) -> int:
+    now = utc_now_iso()
+    with DB_LOCK:
+        row = conn.execute(
+            """
+            SELECT COUNT(*)
+            FROM signoff_requests sr
+            JOIN users lu ON lu.id = sr.learner_id
+            WHERE sr.approver_id = ? AND sr.status = 'pending' AND sr.expires_at > ?
+              AND lu.archived_at IS NULL
+            """,
+            (int(user_id), now),
+        ).fetchone()
+    return int(row[0]) if row is not None else 0
+
+
+def compute_default_view(
+    user: Dict[str, Any], active_skill_count: int, incoming_request_count: int = 0
+) -> str:
+    if (
+        user.get("has_reports")
+        or user.get("is_super_admin")
+        or user.get("can_author_curricula")
+        or incoming_request_count > 0
+    ):
+        return "team"
     return "home" if active_skill_count > 0 else "tree"
 
 
@@ -188,6 +242,7 @@ def _max_concurrent_requests() -> int:
 
 AUTH_PUBLIC = "public"
 AUTH_SESSION = "session"
+AUTH_CURRICULUM = "curriculum"
 AUTH_ADMIN = "admin"
 
 _PARAM_RE = re.compile(r"\{([a-z_][a-z0-9_]*)(?::(int|str))?\}")
@@ -195,13 +250,7 @@ _PARAM_RE = re.compile(r"\{([a-z_][a-z0-9_]*)(?::(int|str))?\}")
 
 @dataclass(frozen=True)
 class Route:
-    """One API endpoint: `(method, pattern, handler, policy)`.
-
-    `pattern` is the loggable route template (`/api/admin/users/{user_id:int}`); the
-    access log records `template` (converters stripped), never the raw path.
-    `policy` is declarative metadata: `auth` is enforced centrally today; Phase 1's
-    `authz.py` will add subject scoping (e.g. `subject_from`) on the same dict.
-    """
+    """One API endpoint: `(method, pattern, handler, policy)`."""
 
     method: str
     pattern: str
@@ -247,51 +296,72 @@ def _r(method: str, pattern: str, handler: str, auth: str, **policy: Any) -> Rou
 
 
 ROUTES: Tuple[Route, ...] = (
-    # --- Health, Auth & Themes ---
+    # --- Health, Themes & Auth ---
     _r("GET", "/api/health", "h_health", AUTH_PUBLIC),
     _r("GET", "/api/themes", "h_themes", AUTH_PUBLIC),
     _r("GET", "/api/auth/bootstrap-status", "h_bootstrap_status", AUTH_PUBLIC),
     _r("POST", "/api/auth/bootstrap", "h_bootstrap", AUTH_PUBLIC),
     _r("POST", "/api/auth/login", "h_login", AUTH_PUBLIC),
+    _r("POST", "/api/auth/mfa/verify", "h_mfa_verify", AUTH_PUBLIC),
+    _r("GET", "/api/auth/oidc/login", "h_oidc_login", AUTH_PUBLIC),
+    _r("GET", "/api/auth/oidc/callback", "h_oidc_callback", AUTH_PUBLIC),
     _r("POST", "/api/auth/logout", "h_logout", AUTH_PUBLIC),
+    _r("POST", "/api/auth/logout-all", "h_logout_all", AUTH_SESSION),
     _r("GET", "/api/auth/me", "h_me", AUTH_SESSION),
+    # --- Account Preferences & Security ---
     _r("PUT", "/api/me/preferences", "h_me_preferences", AUTH_SESSION),
-    # --- Learner State, Focus Skills & Endorsements ---
+    _r("PUT", "/api/me/mentor-opt-in", "h_me_mentor_opt_in", AUTH_SESSION),
+    _r("PUT", "/api/me/password", "h_me_password", AUTH_SESSION),
+    _r("GET", "/api/me/mfa/totp", "h_me_totp_get", AUTH_SESSION),
+    _r("POST", "/api/me/mfa/totp", "h_me_totp_enable", AUTH_SESSION),
+    _r("DELETE", "/api/me/mfa/totp", "h_me_totp_disable", AUTH_SESSION),
+    # --- Learner State, Team, Search, Sign-Off Requests & Endorsements ---
     _r("GET", "/api/state", "h_state", AUTH_SESSION, subject_from="query:learner_id"),
+    _r("GET", "/api/team", "h_team", AUTH_SESSION, subject_from="query:root"),
+    _r("GET", "/api/people/search", "h_people_search", AUTH_SESSION),
     _r("POST", "/api/me/celebrations/ack", "h_celebrations_ack", AUTH_SESSION),
     _r("POST", "/api/active-skills/toggle", "h_active_toggle", AUTH_SESSION),
     _r("PUT", "/api/me/trees", "h_me_trees", AUTH_SESSION, subject_from="body:learner_id"),
     _r("POST", "/api/endorsements", "h_endorse", AUTH_SESSION, subject_from="body:learner_id"),
+    _r("POST", "/api/signoff-requests", "h_signoff_create", AUTH_SESSION),
+    _r("GET", "/api/signoff-requests", "h_signoff_list", AUTH_SESSION),
+    _r("POST", "/api/signoff-requests/{request_id:int}/resolve", "h_signoff_resolve", AUTH_SESSION),
+    _r("DELETE", "/api/signoff-requests/{request_id:int}", "h_signoff_cancel", AUTH_SESSION),
     # --- Knowledge Checks (Placement Quizzes, strict 2.0 cap) ---
     _r("GET", "/api/domains/{domain_id}/quiz", "h_quiz_get", AUTH_SESSION, subject_from="query:learner_id"),
     _r("POST", "/api/domains/{domain_id}/quiz/submit", "h_quiz_submit", AUTH_SESSION, subject_from="body:learner_id"),
-    _r("GET", "/api/admin/placements", "h_placements_list", AUTH_ADMIN),
-    _r("POST", "/api/admin/placements/{submission_id:int}/review", "h_placement_review", AUTH_ADMIN),
-    # --- Admin: Backup & Users ---
+    _r("GET", "/api/admin/placements", "h_placements_list", AUTH_SESSION),
+    _r("POST", "/api/admin/placements/{submission_id:int}/review", "h_placement_review", AUTH_SESSION),
+    # --- Super Admin: Backup, Users, Grants, Security Events, Audit & Rollbacks ---
     _r("GET", "/api/admin/backup", "h_backup", AUTH_ADMIN),
     _r("GET", "/api/admin/users", "h_users_list", AUTH_ADMIN),
     _r("POST", "/api/admin/users", "h_users_create", AUTH_ADMIN),
+    _r("POST", "/api/admin/users/import-csv", "h_users_import_csv", AUTH_ADMIN),
     _r("PUT", "/api/admin/users/{user_id:int}", "h_users_update", AUTH_ADMIN),
     _r("DELETE", "/api/admin/users/{user_id:int}", "h_users_archive", AUTH_ADMIN),
     _r("POST", "/api/admin/users/{user_id:int}/restore", "h_users_restore", AUTH_ADMIN),
-    # --- Admin: Audit & Rollbacks ---
+    _r("POST", "/api/admin/users/{user_id:int}/purge", "h_users_purge", AUTH_ADMIN),
+    _r("GET", "/api/admin/visibility-grants", "h_grants_list", AUTH_ADMIN),
+    _r("POST", "/api/admin/visibility-grants", "h_grants_create", AUTH_ADMIN),
+    _r("DELETE", "/api/admin/visibility-grants/{grant_id:int}", "h_grants_revoke", AUTH_ADMIN),
+    _r("GET", "/api/admin/security-events", "h_security_events", AUTH_ADMIN),
     _r("GET", "/api/admin/audit", "h_audit", AUTH_ADMIN),
     _r("POST", "/api/admin/rollbacks/preview", "h_rollback_preview", AUTH_ADMIN),
     _r("POST", "/api/admin/rollbacks", "h_rollback_commit", AUTH_ADMIN),
     _r("POST", "/api/admin/rollbacks/{batch_id:int}/undo", "h_rollback_undo", AUTH_ADMIN),
-    # --- Admin: Curriculum Customization & GitHub Sync ---
-    _r("GET", "/api/admin/curriculum", "h_curriculum", AUTH_ADMIN),
-    _r("PUT", "/api/admin/curriculum/override", "h_curriculum_override", AUTH_ADMIN),
-    _r("POST", "/api/admin/curriculum/custom-skill", "h_custom_skill", AUTH_ADMIN),
-    _r("GET", "/api/admin/sync/sources", "h_sync_sources_list", AUTH_ADMIN),
-    _r("POST", "/api/admin/sync/sources", "h_sync_sources_save", AUTH_ADMIN),
-    _r("POST", "/api/admin/sync/check-all", "h_sync_check_all", AUTH_ADMIN),
-    _r("POST", "/api/admin/sync/check", "h_sync_check", AUTH_ADMIN),
-    _r("POST", "/api/admin/sync/apply", "h_sync_apply", AUTH_ADMIN),
-    _r("POST", "/api/admin/packs/toggle", "h_packs_toggle", AUTH_ADMIN),
-    _r("POST", "/api/admin/packs/remove", "h_packs_remove", AUTH_ADMIN),
-    _r("POST", "/api/admin/sync/inspect-repo", "h_sync_inspect_repo", AUTH_ADMIN),
-    _r("POST", "/api/admin/sync/install-packs", "h_sync_install_packs", AUTH_ADMIN),
+    # --- Curriculum Authors (is_super_admin OR can_author_curricula) ---
+    _r("GET", "/api/admin/curriculum", "h_curriculum", AUTH_CURRICULUM),
+    _r("PUT", "/api/admin/curriculum/override", "h_curriculum_override", AUTH_CURRICULUM),
+    _r("POST", "/api/admin/curriculum/custom-skill", "h_custom_skill", AUTH_CURRICULUM),
+    _r("GET", "/api/admin/sync/sources", "h_sync_sources_list", AUTH_CURRICULUM),
+    _r("POST", "/api/admin/sync/sources", "h_sync_sources_save", AUTH_CURRICULUM),
+    _r("POST", "/api/admin/sync/check-all", "h_sync_check_all", AUTH_CURRICULUM),
+    _r("POST", "/api/admin/sync/check", "h_sync_check", AUTH_CURRICULUM),
+    _r("POST", "/api/admin/sync/apply", "h_sync_apply", AUTH_CURRICULUM),
+    _r("POST", "/api/admin/packs/toggle", "h_packs_toggle", AUTH_CURRICULUM),
+    _r("POST", "/api/admin/packs/remove", "h_packs_remove", AUTH_CURRICULUM),
+    _r("POST", "/api/admin/sync/inspect-repo", "h_sync_inspect_repo", AUTH_CURRICULUM),
+    _r("POST", "/api/admin/sync/install-packs", "h_sync_install_packs", AUTH_CURRICULUM),
 )
 
 
@@ -327,12 +397,7 @@ class RequestContext:
 
 
 class WorkCurriculumServer(ThreadingHTTPServer):
-    """Threaded HTTP server carrying the shared SQLite connection and a bounded worker pool.
-
-    A semaphore caps in-flight request threads at `WC_MAX_CONCURRENT_REQUESTS`
-    (default 64). Excess connections wait briefly for a slot and are then refused
-    with `503 Service Unavailable` + `Retry-After` instead of spawning unbounded threads.
-    """
+    """Threaded HTTP server carrying the shared SQLite connection and a bounded worker pool."""
 
     allow_reuse_address = True
     daemon_threads = True
@@ -440,16 +505,13 @@ class WorkCurriculumHandler(BaseHTTPRequestHandler):
             self.send_header("X-Request-Id", req_id)
 
     def log_request(self, code: Any = "-", size: Any = "-") -> None:
-        # Access lines are emitted by _finish_request with route templates only.
         return
 
-    def log_error(self, format: str, *args: Any) -> None:  # noqa: A002 - stdlib signature
-        # BaseHTTPRequestHandler error messages can embed the raw request line; log only the code.
+    def log_error(self, format: str, *args: Any) -> None:  # noqa: A002
         code = args[0] if args and isinstance(args[0], int) else None
         log_event("http_protocol_error", level="warning", status=code)
 
-    def log_message(self, format: str, *args: Any) -> None:  # noqa: A002 - stdlib signature
-        # Never forward raw request lines / query strings / client addresses to stderr.
+    def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
         log_event("http_server_message", level="info")
 
     # --- shared helpers -----------------------------------------------------------
@@ -463,6 +525,11 @@ class WorkCurriculumHandler(BaseHTTPRequestHandler):
     def _packs_dir(self) -> Optional[Path]:
         return self.server.packs_dir
 
+    def _client_ip(self) -> str:
+        hdrs = {k: v for k, v in self.headers.items()}
+        remote = self.client_address[0] if self.client_address else None
+        return extract_client_ip(hdrs, remote)
+
     def _read_cookie_token(self) -> Optional[str]:
         raw = self.headers.get("Cookie")
         if not raw:
@@ -472,8 +539,11 @@ class WorkCurriculumHandler(BaseHTTPRequestHandler):
             cookie.load(raw)
         except Exception:
             return None
-        morsel = cookie.get(SESSION_COOKIE_NAME)
-        return morsel.value if morsel is not None else None
+        for name in (SESSION_COOKIE_NAME_HTTPS, SESSION_COOKIE_NAME_DEV):
+            morsel = cookie.get(name)
+            if morsel is not None and morsel.value:
+                return morsel.value
+        return None
 
     def _current_user(self) -> Optional[Dict[str, Any]]:
         if not getattr(self, "_req_user_loaded", False):
@@ -487,10 +557,16 @@ class WorkCurriculumHandler(BaseHTTPRequestHandler):
             raise AuthError("Authentication required.")
         return user
 
+    def _require_curriculum_author(self) -> Dict[str, Any]:
+        user = self._require_auth()
+        if not authz.can_manage_curriculum(user):
+            raise ForbiddenError("Curriculum authoring permission required.")
+        return user
+
     def _require_admin(self) -> Dict[str, Any]:
         user = self._require_auth()
-        if user["role"] != "admin":
-            raise ForbiddenError("Admin role required.")
+        if not authz.can_admin_org(user):
+            raise ForbiddenError("Org Admin permission required.")
         return user
 
     def _enforce_policy(self, route: Route) -> Optional[Dict[str, Any]]:
@@ -500,21 +576,31 @@ class WorkCurriculumHandler(BaseHTTPRequestHandler):
             return None
         if auth_mode == AUTH_SESSION:
             return self._require_auth()
+        if auth_mode == AUTH_CURRICULUM:
+            return self._require_curriculum_author()
         return self._require_admin()
 
     def _verify_same_origin(self) -> None:
-        """Reject cross-origin browser mutations when an Origin header is supplied."""
+        """Reject cross-origin browser mutations via Origin / Sec-Fetch-Site checks."""
         origin = (self.headers.get("Origin") or "").strip()
-        if not origin:
+        public_origin = os.environ.get("WC_PUBLIC_ORIGIN", "").strip().rstrip("/").lower()
+        if origin:
+            if origin.lower() == "null":
+                raise ForbiddenError("Invalid request Origin.")
+            parsed = urllib.parse.urlparse(origin)
+            if parsed.scheme not in ("http", "https") or not parsed.netloc:
+                raise ForbiddenError("Invalid request Origin.")
+            if public_origin:
+                if f"{parsed.scheme}://{parsed.netloc}".lower() != public_origin:
+                    raise ForbiddenError("Cross-origin requests are not allowed.")
+                return
+            host = (self.headers.get("Host") or "").strip().lower()
+            if host and parsed.netloc.lower() != host:
+                raise ForbiddenError("Cross-origin requests are not allowed.")
             return
-        host = (self.headers.get("Host") or "").strip().lower()
-        if not host:
-            return
-        parsed = urllib.parse.urlparse(origin)
-        if parsed.scheme not in ("http", "https") or not parsed.netloc:
-            raise ForbiddenError("Invalid request Origin.")
-        if parsed.netloc.lower() != host:
-            raise ForbiddenError("Cross-origin requests are not allowed.")
+        sec_fetch = (self.headers.get("Sec-Fetch-Site") or "").strip().lower()
+        if sec_fetch and sec_fetch not in ("same-origin", "same-site", "none"):
+            raise ForbiddenError("Cross-site requests are not allowed.")
 
     def _read_json_body(self) -> Dict[str, Any]:
         raw_len = self.headers.get("Content-Length")
@@ -590,10 +676,22 @@ class WorkCurriculumHandler(BaseHTTPRequestHandler):
             except (BrokenPipeError, ConnectionResetError):
                 pass
 
+    def _send_redirect(
+        self, location: str, extra_headers: Optional[List[Tuple[str, str]]] = None
+    ) -> None:
+        self.send_response(302)
+        self.send_header("Location", location)
+        self.send_header("Cache-Control", "no-store")
+        self._send_security_headers()
+        if extra_headers:
+            for k, v in extra_headers:
+                self.send_header(k, v)
+        self.end_headers()
+
     def _build_admin_backup_zip(self) -> Tuple[bytes, str]:
         """Create a consistent SQLite backup + local custom packs (`local-custom/`) zip archive."""
         conn = self._conn()
-        packs_root = get_packs_dir(self._packs_dir())  # writable (packs-local) dir
+        packs_root = get_packs_dir(self._packs_dir())
         tmp_dir = Path(tempfile.mkdtemp(prefix="wc_backup_"))
         try:
             backup_db_path = tmp_dir / BACKUP_DB_ARCNAME
@@ -629,23 +727,45 @@ class WorkCurriculumHandler(BaseHTTPRequestHandler):
         for env_name in ("WC_SECURE_COOKIES", "LC_SECURE_COOKIES"):
             if os.environ.get(env_name, "").strip().lower() in ("1", "true", "yes"):
                 return True
-        forwarded_proto = (self.headers.get("X-Forwarded-Proto") or "").split(",")[0].strip().lower()
-        return forwarded_proto == "https"
+        public_origin = os.environ.get("WC_PUBLIC_ORIGIN", "").strip().lower()
+        if public_origin.startswith("https://"):
+            return True
+        if os.environ.get("TRUST_PROXY", "").strip().lower() in ("1", "true", "yes", "on"):
+            forwarded_proto = (self.headers.get("X-Forwarded-Proto") or "").split(",")[0].strip().lower()
+            return forwarded_proto == "https"
+        return False
 
     def _session_cookie_header(self, token: str) -> Tuple[str, str]:
-        max_age = SESSION_TTL_DAYS * 86400
-        secure_attr = "; Secure" if self._use_secure_cookie() else ""
+        secure = self._use_secure_cookie()
+        name = SESSION_COOKIE_NAME_HTTPS if secure else SESSION_COOKIE_NAME_DEV
+        max_age = get_session_absolute_hours() * 3600
+        secure_attr = "; Secure" if secure else ""
         return (
             "Set-Cookie",
-            f"{SESSION_COOKIE_NAME}={token}; HttpOnly; SameSite=Lax; Path=/; Max-Age={max_age}{secure_attr}",
+            f"{name}={token}; HttpOnly; SameSite=Lax; Path=/; Max-Age={max_age}{secure_attr}",
         )
 
-    def _clear_cookie_header(self) -> Tuple[str, str]:
-        secure_attr = "; Secure" if self._use_secure_cookie() else ""
-        return (
-            "Set-Cookie",
-            f"{SESSION_COOKIE_NAME}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0{secure_attr}",
-        )
+    def _clear_cookie_headers(self) -> List[Tuple[str, str]]:
+        secure = self._use_secure_cookie()
+        headers = [
+            ("Set-Cookie", f"{SESSION_COOKIE_NAME_DEV}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0")
+        ]
+        if secure:
+            headers.append(
+                (
+                    "Set-Cookie",
+                    f"{SESSION_COOKIE_NAME_HTTPS}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0; Secure",
+                )
+            )
+        return headers
+
+    def _oidc_redirect_uri(self) -> str:
+        cfg = get_oidc_config()
+        if cfg["public_origin"]:
+            return f"{cfg['public_origin']}/api/auth/oidc/callback"
+        scheme = "https" if self._use_secure_cookie() else "http"
+        host = (self.headers.get("Host") or "127.0.0.1:8080").strip()
+        return f"{scheme}://{host}/api/auth/oidc/callback"
 
     def _handle_exception(self, exc: Exception) -> None:
         if isinstance(exc, RateLimitError):
@@ -708,7 +828,6 @@ class WorkCurriculumHandler(BaseHTTPRequestHandler):
             self._finish_request()
 
     def _dispatch_api(self, method: str, path: str, query_str: str) -> None:
-        # Normalize trailing slashes on /api/* routes (e.g. "/api/state/" -> "/api/state").
         norm_path = path.rstrip("/") or "/"
         route, params = resolve_route(method, norm_path)
         if route is None:
@@ -768,21 +887,47 @@ class WorkCurriculumHandler(BaseHTTPRequestHandler):
 
     # --- shared subject resolution --------------------------------------------------
 
-    def _resolve_subject_id(self, user: Dict[str, Any], requested: Optional[int], action: str) -> int:
-        """Phase 0 subject rule: self, or any learner when the viewer is an Admin.
-
-        (Phase 1 replaces this with `authz.can_view(viewer, subject)` subtree scoping.)
-        """
-        if requested is not None and requested != user["id"]:
-            if user["role"] != "admin":
-                raise ForbiddenError(f"Only admins can {action}.")
-            return requested
-        return user["id"]
+    def _resolve_view_subject_id(
+        self, conn: sqlite3.Connection, viewer: Dict[str, Any], requested: Optional[int]
+    ) -> int:
+        if requested is None or int(requested) == int(viewer["id"]):
+            return int(viewer["id"])
+        target = int(requested)
+        if not authz.can_view_progress(conn, viewer, target):
+            raise ForbiddenError("You do not have permission to view this person's progress.")
+        return target
 
     def _catalog(self, ctx: RequestContext, include_disabled: bool = False) -> Dict[str, Any]:
         return load_catalog(ctx.conn, packs_dir=ctx.packs_dir, include_disabled=include_disabled)
 
-    # --- Health, Auth & Themes ----------------------------------------------------
+    def _enriched_me_user(self, conn: sqlite3.Connection, user: Dict[str, Any]) -> Dict[str, Any]:
+        out = dict(user)
+        out["incoming_request_count"] = _count_incoming_requests(conn, int(user["id"]))
+        visible = authz.visible_subject_ids(conn, user) - {int(user["id"])}
+        if visible:
+            placeholders = ",".join("?" for _ in visible)
+            with DB_LOCK:
+                row = conn.execute(
+                    f"""
+                    SELECT COUNT(*)
+                    FROM placement_submissions p
+                    JOIN users u ON u.id = p.learner_id
+                    WHERE p.status = 'pending' AND u.archived_at IS NULL
+                      AND p.learner_id IN ({placeholders})
+                    """,
+                    tuple(sorted(visible)),
+                ).fetchone()
+            out["pending_placements_count"] = int(row[0]) if row is not None else 0
+        else:
+            out["pending_placements_count"] = 0
+        out["mfa_setup_recommended"] = bool(
+            out.get("is_super_admin")
+            and out.get("has_local_credentials")
+            and not out.get("totp_enabled")
+        )
+        return out
+
+    # --- Health, Themes & Auth ----------------------------------------------------
 
     def h_health(self, ctx: RequestContext) -> None:
         with DB_LOCK:
@@ -793,59 +938,149 @@ class WorkCurriculumHandler(BaseHTTPRequestHandler):
         self._send_json(200, {"themes": discover_themes(self._public_dir() / "themes")})
 
     def h_bootstrap_status(self, ctx: RequestContext) -> None:
-        self._send_json(200, get_bootstrap_status(ctx.conn, catalog=self._catalog(ctx)))
+        with DB_LOCK:
+            count = ctx.conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]
+        if count == 0:
+            ensure_setup_token(ctx.conn, print_banner=True)
+        self._send_json(
+            200,
+            {
+                "needs_setup": count == 0,
+                "oidc_enabled": is_oidc_enabled(),
+                "local_auth_mode": get_local_auth_mode(),
+            },
+        )
 
     def h_bootstrap(self, ctx: RequestContext) -> None:
         body = self._read_json_body()
-        user, token = bootstrap_admin(ctx.conn, body.get("name"), body.get("pin"))
+        user, token = bootstrap_super_admin(
+            ctx.conn,
+            setup_token=body.get("setup_token"),
+            display_name=body.get("display_name") or body.get("name"),
+            username=body.get("username"),
+            password=body.get("password"),
+            email=body.get("email"),
+        )
         self._req_user = user
+        enriched = self._enriched_me_user(ctx.conn, user)
         self._send_json(
             201,
-            {"user": user, "active_skill_count": 0, "default_view": "admin"},
+            {
+                "user": enriched,
+                "active_skill_count": 0,
+                "default_view": compute_default_view(enriched, 0, 0),
+                "mfa_setup_recommended": True,
+            },
             extra_headers=[self._session_cookie_header(token)],
         )
 
     def h_login(self, ctx: RequestContext) -> None:
         body = self._read_json_body()
-        user, token = login_user(
+        res = login_with_password(
             ctx.conn,
-            user_id=body.get("user_id"),
-            name=body.get("name"),
-            pin=body.get("pin", ""),
+            username=body.get("username"),
+            password=body.get("password"),
+            client_ip=self._client_ip(),
         )
+        if res.get("mfa_required"):
+            self._send_json(200, {"mfa_required": True, "mfa_token": res["mfa_token"]})
+            return
+        revoke_session(ctx.conn, self._read_cookie_token())
+        user = res["user"]
+        token = res["session_token"]
         self._req_user = user
+        enriched = self._enriched_me_user(ctx.conn, user)
         active_count = len(get_active_skill_ids(ctx.conn, user["id"]))
         self._send_json(
             200,
             {
-                "user": user,
+                "user": enriched,
                 "active_skill_count": active_count,
-                "default_view": compute_default_view(user, active_count),
+                "mfa_setup_recommended": enriched["mfa_setup_recommended"],
+                "default_view": compute_default_view(
+                    enriched, active_count, enriched["incoming_request_count"]
+                ),
+                "mfa_setup_recommended": bool(res.get("mfa_setup_recommended", False)),
             },
             extra_headers=[self._session_cookie_header(token)],
         )
 
-    def h_logout(self, ctx: RequestContext) -> None:
-        logout_session(ctx.conn, self._read_cookie_token())
-        self._send_json(200, {"ok": True}, extra_headers=[self._clear_cookie_header()])
-
-    def h_me(self, ctx: RequestContext) -> None:
-        user = ctx.user
-        assert user is not None
+    def h_mfa_verify(self, ctx: RequestContext) -> None:
+        body = self._read_json_body()
+        user, token = verify_mfa_challenge(
+            ctx.conn,
+            mfa_token=body.get("mfa_token"),
+            code=body.get("code"),
+            client_ip=self._client_ip(),
+        )
+        revoke_session(ctx.conn, self._read_cookie_token())
+        self._req_user = user
+        enriched = self._enriched_me_user(ctx.conn, user)
         active_count = len(get_active_skill_ids(ctx.conn, user["id"]))
         self._send_json(
             200,
             {
-                "user": user,
+                "user": enriched,
+                "active_skill_count": active_count,
+                "mfa_setup_recommended": enriched["mfa_setup_recommended"],
+                "default_view": compute_default_view(
+                    enriched, active_count, enriched["incoming_request_count"]
+                ),
+            },
+            extra_headers=[self._session_cookie_header(token)],
+        )
+
+    def h_oidc_login(self, ctx: RequestContext) -> None:
+        auth_url = start_oidc_login(ctx.conn, self._oidc_redirect_uri())
+        self._send_redirect(auth_url)
+
+    def h_oidc_callback(self, ctx: RequestContext) -> None:
+        code = ctx.q("code") or ""
+        state = ctx.q("state") or ""
+        user, token = complete_oidc_callback(
+            ctx.conn,
+            code=code,
+            state=state,
+            redirect_uri=self._oidc_redirect_uri(),
+        )
+        revoke_session(ctx.conn, self._read_cookie_token())
+        self._req_user = user
+        self._send_redirect("/", extra_headers=[self._session_cookie_header(token)])
+
+    def h_logout(self, ctx: RequestContext) -> None:
+        revoke_session(ctx.conn, self._read_cookie_token())
+        self._send_json(200, {"ok": True}, extra_headers=self._clear_cookie_headers())
+
+    def h_logout_all(self, ctx: RequestContext) -> None:
+        user = ctx.user
+        assert user is not None
+        revoke_all_user_sessions(ctx.conn, user["id"])
+        record_security_event(ctx.conn, "logout_all", actor_id=user["id"], subject_id=user["id"])
+        self._send_json(200, {"ok": True}, extra_headers=self._clear_cookie_headers())
+
+    def h_me(self, ctx: RequestContext) -> None:
+        user = ctx.user
+        assert user is not None
+        enriched = self._enriched_me_user(ctx.conn, user)
+        active_count = len(get_active_skill_ids(ctx.conn, user["id"]))
+        self._send_json(
+            200,
+            {
+                "user": enriched,
                 "preferences": {
-                    "themeId": user["themeId"],
-                    "theme": user["theme"],
-                    "accentColor": user["accentColor"],
+                    "themeId": enriched["themeId"],
+                    "theme": enriched["theme"],
+                    "accentColor": enriched["accentColor"],
                 },
                 "active_skill_count": active_count,
-                "default_view": compute_default_view(user, active_count),
+                "mfa_setup_recommended": enriched["mfa_setup_recommended"],
+                "default_view": compute_default_view(
+                    enriched, active_count, enriched["incoming_request_count"]
+                ),
             },
         )
+
+    # --- Account Preferences & Security -------------------------------------------
 
     def h_me_preferences(self, ctx: RequestContext) -> None:
         user = ctx.user
@@ -870,22 +1105,84 @@ class WorkCurriculumHandler(BaseHTTPRequestHandler):
             },
         )
 
-    # --- Learner State, Focus Skills & Endorsements --------------------------------
+    def h_me_mentor_opt_in(self, ctx: RequestContext) -> None:
+        user = ctx.user
+        assert user is not None
+        body = self._read_json_body()
+        updated = set_mentor_listing_opt_in(ctx.conn, user["id"], body.get("opt_in"))
+        self._send_json(
+            200,
+            {"user": updated, "mentor_listing_opt_in": updated["mentor_listing_opt_in"]},
+        )
+
+    def h_me_password(self, ctx: RequestContext) -> None:
+        user = ctx.user
+        assert user is not None
+        body = self._read_json_body()
+        change_own_password(
+            ctx.conn,
+            user["id"],
+            current_password=body.get("current_password"),
+            new_password=body.get("new_password"),
+            keep_session_token=self._read_cookie_token(),
+        )
+        self._send_json(200, {"ok": True})
+
+    def h_me_totp_get(self, ctx: RequestContext) -> None:
+        user = ctx.user
+        assert user is not None
+        if str(ctx.q("setup") or "").lower() in ("1", "true", "yes"):
+            self._send_json(200, begin_totp_setup(ctx.conn, user["id"]))
+            return
+        self._send_json(200, {"totp_enabled": bool(user.get("totp_enabled"))})
+
+    def h_me_totp_enable(self, ctx: RequestContext) -> None:
+        user = ctx.user
+        assert user is not None
+        body = self._read_json_body()
+        codes = enable_totp(ctx.conn, user["id"], body.get("secret"), body.get("code"))
+        self._send_json(200, {"ok": True, "totp_enabled": True, "recovery_codes": codes})
+
+    def h_me_totp_disable(self, ctx: RequestContext) -> None:
+        user = ctx.user
+        assert user is not None
+        body = self._read_json_body()
+        disable_totp(ctx.conn, user["id"], body.get("password"), body.get("code"))
+        self._send_json(200, {"ok": True, "totp_enabled": False})
+
+    # --- Learner State, Team, Search, Sign-Off Requests & Endorsements ------------
 
     def h_state(self, ctx: RequestContext) -> None:
         user = ctx.user
         assert user is not None
-        target_id = self._resolve_subject_id(
-            user, _parse_optional_int(ctx.q("learner_id"), "learner_id"), "inspect another learner's state"
+        target_id = self._resolve_view_subject_id(
+            ctx.conn, user, _parse_optional_int(ctx.q("learner_id"), "learner_id")
         )
         state = build_learner_state(
             ctx.conn,
             target_id,
             self._catalog(ctx),
+            viewer=user,
             include_approvers=True,
-            viewer_is_self=(target_id == user["id"]),
         )
         self._send_json(200, state)
+
+    def h_team(self, ctx: RequestContext) -> None:
+        user = ctx.user
+        assert user is not None
+        root_id = _parse_optional_int(ctx.q("root"), "root")
+        team_data = build_team_view(ctx.conn, user, root_id, self._catalog(ctx))
+        self._send_json(200, team_data)
+
+    def h_people_search(self, ctx: RequestContext) -> None:
+        user = ctx.user
+        assert user is not None
+        scope = ctx.q("scope") or "subtree"
+        q = ctx.q("q") or ""
+        skill_id = ctx.q("skill_id")
+        cat = self._catalog(ctx) if scope.strip().lower() == "mentors" else None
+        people = search_people(ctx.conn, user, query=q, scope=scope, skill_id=skill_id, catalog=cat)
+        self._send_json(200, {"people": people})
 
     def h_celebrations_ack(self, ctx: RequestContext) -> None:
         user = ctx.user
@@ -913,9 +1210,13 @@ class WorkCurriculumHandler(BaseHTTPRequestHandler):
         user = ctx.user
         assert user is not None
         body = self._read_json_body()
-        target_id = self._resolve_subject_id(
-            user, _parse_optional_int(body.get("learner_id"), "learner_id"), "update another learner's skill trees"
-        )
+        req_lid = _parse_optional_int(body.get("learner_id"), "learner_id")
+        if req_lid is not None and int(req_lid) != int(user["id"]):
+            target_id = int(req_lid)
+            if not (user.get("is_super_admin") or user["id"] in get_ancestor_ids(ctx.conn, target_id)):
+                raise ForbiddenError("Only a Line Manager or Org Admin can update another person's visible trees.")
+        else:
+            target_id = int(user["id"])
         result = set_user_tree_visibility(
             ctx.conn,
             target_id,
@@ -929,36 +1230,70 @@ class WorkCurriculumHandler(BaseHTTPRequestHandler):
         user = ctx.user
         assert user is not None
         body = self._read_json_body()
-        target_learner_id = _parse_int_param(body.get("learner_id", user["id"]), "learner_id")
+        if body.get("learner_id") is None:
+            raise ValidationError("learner_id is required.")
+        target_learner_id = _parse_int_param(body.get("learner_id"), "learner_id")
         skill_id = body.get("skill_id", "")
-        approver_id_raw = body.get("approver_id")
-        approver_pin = body.get("approver_pin")
-
-        if approver_pin is not None and str(approver_pin) != "":
-            if approver_id_raw is None:
-                raise ValidationError("approver_id is required when approver_pin is provided.")
-            approver = verify_user_pin(ctx.conn, _parse_int_param(approver_id_raw, "approver_id"), str(approver_pin))
-            approver_id = approver["id"]
-        elif user["role"] == "admin" and (
-            approver_id_raw is None or _parse_int_param(approver_id_raw, "approver_id") == user["id"]
-        ):
-            approver_id = user["id"]
-        else:
-            raise AuthError("Approver PIN is required for inline sign-off.")
 
         catalog = self._catalog(ctx)
-        endorsement = grant_endorsement(ctx.conn, target_learner_id, skill_id, body.get("level"), approver_id, catalog)
-        state = build_learner_state(ctx.conn, target_learner_id, catalog, include_approvers=True)
-        updated_skill = next((s for s in state["skills"] if s["id"] == skill_id), None)
-        self._send_json(
-            201,
-            {
-                "endorsement": endorsement,
-                "skill": updated_skill,
-                "progress_summary": state["progress_summary"],
-                "eligible_approvers_by_skill": state["eligible_approvers_by_skill"],
-            },
+        endorsement = grant_endorsement(
+            ctx.conn, target_learner_id, skill_id, body.get("level"), user["id"], catalog
         )
+        can_view_full = authz.can_view_progress(ctx.conn, user, target_learner_id)
+        state = build_learner_state(
+            ctx.conn,
+            target_learner_id,
+            catalog,
+            viewer=user,
+            include_approvers=can_view_full,
+        )
+        updated_skill = next((s for s in state["skills"] if s["id"] == skill_id), None)
+        resp: Dict[str, Any] = {
+            "endorsement": endorsement,
+            "skill": updated_skill,
+        }
+        if "progress_summary" in state:
+            resp["progress_summary"] = state["progress_summary"]
+        self._send_json(201, resp)
+
+    def h_signoff_create(self, ctx: RequestContext) -> None:
+        user = ctx.user
+        assert user is not None
+        body = self._read_json_body()
+        req = create_signoff_request(
+            ctx.conn,
+            learner_id=user["id"],
+            skill_id=body.get("skill_id"),
+            target_level=body.get("target_level"),
+            approver_id=body.get("approver_id"),
+            catalog=self._catalog(ctx),
+        )
+        self._send_json(201, {"request": req})
+
+    def h_signoff_list(self, ctx: RequestContext) -> None:
+        user = ctx.user
+        assert user is not None
+        self._send_json(200, list_signoff_requests(ctx.conn, user["id"], self._catalog(ctx)))
+
+    def h_signoff_resolve(self, ctx: RequestContext) -> None:
+        user = ctx.user
+        assert user is not None
+        body = self._read_json_body()
+        res = resolve_signoff_request(
+            ctx.conn,
+            request_id=ctx.params["request_id"],
+            actor_id=user["id"],
+            action=body.get("action"),
+            catalog=self._catalog(ctx),
+            level=body.get("level"),
+        )
+        self._send_json(200, res)
+
+    def h_signoff_cancel(self, ctx: RequestContext) -> None:
+        user = ctx.user
+        assert user is not None
+        res = cancel_signoff_request(ctx.conn, ctx.params["request_id"], user["id"])
+        self._send_json(200, res)
 
     # --- Knowledge Checks ---------------------------------------------------------
 
@@ -966,8 +1301,8 @@ class WorkCurriculumHandler(BaseHTTPRequestHandler):
         user = ctx.user
         assert user is not None
         domain_id = ctx.params["domain_id"]
-        target_id = self._resolve_subject_id(
-            user, _parse_optional_int(ctx.q("learner_id"), "learner_id"), "inspect another learner's quiz"
+        target_id = self._resolve_view_subject_id(
+            ctx.conn, user, _parse_optional_int(ctx.q("learner_id"), "learner_id")
         )
         catalog = self._catalog(ctx)
         if domain_id not in catalog.get("domains", {}):
@@ -989,35 +1324,18 @@ class WorkCurriculumHandler(BaseHTTPRequestHandler):
 
         req_learner = body.get("learner_id")
         if req_learner is not None:
-            target_learner_id = self._resolve_subject_id(
-                user,
-                _parse_int_param(req_learner, "learner_id"),
-                "submit placement quizzes for another learner",
-            )
+            target_learner_id = _parse_int_param(req_learner, "learner_id")
+            if target_learner_id != int(user["id"]) and not (
+                user.get("is_super_admin") or user["id"] in get_ancestor_ids(ctx.conn, target_learner_id)
+            ):
+                raise ForbiddenError(
+                    "Only the member, their Line Manager, or an Org Admin can submit a knowledge check."
+                )
         else:
-            target_learner_id = user["id"]
+            target_learner_id = int(user["id"])
 
-        approver_id_raw = body.get("approver_id")
-        approver_pin = body.get("approver_pin")
         confirm_immediately = bool(body.get("confirm_immediately", False))
-
-        confirmed_by_admin_id: Optional[int] = None
-        if approver_pin is not None and str(approver_pin) != "":
-            if approver_id_raw is None:
-                raise ValidationError("approver_id is required when approver_pin is provided.")
-            # PBKDF2 PIN check runs strictly outside DB_LOCK
-            approver = verify_user_pin(ctx.conn, _parse_int_param(approver_id_raw, "approver_id"), str(approver_pin))
-            if approver["role"] != "admin":
-                raise ForbiddenError("Only an Org Admin can immediately confirm knowledge checks.")
-            confirmed_by_admin_id = approver["id"]
-        elif confirm_immediately:
-            if user["role"] != "admin":
-                raise ForbiddenError("Admin session or approver PIN is required for immediate confirmation.")
-            if approver_id_raw is not None and _parse_int_param(approver_id_raw, "approver_id") != user["id"]:
-                raise AuthError("Approver PIN is required to confirm as another approver.")
-            confirmed_by_admin_id = user["id"]
-        elif approver_id_raw is not None:
-            raise AuthError("Approver PIN is required for inline confirmation.")
+        confirmed_by_id: Optional[int] = user["id"] if confirm_immediately else None
 
         catalog = self._catalog(ctx)
         sub = submit_placement_quiz(
@@ -1026,39 +1344,48 @@ class WorkCurriculumHandler(BaseHTTPRequestHandler):
             domain_id,
             body.get("proposals"),
             catalog,
-            confirmed_by_admin_id=confirmed_by_admin_id,
+            confirmed_by_admin_id=confirmed_by_id,
         )
-        if confirmed_by_admin_id is None:
+        if confirmed_by_id is None:
             self._send_json(201, {"submission": sub, "confirmed": False})
             return
         endorsed_count = sum(1 for p in sub["proposals"] if float(p.get("proposed_level", 0.0)) > 0.0)
-        state = build_learner_state(ctx.conn, target_learner_id, catalog, include_approvers=False)
-        self._send_json(
-            201,
-            {
-                "submission": sub,
-                "confirmed": True,
-                "endorsed_count": endorsed_count,
-                "progress_summary": state["progress_summary"],
-            },
+        state = build_learner_state(
+            ctx.conn, target_learner_id, catalog, viewer=user, include_approvers=False
         )
+        resp: Dict[str, Any] = {
+            "submission": sub,
+            "confirmed": True,
+            "endorsed_count": endorsed_count,
+        }
+        if "progress_summary" in state:
+            resp["progress_summary"] = state["progress_summary"]
+        self._send_json(201, resp)
 
     def h_placements_list(self, ctx: RequestContext) -> None:
-        self._send_json(200, {"placements": list_pending_placements(ctx.conn, self._catalog(ctx))})
+        user = ctx.user
+        assert user is not None
+        self._send_json(
+            200,
+            {"placements": list_pending_placements(ctx.conn, self._catalog(ctx), viewer=user)},
+        )
 
     def h_placement_review(self, ctx: RequestContext) -> None:
-        admin = ctx.user
-        assert admin is not None
+        user = ctx.user
+        assert user is not None
         body = self._read_json_body()
         res = review_placement_submission(
-            ctx.conn, ctx.params["submission_id"], admin["id"], body.get("decisions"), self._catalog(ctx)
+            ctx.conn, ctx.params["submission_id"], user["id"], body.get("decisions"), self._catalog(ctx)
         )
         self._send_json(200, res)
 
-    # --- Admin: Backup & Users ------------------------------------------------------
+    # --- Super Admin: Backup, Users, Grants, Audit & Rollbacks --------------------
 
     def h_backup(self, ctx: RequestContext) -> None:
+        admin = ctx.user
+        assert admin is not None
         zip_bytes, filename = self._build_admin_backup_zip()
+        record_security_event(ctx.conn, "backup_exported", actor_id=admin["id"])
         self._send_binary(
             200,
             zip_bytes,
@@ -1070,32 +1397,101 @@ class WorkCurriculumHandler(BaseHTTPRequestHandler):
         self._send_json(200, {"users": list_admin_users_with_stats(ctx.conn)})
 
     def h_users_create(self, ctx: RequestContext) -> None:
+        admin = ctx.user
+        assert admin is not None
         body = self._read_json_body()
-        created = create_user(ctx.conn, body.get("name"), body.get("role"), body.get("pin"))
+        created = create_user(
+            ctx.conn,
+            display_name=body.get("display_name") if "display_name" in body else body.get("name"),
+            email=body.get("email"),
+            job_title=body.get("job_title", ""),
+            manager_id=body.get("manager_id"),
+            is_super_admin=body.get("is_super_admin", False),
+            can_author_curricula=body.get("can_author_curricula", False),
+            mentor_listing_opt_in=body.get("mentor_listing_opt_in", False),
+            username=body.get("username"),
+            password=body.get("password"),
+            actor_id=admin["id"],
+        )
         self._send_json(201, {"user": created})
 
-    def h_users_update(self, ctx: RequestContext) -> None:
+    def h_users_import_csv(self, ctx: RequestContext) -> None:
+        admin = ctx.user
+        assert admin is not None
         body = self._read_json_body()
+        res = import_users_csv(ctx.conn, body.get("csv_text"), actor_id=admin["id"])
+        self._send_json(200, res)
+
+    def h_users_update(self, ctx: RequestContext) -> None:
+        admin = ctx.user
+        assert admin is not None
+        body = self._read_json_body()
+        display_name = (
+            body["display_name"]
+            if "display_name" in body
+            else (body["name"] if "name" in body else _UNSET)
+        )
         updated = update_user(
             ctx.conn,
             ctx.params["user_id"],
-            name=body.get("name"),
-            role=body.get("role"),
-            pin=body.get("pin"),
+            display_name=display_name,
+            email=body["email"] if "email" in body else _UNSET,
+            job_title=body["job_title"] if "job_title" in body else _UNSET,
+            manager_id=body["manager_id"] if "manager_id" in body else _UNSET,
+            is_super_admin=body["is_super_admin"] if "is_super_admin" in body else _UNSET,
+            can_author_curricula=body["can_author_curricula"] if "can_author_curricula" in body else _UNSET,
+            mentor_listing_opt_in=body["mentor_listing_opt_in"] if "mentor_listing_opt_in" in body else _UNSET,
+            username=body["username"] if "username" in body else _UNSET,
+            password=body["password"] if "password" in body else _UNSET,
+            actor_id=admin["id"],
         )
         self._send_json(200, {"user": updated})
 
     def h_users_archive(self, ctx: RequestContext) -> None:
         admin = ctx.user
         assert admin is not None
-        archived = delete_user(ctx.conn, ctx.params["user_id"], admin["id"])
+        archived = archive_user(ctx.conn, ctx.params["user_id"], admin["id"])
         self._send_json(200, {"ok": True, "archived": True, "user": archived})
 
     def h_users_restore(self, ctx: RequestContext) -> None:
-        restored = restore_user(ctx.conn, ctx.params["user_id"])
+        admin = ctx.user
+        assert admin is not None
+        restored = restore_user(ctx.conn, ctx.params["user_id"], actor_id=admin["id"])
         self._send_json(200, {"ok": True, "user": restored})
 
-    # --- Admin: Audit & Rollbacks ---------------------------------------------------
+    def h_users_purge(self, ctx: RequestContext) -> None:
+        admin = ctx.user
+        assert admin is not None
+        res = purge_archived_user(ctx.conn, ctx.params["user_id"], actor_id=admin["id"])
+        self._send_json(200, res)
+
+    def h_grants_list(self, ctx: RequestContext) -> None:
+        self._send_json(200, {"grants": list_visibility_grants(ctx.conn)})
+
+    def h_grants_create(self, ctx: RequestContext) -> None:
+        admin = ctx.user
+        assert admin is not None
+        body = self._read_json_body()
+        grant = create_visibility_grant(
+            ctx.conn,
+            viewer_id=body.get("viewer_id"),
+            subject_root_id=body.get("subject_root_id"),
+            include_subtree=body.get("include_subtree", True),
+            granted_by=admin["id"],
+            expires_at=body.get("expires_at"),
+            expires_days=body.get("expires_days"),
+        )
+        self._send_json(201, {"grant": grant})
+
+    def h_grants_revoke(self, ctx: RequestContext) -> None:
+        admin = ctx.user
+        assert admin is not None
+        res = revoke_visibility_grant(ctx.conn, ctx.params["grant_id"], actor_id=admin["id"])
+        self._send_json(200, res)
+
+    def h_security_events(self, ctx: RequestContext) -> None:
+        limit = _parse_optional_int(ctx.q("limit"), "limit") or 200
+        self._send_json(200, {"events": list_security_events(ctx.conn, limit=limit)})
 
     def h_audit(self, ctx: RequestContext) -> None:
         inc_raw = ctx.q("include_revoked")
@@ -1146,7 +1542,7 @@ class WorkCurriculumHandler(BaseHTTPRequestHandler):
         assert admin is not None
         self._send_json(200, undo_rollback(ctx.conn, ctx.params["batch_id"], admin["id"]))
 
-    # --- Admin: Curriculum Customization & GitHub Sync ------------------------------
+    # --- Curriculum Authors: Customization & GitHub Sync --------------------------
 
     def h_curriculum(self, ctx: RequestContext) -> None:
         self._send_json(200, self._catalog(ctx, include_disabled=True))
@@ -1290,7 +1686,7 @@ def _validate_route_table() -> None:
         seen.add(key)
         if not callable(getattr(WorkCurriculumHandler, route.handler, None)):
             raise RuntimeError(f"Route {route.method} {route.template} names missing handler {route.handler}")
-        if route.auth not in (AUTH_PUBLIC, AUTH_SESSION, AUTH_ADMIN):
+        if route.auth not in (AUTH_PUBLIC, AUTH_SESSION, AUTH_CURRICULUM, AUTH_ADMIN):
             raise RuntimeError(f"Route {route.method} {route.template} has unknown auth policy {route.auth!r}")
 
 
@@ -1307,6 +1703,7 @@ def run_server(
     bind_host = host or os.environ.get("HOST", "0.0.0.0")
     bind_port = port if port is not None else int(os.environ.get("PORT", "8080"))
     conn = init_db(get_connection(db_path))
+    ensure_setup_token(conn, print_banner=True)
     httpd = WorkCurriculumServer(
         (bind_host, bind_port),
         WorkCurriculumHandler,
@@ -1316,7 +1713,6 @@ def run_server(
     )
 
     def _handle_sigterm(_signum: int, _frame: Any) -> None:
-        # Run shutdown() on a daemon thread so serve_forever() exits cleanly under Docker SIGTERM.
         threading.Thread(target=httpd.shutdown, daemon=True).start()
 
     prev_sigterm = None

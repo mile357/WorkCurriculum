@@ -7,7 +7,7 @@ import {
   halfStepGuideFor,
   isSafeHttpsUrl,
   tierFallbackLabel,
-} from "./js/constants.js?v=42";
+} from "./js/constants.js?v=43";
 
 function escHtml(value) {
   return String(value == null ? "" : value)

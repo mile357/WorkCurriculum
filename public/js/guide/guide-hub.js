@@ -1,19 +1,41 @@
 /**
- * WorkCurriculum — Team Orchestrator (Overview, Audit & Rollback, Curriculum & Sync)
+ * WorkCurriculum — Team & Admin Surface Orchestrator (Capability-Gated Tabs)
  */
 
-import { apiFetch } from "../api.js?v=42";
-import { appState } from "../state.js?v=42";
-import { clear, el, showToast } from "../ui-kit.js?v=42";
-import { renderGuideAuditTab } from "./guide-audit.js?v=42";
-import { renderGuideCurriculumTab } from "./guide-curriculum.js?v=42";
-import { renderGuideOverviewTab } from "./guide-overview.js?v=42";
+import { apiFetch } from "../api.js?v=43";
+import {
+  appState,
+  canAuthorCurricula,
+  canSeeMyTeamTab,
+  isSuperAdmin,
+} from "../state.js?v=43";
+import { clear, el, showToast } from "../ui-kit.js?v=43";
+import { renderGuideAuditTab } from "./guide-audit.js?v=43";
+import { renderGuideCurriculumTab } from "./guide-curriculum.js?v=43";
+import { renderGuideOverviewTab } from "./guide-overview.js?v=43";
+import { renderDirectoryAndGrantsTab } from "./guide-people.js?v=43";
+
+const SVG_NS = "http://www.w3.org/2000/svg";
+
+function backupIconSvg() {
+  const svg = document.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("aria-hidden", "true");
+  const add = (tag, attrs) => {
+    const n = document.createElementNS(SVG_NS, tag);
+    for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v);
+    svg.appendChild(n);
+  };
+  add("path", { d: "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" });
+  add("polyline", { points: "7 10 12 15 17 10" });
+  add("line", { x1: "12", y1: "15", x2: "12", y2: "3" });
+  return svg;
+}
 
 async function downloadAdminBackup(btn) {
   if (!btn || btn.disabled) return;
-  const origText = btn.textContent;
   btn.disabled = true;
-  btn.textContent = "Preparing backup…";
+  btn.classList.add("is-busy");
   try {
     const res = await fetch("/api/admin/backup", {
       method: "GET",
@@ -47,17 +69,26 @@ async function downloadAdminBackup(btn) {
     showToast((err && err.message) || "Could not download backup.", "error");
   } finally {
     btn.disabled = false;
-    btn.textContent = origText;
+    btn.classList.remove("is-busy");
   }
 }
 
-const GUIDE_TABS = [
-  ["overview", "Team"],
-  ["audit", "Audit & Rollback"],
-  ["curriculum", "Curriculum & Sync"],
-];
-
-const VALID_TAB_KEYS = new Set(GUIDE_TABS.map(([k]) => k));
+function getVisibleTabsForUser(user) {
+  const tabs = [];
+  if (canSeeMyTeamTab(user)) {
+    tabs.push(["overview", "My team"]);
+  }
+  if (isSuperAdmin(user)) {
+    tabs.push(["directory", "Directory & Grants"]);
+  }
+  if (canAuthorCurricula(user)) {
+    tabs.push(["curriculum", "Curriculum & Sync"]);
+  }
+  if (isSuperAdmin(user)) {
+    tabs.push(["audit", "Audit & Rollback"]);
+  }
+  return tabs;
+}
 
 let guideRenderSeq = 0;
 
@@ -67,70 +98,97 @@ export async function renderGuideHub() {
   if (!container) return;
   clear(container);
 
-  if (!VALID_TAB_KEYS.has(appState.adminTab)) {
-    appState.adminTab = "overview";
+  const user = appState.user;
+  const visibleTabs = getVisibleTabsForUser(user);
+
+  if (visibleTabs.length === 0) {
+    container.appendChild(
+      el("div", { class: "metro-slot" }, [
+        el("div", { class: "slot-body" }, [
+          el("p", {
+            class: "muted-copy",
+            text: "You do not have any direct reports, pending requests, or admin tools right now.",
+          }),
+        ]),
+      ])
+    );
+    return;
   }
 
-  // Load user directory quietly so tabs and Team cards have fresh data
-  try {
-    const userRes = await apiFetch("/api/admin/users");
-    if (reqId !== guideRenderSeq) return;
-    appState.adminUsers = userRes.users || [];
-  } catch {
-    if (reqId !== guideRenderSeq) return;
-    appState.adminUsers = [];
+  const validKeys = new Set(visibleTabs.map(([k]) => k));
+  if (!validKeys.has(appState.adminTab)) {
+    appState.adminTab = visibleTabs[0][0];
+  }
+
+  // Only Super Admins may load the full user directory (and only when needed by Audit tab)
+  if (isSuperAdmin(user) && appState.adminTab === "audit") {
+    try {
+      const userRes = await apiFetch("/api/admin/users");
+      if (reqId !== guideRenderSeq) return;
+      appState.adminUsers = userRes.users || [];
+    } catch {
+      if (reqId !== guideRenderSeq) return;
+      appState.adminUsers = [];
+    }
   }
 
   const switchTab = (key) => {
-    if (!VALID_TAB_KEYS.has(key)) return;
+    if (!validKeys.has(key)) return;
     appState.adminTab = key;
     renderGuideHub();
   };
 
-  const pivotBar = el("div", { class: "sub-pivots", role: "tablist" });
-  GUIDE_TABS.forEach(([key, label]) => {
-    pivotBar.appendChild(
-      el("button", {
-        type: "button",
-        role: "tab",
-        class: `pivot-tab${appState.adminTab === key ? " active" : ""}`,
-        "aria-selected": String(appState.adminTab === key),
-        text: label,
-        onClick: () => switchTab(key),
-      })
-    );
-  });
-
-  const isAdmin = Boolean(appState.user && appState.user.role === "admin");
-  const backupBtn = isAdmin
-    ? el("button", {
-        type: "button",
-        class: "metro-btn subtle sm",
-        style: { minHeight: "44px" },
-        text: "Download backup (.zip)",
-        title: "Download a snapshot of the database and local custom packs",
-        onClick: (evt) => downloadAdminBackup(evt.currentTarget),
-      })
+  const backupBtn = isSuperAdmin(user)
+    ? (() => {
+        const b = el("button", {
+          type: "button",
+          class: "icon-action-btn",
+          title: "Download backup (.zip)",
+          "aria-label": "Download backup (.zip)",
+          onClick: (evt) => downloadAdminBackup(evt.currentTarget),
+        });
+        b.appendChild(backupIconSvg());
+        return b;
+      })()
     : null;
 
+  const headingText = visibleTabs.length === 1 ? visibleTabs[0][1] : "Team";
   const toolbar = el("div", { class: "admin-toolbar" }, [
-    el("h2", { class: "section-title", text: "Team" }),
+    el("h2", { class: "section-title", text: headingText }),
     backupBtn,
   ]);
 
-  const tabContent = el("div", { class: "slot-body" });
-
   container.appendChild(toolbar);
-  container.appendChild(pivotBar);
+
+  if (visibleTabs.length > 1) {
+    const pivotBar = el("div", { class: "sub-pivots", role: "tablist" });
+    visibleTabs.forEach(([key, label]) => {
+      pivotBar.appendChild(
+        el("button", {
+          type: "button",
+          role: "tab",
+          class: `pivot-tab${appState.adminTab === key ? " active" : ""}`,
+          "aria-selected": String(appState.adminTab === key),
+          text: label,
+          onClick: () => switchTab(key),
+        })
+      );
+    });
+    container.appendChild(pivotBar);
+  }
+
+  const tabContent = el("div", { class: "slot-body" });
   container.appendChild(tabContent);
 
   try {
     if (appState.adminTab === "overview") {
       await renderGuideOverviewTab(tabContent, { switchTab, onRefreshHub: renderGuideHub });
-    } else if (appState.adminTab === "audit") {
-      await renderGuideAuditTab(tabContent);
+    } else if (appState.adminTab === "directory") {
+      await renderDirectoryAndGrantsTab(tabContent, { onRefreshHub: renderGuideHub });
     } else if (appState.adminTab === "curriculum") {
       await renderGuideCurriculumTab(tabContent);
+    } else if (appState.adminTab === "audit") {
+      await renderGuideAuditTab(tabContent);
     }
   } catch (err) {
     if (reqId !== guideRenderSeq) return;

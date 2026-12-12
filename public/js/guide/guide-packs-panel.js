@@ -2,8 +2,8 @@
  * WorkCurriculum — Team: Unified Installed Packs, Inline Domain/Skill Editor & GitHub Sync
  */
 
-import { apiFetch } from "../api.js?v=42";
-import { clear, confirmActionDialog, el, openDialogModal, showToast } from "../ui-kit.js?v=42";
+import { apiFetch } from "../api.js?v=43";
+import { clear, confirmActionDialog, el, openDialogModal, showToast } from "../ui-kit.js?v=43";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 

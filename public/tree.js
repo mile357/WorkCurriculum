@@ -13,7 +13,7 @@ import {
   getDomainBadgePaths,
   getSkillBadgePaths,
   resolveIconNamePaths,
-} from "./badges.js?v=42";
+} from "./badges.js?v=43";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 const VIEW_MODE_STORAGE_KEY = "lc_tree_view_mode";
@@ -862,8 +862,9 @@ function computeVisibilityProjection(layout, state, viewMode) {
     // Locked skill: only eligible as 1-hop silhouette inside an UNLOCKED domain
     if (!unlockedDomains.has(s.domain_id)) continue;
 
-    // Always surface any skill with a pending knowledge-check proposal inside an unlocked domain
-    if (Number(s.pending_proposed_level || 0) > Number(s.effective_level || 0)) {
+    // Always surface any skill with a pending knowledge-check or sign-off request inside an unlocked domain
+    const reqLvl = s.approval && s.approval.pending_request ? Number(s.approval.pending_request.target_level || 0) : 0;
+    if (Math.max(Number(s.pending_proposed_level || 0), reqLvl) > Number(s.effective_level || 0)) {
       visibleSkills.add(s.id);
       frontierNextSkills.add(s.id);
       continue;
@@ -2798,11 +2799,12 @@ export function createSkillTree(containerEl, callbacks = {}) {
         else stateClass = "lc-node--available";
       }
 
+      const reqPending = s.approval && s.approval.pending_request ? s.approval.pending_request : null;
+      const reqTarget = reqPending ? clamp(Number(reqPending.target_level || 0), 0, 4.0) : 0;
+      const quizProp = clamp(Number(s.pending_proposed_level || 0), 0, 2.0);
+      const maxPending = Math.max(reqTarget, quizProp);
       const pendingProposed =
-        s.status !== "locked_suspended" &&
-        Number(s.pending_proposed_level) > lvl
-          ? clamp(Number(s.pending_proposed_level), 0, 2.0)
-          : 0;
+        s.status !== "locked_suspended" && maxPending > lvl ? maxPending : 0;
 
       const isDayOneWelcome =
         isDayOne &&
@@ -3045,10 +3047,14 @@ export function createSkillTree(containerEl, callbacks = {}) {
       return isFrontierNext ? `${s.name}: Next unlock ahead` : `${s.name}: Locked`;
     }
     const levelDesc = s.effective_level >= 4.0 ? "Advanced 4.0, Peer Mentor" : `${formatLevel(s.effective_level)}`;
+    const reqPending = s.approval && s.approval.pending_request ? s.approval.pending_request : null;
+    const reqTarget = reqPending ? Number(reqPending.target_level || 0) : 0;
     const propDesc =
-      Number(s.pending_proposed_level) > Number(s.effective_level || 0)
-        ? `, proposed ${formatLevel(s.pending_proposed_level)} awaiting manager confirmation`
-        : "";
+      reqPending && reqTarget > Number(s.effective_level || 0)
+        ? `, proposed ${formatLevel(reqTarget)} awaiting ${reqPending.approver_name || "reviewer"}`
+        : Number(s.pending_proposed_level) > Number(s.effective_level || 0)
+          ? `, proposed ${formatLevel(s.pending_proposed_level)} awaiting manager confirmation`
+          : "";
     return `${s.name}: ${levelDesc}${propDesc}${s.is_active ? ", Focused" : ""}`;
   }
 
@@ -3346,7 +3352,21 @@ export function createSkillTree(containerEl, callbacks = {}) {
       tooltipEl.appendChild(reqList);
     }
 
+    const reqPending = s.approval && s.approval.pending_request ? s.approval.pending_request : null;
+    const reqTarget = reqPending ? Number(reqPending.target_level || 0) : 0;
     if (
+      s.status !== "locked_suspended" &&
+      reqPending &&
+      reqTarget > Number(s.effective_level || 0)
+    ) {
+      tooltipEl.appendChild(
+        el(
+          "div",
+          { class: "lc-tree-tooltip-proposed" },
+          `Proposed ${formatLevel(reqTarget)} · awaiting ${reqPending.approver_name || "reviewer"}`
+        )
+      );
+    } else if (
       s.status !== "locked_suspended" &&
       Number(s.pending_proposed_level) > Number(s.effective_level || 0)
     ) {
@@ -3354,7 +3374,7 @@ export function createSkillTree(containerEl, callbacks = {}) {
         el(
           "div",
           { class: "lc-tree-tooltip-proposed" },
-          `Proposed ${formatLevel(s.pending_proposed_level)} · Awaiting manager confirmation`
+          `Proposed ${formatLevel(s.pending_proposed_level)} · awaiting manager confirmation`
         )
       );
     }

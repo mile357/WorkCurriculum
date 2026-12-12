@@ -46,12 +46,12 @@
 - [x] Integrate backend + frontend changes, run fresh `security-verifier` audit (resolved all 4 P2s), verify full 70/70 test suite + strict-v2 pack validation
 
 ### Milestone 2 — Phases 1 + 2: `authz.py`, Org Hierarchy, Identity & New Flows
-- [ ] `users` 12-step rebuild (`display_name`, `manager_id`, `is_super_admin`, `can_author_curricula`, `mentor_listing_opt_in`), `visibility_grants`, post-archival purge (with approver anonymization)
-- [ ] Central deny-by-default `lc_engine/authz.py` + TDD **Viewer × Subject × Endpoint matrix test**
-- [ ] Close pre-auth roster leak, org-wide L4 leak, open bootstrap, and self-endorsement
-- [ ] Entra ID OIDC (Code + PKCE, `(tid, oid)`) + local password (PBKDF2 600k) + RFC 6238 TOTP + atomic throttle + one-time setup token; delete PIN auth
-- [ ] `signoff_requests` + `approver_authority` migration + `GET /api/team?root=` + `GET /api/people/search` + server-computed UI capabilities
-- [ ] New Login, Sign-Off, and subtree Team UI views + `?v=43` bump + full adversarial security verification
+- [x] `users` 12-step rebuild (`display_name`, `manager_id`, `is_super_admin`, `can_author_curricula`, `mentor_listing_opt_in`), `visibility_grants`, post-archival purge (with approver anonymization)
+- [x] Central deny-by-default `lc_engine/authz.py` + TDD **Viewer × Subject × Endpoint matrix test** (`tests/test_authz_matrix.py`)
+- [x] Close pre-auth roster leak, org-wide L4 leak, open bootstrap, and self-endorsement
+- [x] Entra ID OIDC (Code + PKCE, `(tid, oid)`) + local password (PBKDF2 600k) + RFC 6238 TOTP + atomic throttle + one-time setup token; delete PIN auth (`scripts/create_admin.py`)
+- [x] `signoff_requests` + `approver_authority` migration + `GET /api/team?root=` + `GET /api/people/search` + server-computed UI capabilities
+- [x] New Login, Sign-Off, and subtree Team UI views + Account/Security Settings + `?v=43` bump + full adversarial security verification (0 P1, 0 P2)
 
 ### Milestone 3 — Phase 3: Encryption at Rest & Ops Hardening
 - [ ] `sqlcipher3` integration (`WC_REQUIRE_ENCRYPTION=1`, `temp_store=MEMORY`, raw 256-bit key via secret file)
@@ -74,9 +74,9 @@
 
 ## 5. Execution Log (Append-Only)
 
-### 2026-12-11 — Milestone 1 (Phase 0) Complete
-- **Completed**: Shipped `lc_engine/migrations.py` (`user_version=2` + automatic pre-migration snapshot), split `lc_engine/ledger/` package, declarative `ROUTES` table + bounded concurrency (`WC_MAX_CONCURRENT_REQUESTS`) + structured JSON logging (`lc_engine/logging_setup.py`), `packs-core`/`packs-local` split (`Dockerfile` + `docker-compose.yml`), full XP/Character-Level/RPG-Rank removal from API & UI with quiet self-Home `progress_summary.by_tree`, complete workplace terminology/adult-voice sweep & Manager Pledge, `?v=42` cache-busting, and resolved all 4 P2 findings from fresh `security-verifier` audit. Full suite passing (**70/70 tests** + `validate_packs.py --strict-v2`).
-- **Next Action**: Builder review/commit of Milestone 1, then begin Milestone 2 (Phases 1 + 2: `authz.py`, org hierarchy, Entra OIDC + local password/TOTP, `signoff_requests`, new Login/Sign-Off/Team views).
+### 2026-12-11 — Milestone 2 (Phases 1 + 2) Complete
+- **Completed**: Shipped Migration v3 (12-step `users`/`endorsements`/`sessions` rebuild), central deny-by-default `lc_engine/authz.py`, `lc_engine/org.py` (cycle-safe `manager_id`, recursive-CTE subtree, expiring `visibility_grants`, CSV import, post-archival purge with `"Former member"` anonymization), `lc_engine/identity/*` (Entra OIDC Code+PKCE, NIST password + PBKDF2-600k + RFC 6238 TOTP + recovery codes, atomic throttle, idle/absolute sessions, setup token, `scripts/create_admin.py`), text-free `signoff_requests`, lightweight `GET /api/team?root=` & `GET /api/people/search`, PIN-free Login/Sign-Off/subtree Team/Directory/Account-Security UI (`?v=43`), and resolved all 2 P1 + 7 P2 + P3 findings from fresh `m2-security-verifier` pen-test (**PASS — 0 P1/P2**, **74/74 tests passing**).
+- **Next Action**: Builder review/commit of Milestone 2, then begin Milestone 3 (Phase 3: `sqlcipher3` encryption at rest, separate-key scheduled daily encrypted backups, restore/rekey CLI, hardened Docker Compose & TLS proxy headers).
 - **Blockers / Notes**: Working tree intentionally left uncommitted per SoftwarePrinter Git discipline.
 
 ---

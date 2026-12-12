@@ -2,22 +2,24 @@
  * WorkCurriculum — Home Dashboard (Progress band, Focus slots & calm recognition)
  */
 
-import { createBadgeSvg, formatBadgeTitle } from "../badges.js?v=42";
-import { apiFetch } from "./api.js?v=42";
-import { formatLevel, formatModalityLabel, isSafeHttpsUrl } from "./constants.js?v=42";
-import { openDomainModal, openSignoffModal, openSkillModal } from "./modals.js?v=42";
-import { extractSkillMinRefs, openQuizModal } from "./quiz-modal.js?v=42";
+import { createBadgeSvg, formatBadgeTitle } from "../badges.js?v=43";
+import { apiFetch } from "./api.js?v=43";
+import { formatLevel, formatModalityLabel, isSafeHttpsUrl } from "./constants.js?v=43";
+import { openDomainModal, openSignoffModal, openSkillModal } from "./modals.js?v=43";
+import { extractSkillMinRefs, openQuizModal } from "./quiz-modal.js?v=43";
 import {
   appHooks,
   appState,
   badgeKeyFor,
   getDomainById,
   getSkillById,
+  isViewingOtherLearner,
   isViewingOwnLearnerState,
   prefersReducedMotion,
   registerSessionResetHook,
-} from "./state.js?v=42";
-import { buildViewingBanner, clear, el, iconActionButton, openDialogModal, showToast } from "./ui-kit.js?v=42";
+  userDisplayName,
+} from "./state.js?v=43";
+import { buildViewingBanner, clear, el, iconActionButton, openDialogModal, showToast } from "./ui-kit.js?v=43";
 
 export async function acknowledgeCelebrations(scope, sourceSkillIds = null) {
   if (!isViewingOwnLearnerState()) return;
@@ -181,13 +183,8 @@ async function refreshAfterFocusChange(toastMsg, refreshSkillId = null) {
 }
 
 export async function toggleActiveSkill(skillId) {
-  if (
-    appState.user &&
-    appState.user.role === "admin" &&
-    appState.inspectingLearnerId &&
-    Number(appState.inspectingLearnerId) !== Number(appState.user.id)
-  ) {
-    const who = appState.learnerState?.learner?.name || "This person";
+  if (isViewingOtherLearner()) {
+    const who = userDisplayName(appState.learnerState?.learner) || "This person";
     showToast(`${who} chooses their own focus. They can set it from their own account.`, "error");
     return;
   }
@@ -572,17 +569,12 @@ export function renderHomeView() {
 
   const skills = state.skills || [];
 
-  const viewingOther =
-    appState.user &&
-    appState.user.role === "admin" &&
-    appState.inspectingLearnerId !== null &&
-    appState.inspectingLearnerId !== undefined &&
-    Number(appState.inspectingLearnerId) !== Number(appState.user.id);
+  const viewingOther = isViewingOtherLearner();
   if (viewingOther) {
     container.appendChild(
       el("div", { class: "inspect-banner inspect-banner--inline" }, [
         buildViewingBanner({
-          name: state.learner?.name || "team member",
+          name: userDisplayName(state.learner) || "team member",
           onBack: () => appHooks.navigateTo("admin"),
         }),
       ])
@@ -688,11 +680,7 @@ export function renderHomeView() {
     }
   }
 
-  const canPinSelf =
-    appState.user &&
-    (appState.user.role === "learner" ||
-      !appState.inspectingLearnerId ||
-      Number(appState.inspectingLearnerId) === Number(appState.user.id));
+  const canPinSelf = isViewingOwnLearnerState();
 
   function buildFocusSkillCard(entry, { nestedUnderParentId = null } = {}) {
     const { skill, source } = entry;
@@ -719,7 +707,19 @@ export function renderHomeView() {
         el("span", { class: "badge warning", text: `Paused at ${formatLevel(skill.achieved_level)}` })
       );
     }
+    const pendingReq = skill.approval && skill.approval.pending_request ? skill.approval.pending_request : null;
     if (
+      (skill.status === "unlocked" || skill.status === "mastered") &&
+      pendingReq &&
+      Number(pendingReq.target_level) > Number(skill.effective_level || 0)
+    ) {
+      statusBadges.appendChild(
+        el("span", {
+          class: "badge warning",
+          text: `Proposed ${formatLevel(pendingReq.target_level)} · awaiting ${pendingReq.approver_name || "reviewer"}`,
+        })
+      );
+    } else if (
       (skill.status === "unlocked" || skill.status === "mastered") &&
       Number(skill.pending_proposed_level) > Number(skill.effective_level || 0)
     ) {

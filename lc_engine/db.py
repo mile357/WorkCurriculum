@@ -20,47 +20,106 @@ SCHEMA_STATEMENTS = [
     """
     CREATE TABLE IF NOT EXISTS users (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
-      name TEXT NOT NULL UNIQUE COLLATE NOCASE,
-      role TEXT NOT NULL CHECK(role IN ('admin', 'learner')),
-      pin_hash TEXT NOT NULL,
-      pin_salt TEXT NOT NULL,
+      display_name TEXT NOT NULL,
+      email TEXT COLLATE NOCASE,
+      job_title TEXT NOT NULL DEFAULT '',
+      manager_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      is_super_admin INTEGER NOT NULL DEFAULT 0 CHECK(is_super_admin IN (0, 1)),
+      can_author_curricula INTEGER NOT NULL DEFAULT 0 CHECK(can_author_curricula IN (0, 1)),
+      mentor_listing_opt_in INTEGER NOT NULL DEFAULT 0 CHECK(mentor_listing_opt_in IN (0, 1)),
       theme_id TEXT DEFAULT 'atlas',
       theme_mode TEXT DEFAULT 'dark',
       accent_color TEXT DEFAULT '#1F8A88',
       celebrations_json TEXT DEFAULT NULL,
       archived_at TEXT DEFAULT NULL,
-      created_at TEXT NOT NULL
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS user_identities (
+      provider TEXT NOT NULL CHECK(provider IN ('entra', 'local')),
+      subject TEXT NOT NULL,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      created_at TEXT NOT NULL,
+      last_login_at TEXT,
+      PRIMARY KEY (provider, subject)
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS local_credentials (
+      user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+      username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+      password_hash TEXT NOT NULL,
+      totp_secret TEXT,
+      totp_enabled_at TEXT,
+      totp_last_step INTEGER,
+      recovery_codes_json TEXT,
+      must_change INTEGER NOT NULL DEFAULT 0,
+      updated_at TEXT NOT NULL
     )
     """,
     """
     CREATE TABLE IF NOT EXISTS sessions (
       token_hash TEXT PRIMARY KEY,
       user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      auth_method TEXT NOT NULL DEFAULT 'local',
       created_at TEXT NOT NULL,
+      last_seen_at TEXT NOT NULL,
+      idle_expires_at TEXT NOT NULL,
       expires_at TEXT NOT NULL
     )
     """,
     """
-    CREATE TABLE IF NOT EXISTS pin_rate_limits (
-      user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    CREATE TABLE IF NOT EXISTS auth_throttle (
+      key TEXT PRIMARY KEY,
       failures INTEGER NOT NULL DEFAULT 0,
       locked_until REAL NOT NULL DEFAULT 0
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS oidc_auth_states (
+      state TEXT PRIMARY KEY,
+      nonce TEXT NOT NULL,
+      code_verifier TEXT NOT NULL,
+      created_at REAL NOT NULL,
+      expires_at REAL NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS mfa_challenges (
+      token_hash TEXT PRIMARY KEY,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      created_at REAL NOT NULL,
+      expires_at REAL NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS visibility_grants (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      viewer_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      subject_root_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      include_subtree INTEGER NOT NULL DEFAULT 1 CHECK(include_subtree IN (0, 1)),
+      granted_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      created_at TEXT NOT NULL,
+      expires_at TEXT NOT NULL,
+      revoked_at TEXT DEFAULT NULL
     )
     """,
     """
     CREATE TABLE IF NOT EXISTS revocation_batches (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       mode TEXT NOT NULL CHECK(mode IN ('single', 'pair')),
-      target_approver_a INTEGER NOT NULL REFERENCES users(id),
-      target_approver_b INTEGER REFERENCES users(id),
+      target_approver_a INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      target_approver_b INTEGER REFERENCES users(id) ON DELETE SET NULL,
       skill_id TEXT,
       since_ts TEXT,
       until_ts TEXT,
       reason TEXT NOT NULL DEFAULT '',
-      created_by_admin_id INTEGER NOT NULL REFERENCES users(id),
+      created_by_admin_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
       created_at TEXT NOT NULL,
       undone_at TEXT,
-      undone_by_admin_id INTEGER REFERENCES users(id)
+      undone_by_admin_id INTEGER REFERENCES users(id) ON DELETE SET NULL
     )
     """,
     """
@@ -69,10 +128,41 @@ SCHEMA_STATEMENTS = [
       learner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       skill_id TEXT NOT NULL,
       level_x2 INTEGER NOT NULL CHECK(level_x2 BETWEEN 1 AND 8),
-      approver_id INTEGER NOT NULL REFERENCES users(id),
-      approver_was_admin INTEGER NOT NULL CHECK(approver_was_admin IN (0, 1)),
+      approver_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      approver_authority TEXT NOT NULL CHECK(approver_authority IN ('guide', 'line', 'peer')),
       created_at TEXT NOT NULL,
       revoked_by_batch_id INTEGER REFERENCES revocation_batches(id)
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS signoff_requests (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      learner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      skill_id TEXT NOT NULL,
+      target_level_x2 INTEGER NOT NULL CHECK(target_level_x2 BETWEEN 1 AND 8),
+      approver_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      status TEXT NOT NULL CHECK(status IN ('pending', 'approved', 'declined', 'cancelled', 'expired')),
+      created_at TEXT NOT NULL,
+      expires_at TEXT NOT NULL,
+      resolved_at TEXT DEFAULT NULL,
+      endorsement_id INTEGER REFERENCES endorsements(id)
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS security_events (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      at TEXT NOT NULL,
+      actor_id INTEGER,
+      event TEXT NOT NULL,
+      subject_id INTEGER,
+      meta_json TEXT NOT NULL DEFAULT '{}'
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS app_meta (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL,
+      updated_at TEXT NOT NULL
     )
     """,
     """
@@ -91,7 +181,7 @@ SCHEMA_STATEMENTS = [
       proposals_json TEXT NOT NULL,
       status TEXT NOT NULL CHECK(status IN ('pending', 'reviewed')),
       created_at TEXT NOT NULL,
-      reviewed_by_admin_id INTEGER REFERENCES users(id),
+      reviewed_by_admin_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
       reviewed_at TEXT
     )
     """,
@@ -134,12 +224,19 @@ SCHEMA_STATEMENTS = [
       PRIMARY KEY (user_id, tree_id)
     )
     """,
+    "CREATE INDEX IF NOT EXISTS idx_users_manager ON users(manager_id)",
+    "CREATE INDEX IF NOT EXISTS idx_users_email ON users(email)",
+    "CREATE INDEX IF NOT EXISTS idx_user_identities_user ON user_identities(user_id)",
     "CREATE INDEX IF NOT EXISTS idx_sessions_user_id ON sessions(user_id)",
     "CREATE INDEX IF NOT EXISTS idx_sessions_expires_at ON sessions(expires_at)",
+    "CREATE INDEX IF NOT EXISTS idx_visibility_grants_viewer ON visibility_grants(viewer_id, expires_at, revoked_at)",
     "CREATE INDEX IF NOT EXISTS idx_endorsements_learner_skill ON endorsements(learner_id, skill_id)",
     "CREATE INDEX IF NOT EXISTS idx_endorsements_approver ON endorsements(approver_id)",
     "CREATE INDEX IF NOT EXISTS idx_endorsements_batch ON endorsements(revoked_by_batch_id)",
     "CREATE INDEX IF NOT EXISTS idx_endorsements_skill ON endorsements(skill_id)",
+    "CREATE INDEX IF NOT EXISTS idx_signoff_requests_approver ON signoff_requests(approver_id, status, expires_at)",
+    "CREATE INDEX IF NOT EXISTS idx_signoff_requests_learner ON signoff_requests(learner_id, status, expires_at)",
+    "CREATE INDEX IF NOT EXISTS idx_security_events_at ON security_events(at DESC, id DESC)",
     "CREATE INDEX IF NOT EXISTS idx_placements_status ON placement_submissions(status, created_at)",
     "CREATE INDEX IF NOT EXISTS idx_placements_learner ON placement_submissions(learner_id)",
     "CREATE INDEX IF NOT EXISTS idx_user_tree_prefs_user ON user_tree_preferences(user_id)",
@@ -195,12 +292,8 @@ def init_db(
     conn: Optional[sqlite3.Connection] = None,
     db_path: Optional[Union[str, Path]] = None,
 ) -> sqlite3.Connection:
-    """Create base tables if absent, then apply ordered migrations (lc_engine/migrations.py).
-
-    No destructive DML runs here on every boot: one-time data fixes live in numbered
-    migrations, and an existing non-empty DB is snapshotted before it is upgraded.
-    """
-    from lc_engine.migrations import maybe_snapshot_before_migration, run_migrations
+    """Create base v3 schema on fresh DBs, or apply ordered migrations on existing DBs."""
+    from lc_engine.migrations import LATEST_VERSION, maybe_snapshot_before_migration, run_migrations
 
     target = conn if conn is not None else get_connection(db_path)
     with DB_LOCK:
@@ -211,10 +304,14 @@ def init_db(
             ).fetchone()
             is not None
         )
+        if not users_existed:
+            with target:
+                for stmt in SCHEMA_STATEMENTS:
+                    target.execute(stmt)
+                target.execute(f"PRAGMA user_version = {int(LATEST_VERSION)}")
+            return target
+
         snapshot = maybe_snapshot_before_migration(target, file_path, users_existed)
-        with target:
-            for stmt in SCHEMA_STATEMENTS:
-                target.execute(stmt)
         run_migrations(
             target,
             db_path=file_path,

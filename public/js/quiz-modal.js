@@ -2,8 +2,7 @@
  * WorkCurriculum — Domain Knowledge Check & Results Modal
  */
 
-import { apiFetch } from "./api.js?v=42";
-import { getGuideProfiles } from "./auth-views.js?v=42";
+import { apiFetch } from "./api.js?v=43";
 import {
   QUIZ_LEVELS,
   clampQuizLevel,
@@ -11,24 +10,24 @@ import {
   getQuestionOptionKey,
   scoreSkillCheck,
   shuffleQuestionOptions,
-} from "./constants.js?v=42";
-import { renderHomeView } from "./home-view.js?v=42";
-import { openSkillModal } from "./modals.js?v=42";
+} from "./constants.js?v=43";
+import { renderHomeView } from "./home-view.js?v=43";
+import { openSkillModal } from "./modals.js?v=43";
 import {
   appHooks,
   appState,
   getDomainById,
   getSkillById,
+  isViewingOtherLearner,
   isViewingOwnLearnerState,
-} from "./state.js?v=42";
+} from "./state.js?v=43";
 import {
   clear,
   closeModal,
-  createPinPad,
   el,
   openModal,
   showToast,
-} from "./ui-kit.js?v=42";
+} from "./ui-kit.js?v=43";
 
 export function getShineTierLabel(level) {
   const lvl = clampQuizLevel(level);
@@ -162,22 +161,13 @@ export async function openQuizModal(domainId, { focusSkillId = null } = {}) {
       ? `${domain.name} \u2014 Knowledge check`
       : "Knowledge check";
 
-  let activeQuizPinPad = null;
-  function deactivateQuizPinPad() {
-    if (activeQuizPinPad) {
-      activeQuizPinPad.deactivate();
-      activeQuizPinPad = null;
-    }
-  }
-
   clear(body);
   body.appendChild(el("p", { class: "muted-copy", text: "Loading check questions…" }));
-  openModal("quizModalBackdrop", deactivateQuizPinPad);
+  openModal("quizModalBackdrop");
 
-  const learnerQuery =
-    appState.user && appState.user.role === "admin" && appState.inspectingLearnerId
-      ? `?learner_id=${encodeURIComponent(appState.inspectingLearnerId)}`
-      : "";
+  const learnerQuery = isViewingOtherLearner() && appState.inspectingLearnerId
+    ? `?learner_id=${encodeURIComponent(appState.inspectingLearnerId)}`
+    : "";
 
   let quiz;
   try {
@@ -199,9 +189,9 @@ export async function openQuizModal(domainId, { focusSkillId = null } = {}) {
       : null;
 
   async function refreshAfterQuizAction(toastMsg, { confirmed = false, sourceSkillIds = null } = {}) {
-    deactivateQuizPinPad();
     closeModal("quizModalBackdrop");
     await appHooks.refreshLearnerState();
+    appHooks.refreshCurrentUser();
     if (appState.view === "home") renderHomeView();
     if (appState.view === "tree" && appState.treeController) {
       if (confirmed && isViewingOwnLearnerState() && !document.getElementById("skillModalBackdrop").hidden) {
@@ -215,7 +205,19 @@ export async function openQuizModal(domainId, { focusSkillId = null } = {}) {
     showToast(toastMsg);
   }
 
-  async function submitQuizProposals(proposals, { approverId = null, approverPin = null, confirmImmediately = false } = {}) {
+  function viewerCanConfirmImmediately() {
+    const st = appState.learnerState;
+    if (!st || !st.viewer || st.viewer.is_self) return false;
+    if (appState.user && st.learner && Number(st.learner.id) === Number(appState.user.id)) {
+      return false;
+    }
+    if (st.viewer.is_super_admin) return true;
+    return (st.skills || []).some(
+      (s) => s.approval && s.approval.viewer_can_approve && Number(s.approval.viewer_max_level || 0) >= 4.0
+    );
+  }
+
+  async function submitQuizProposals(proposals, { confirmImmediately = false } = {}) {
     const cleanProposals = proposals
       .filter((p) => p && p.skill_id && clampQuizLevel(p.proposed_level) > 0)
       .map((p) => {
@@ -233,14 +235,11 @@ export async function openQuizModal(domainId, { focusSkillId = null } = {}) {
     }
 
     const payload = { proposals: cleanProposals };
-    if (appState.user && appState.user.role === "admin" && appState.inspectingLearnerId) {
+    if (isViewingOtherLearner() && appState.inspectingLearnerId) {
       payload.learner_id = Number(appState.inspectingLearnerId);
     }
-    if (confirmImmediately) {
+    if (confirmImmediately && viewerCanConfirmImmediately()) {
       payload.confirm_immediately = true;
-    } else if (approverId != null && approverPin) {
-      payload.approver_id = approverId;
-      payload.approver_pin = approverPin;
     }
 
     const res = await apiFetch(`/api/domains/${encodeURIComponent(domainId)}/quiz/submit`, {
@@ -257,135 +256,36 @@ export async function openQuizModal(domainId, { focusSkillId = null } = {}) {
     } else {
       await refreshAfterQuizAction(
         latestSub && latestSub.status === "pending"
-          ? "Knowledge check updated and sent for manager confirmation."
+          ? "Knowledge check updated and sent to your manager."
           : "Knowledge check sent to your manager for confirmation."
       );
     }
   }
 
-  function buildInlineConfirmPanel(proposals) {
-    const container = el("div", { class: "field-group" });
-    const isLoggedInAdmin = Boolean(appState.user && appState.user.role === "admin");
-
-    if (isLoggedInAdmin) {
-      const confirmBtn = el("button", {
-        type: "button",
-        class: "metro-btn accent",
-        text: `Confirm Now as ${appState.user.name} (1-Click)`,
-        onClick: async () => {
-          if (confirmBtn.disabled) return;
-          confirmBtn.disabled = true;
-          try {
-            await submitQuizProposals(proposals, { confirmImmediately: true });
-          } catch (err) {
-            confirmBtn.disabled = false;
-            showToast(err.message, "error");
-          }
-        },
-      });
-      container.appendChild(confirmBtn);
-      return container;
-    }
-
-    let expanded = false;
-    let selectedGuideId = null;
-    let guides = [];
-    const panelSlot = el("div", {});
-
-    async function renderPinPanel() {
-      deactivateQuizPinPad();
-      clear(panelSlot);
-      if (!expanded) return;
-
-      if (guides.length === 0) {
-        panelSlot.appendChild(el("p", { class: "muted-copy", text: "Loading managers…" }));
-        guides = await getGuideProfiles();
-        const backdrop = document.getElementById("quizModalBackdrop");
-        if (!expanded || !backdrop || backdrop.hidden) return;
-        clear(panelSlot);
-      }
-
-      if (guides.length === 0) {
-        panelSlot.appendChild(
-          el("p", {
-            class: "form-error",
-            text: "No managers found. Use Submit for manager review instead.",
-          })
-        );
-        return;
-      }
-
-      if (!guides.some((g) => Number(g.id) === Number(selectedGuideId))) {
-        selectedGuideId = guides[0].id;
-      }
-
-      const guideButtons = el(
-        "div",
-        { class: "chip-list" },
-        guides.map((g) =>
-          el("button", {
-            type: "button",
-            class: `metro-btn sm${Number(g.id) === Number(selectedGuideId) ? " active" : " subtle"}`,
-            text: `${g.name} (Manager)`,
-            onClick: () => {
-              selectedGuideId = g.id;
-              renderPinPanel();
-            },
-          })
-        )
-      );
-
-      const chosen = guides.find((g) => Number(g.id) === Number(selectedGuideId)) || guides[0];
-      activeQuizPinPad = createPinPad({
-        submitLabel: "Confirm",
-        autoSubmit: true,
-        onSubmit: async (pin) => {
-          await submitQuizProposals(proposals, {
-            approverId: chosen.id,
-            approverPin: pin,
-          });
-        },
-        onCancel: () => {
-          expanded = false;
-          toggleBtn.textContent = "Confirm now with manager PIN";
-          renderPinPanel();
-        },
-      });
-
-      panelSlot.appendChild(
-        el("div", { class: "quiz-inline-confirm-box" }, [
-          el("div", {}, [
-            el("span", { class: "section-label", text: "Confirm now" }),
-            el("p", {
-              class: "muted-copy",
-              text: "Pick a manager and have them enter their 4-digit PIN to confirm now.",
-            }),
-          ]),
-          guideButtons,
-          el("span", {
-            class: "field-label",
-            text: `${chosen.name}'s 4-digit PIN`,
-          }),
-          activeQuizPinPad.el,
-        ])
-      );
-      activeQuizPinPad.activate();
-    }
-
-    const toggleBtn = el("button", {
+  function buildSubmitActionButton(proposals) {
+    const canConfirmNow = viewerCanConfirmImmediately();
+    const label = canConfirmNow
+      ? "Confirm now"
+      : latestSub && latestSub.status === "pending"
+        ? "Update for my manager"
+        : "Send to my manager";
+    return el("button", {
       type: "button",
       class: "metro-btn accent",
-      text: "Confirm now with manager PIN",
-      onClick: () => {
-        expanded = !expanded;
-        toggleBtn.textContent = expanded ? "Hide PIN pad" : "Confirm now with manager PIN";
-        renderPinPanel();
+      disabled: proposals.length === 0,
+      text: label,
+      onClick: async (evt) => {
+        const btn = evt.currentTarget;
+        if (btn.disabled) return;
+        btn.disabled = true;
+        try {
+          await submitQuizProposals(proposals, { confirmImmediately: canConfirmNow });
+        } catch (err) {
+          btn.disabled = false;
+          showToast(err.message, "error");
+        }
       },
     });
-
-    container.appendChild(toggleBtn);
-    container.appendChild(panelSlot);
-    return container;
   }
 
   // ---- Branch 1: Knowledge check v2 (`schema_version === 2` / `skill_checks`) ----
@@ -555,7 +455,6 @@ export async function openQuizModal(domainId, { focusSkillId = null } = {}) {
     }
 
     function renderV2() {
-      deactivateQuizPinPad();
       clear(body);
 
       // Step 1: Progressive Prerequisite-Gated Pre-Screen Tree
@@ -955,7 +854,7 @@ export async function openQuizModal(domainId, { focusSkillId = null } = {}) {
         return;
       }
 
-      // Step 3: Results + Explanations + Inline manager PIN confirm
+      // Step 3: Results + Explanations + Capability-driven confirm/send
       const results = eligibleChecks.map((sc) => {
         const sk = getSkillById(sc.skill_id);
         return {
@@ -967,6 +866,7 @@ export async function openQuizModal(domainId, { focusSkillId = null } = {}) {
 
       const readyCount = results.filter((r) => r.proposed_level >= 2.0).length;
       const anyCredit = results.some((r) => r.proposed_level > 0);
+      const canConfirmNow = viewerCanConfirmImmediately();
 
       let heroHeadline = "Results";
       let heroSub =
@@ -976,12 +876,14 @@ export async function openQuizModal(domainId, { focusSkillId = null } = {}) {
           results.length === 1
             ? "Foundations (2.0) demonstrated"
             : `Foundations (2.0) demonstrated on ${readyCount} of ${results.length} skills`;
-        heroSub =
-          "Ask your manager to confirm now with their PIN, or send it to their review queue.";
+        heroSub = canConfirmNow
+          ? "Confirm these starting levels now, or review the explanations below."
+          : "Send these starting levels to your manager to confirm.";
       } else if (anyCredit) {
         heroHeadline = "A solid start";
-        heroSub =
-          "Review the tips below, then confirm with your manager or retake the check to reach 2.0.";
+        heroSub = canConfirmNow
+          ? "Review the explanations below, then confirm now or retake later."
+          : "Review the explanations below, then send to your manager or retake to reach 2.0.";
       }
 
       body.appendChild(
@@ -1142,31 +1044,10 @@ export async function openQuizModal(domainId, { focusSkillId = null } = {}) {
               },
             })
           : null,
-        submittableProposals.length > 0
-          ? el("button", {
-              type: "button",
-              class: "metro-btn",
-              text: "Submit for manager review",
-              onClick: async (evt) => {
-                const btn = evt.currentTarget;
-                if (btn.disabled) return;
-                btn.disabled = true;
-                try {
-                  await submitQuizProposals(submittableProposals);
-                } catch (err) {
-                  btn.disabled = false;
-                  showToast(err.message, "error");
-                }
-              },
-            })
-          : null,
+        submittableProposals.length > 0 ? buildSubmitActionButton(submittableProposals) : null,
       ]);
 
       body.appendChild(retryRow);
-
-      if (submittableProposals.length > 0) {
-        body.appendChild(buildInlineConfirmPanel(submittableProposals));
-      }
     }
 
     renderV2();
@@ -1249,7 +1130,6 @@ export async function openQuizModal(domainId, { focusSkillId = null } = {}) {
   }
 
   function renderLegacyV1() {
-    deactivateQuizPinPad();
     clear(body);
     pruneUnreachableV1Answers();
 
@@ -1356,7 +1236,9 @@ export async function openQuizModal(domainId, { focusSkillId = null } = {}) {
       body.appendChild(
         el("p", {
           class: "muted-copy",
-          text: "Review your starting levels (max 2.0) before sending to a manager or confirming with a manager PIN.",
+          text: viewerCanConfirmImmediately()
+            ? "Review the starting levels (max 2.0) before confirming."
+            : "Review your starting levels (max 2.0) before sending to your manager.",
         })
       );
     }
@@ -1438,29 +1320,9 @@ export async function openQuizModal(domainId, { focusSkillId = null } = {}) {
     body.appendChild(
       el("div", { class: "admin-toolbar" }, [
         leftActions,
-        el("button", {
-          type: "button",
-          class: "metro-btn",
-          disabled: proposals.length === 0,
-          text: latestSub && latestSub.status === "pending" ? "Update for manager review" : "Submit for manager review",
-          onClick: async (evt) => {
-            const btn = evt.currentTarget;
-            if (btn.disabled) return;
-            btn.disabled = true;
-            try {
-              await submitQuizProposals(proposals);
-            } catch (err) {
-              btn.disabled = false;
-              showToast(err.message, "error");
-            }
-          },
-        }),
+        buildSubmitActionButton(proposals),
       ])
     );
-
-    if (proposals.length > 0) {
-      body.appendChild(buildInlineConfirmPanel(proposals));
-    }
   }
 
   renderLegacyV1();

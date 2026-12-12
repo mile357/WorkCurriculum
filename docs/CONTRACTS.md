@@ -16,9 +16,9 @@
 - **Security & Caching**:
   - Strict CSP header on HTML responses: `Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'self'` (no inline `<script>` tags or `onclick=` handlers anywhere!).
   - Mutating API requests (`POST`, `PUT`, `DELETE`) enforce same-origin `Origin` checks (when `Origin` header is present) and `Content-Type: application/json` for non-empty bodies (`415 Unsupported Media Type` otherwise).
-  - PIN verification (`/api/auth/login`, inline sign-off, inline confirm — replaced by Entra OIDC + local password/TOTP in M2) enforces an escalating per-user cooldown persisted in SQLite (`pin_rate_limits`, surviving restarts): 5 consecutive wrong PINs trigger a 1-minute cooldown (`429 Too Many Requests` + `Retry-After`), adding +1 minute for each additional 5-error streak up to a 10-minute cap, resetting immediately on a valid PIN, Admin PIN reset, CLI PIN reset, or user archive.
+  - Auth verification (`/api/auth/login`, `/api/auth/mfa/verify`) enforces atomic pre-verify throttling persisted in SQLite (`auth_throttle`, surviving restarts, keyed by both `acct:<username>` and `ip:<client_ip>`), with escalating cooldown (`429 Too Many Requests` + `Retry-After`) and generic `401 Invalid credentials.` responses (zero account-existence oracle).
   - All `/api/*` responses MUST include `Cache-Control: no-store`.
-  - All static asset references (`styles.css`, `tree.css`, `app.js`, `js/*.js`, `js/guide/*.js`, `tree.js`, `print.js`, `badges.js`, `theme-boot.js`, `theme-engine.js`) use `?v=42` matching `ASSET_VERSION = "42"` in `public/theme-engine.js`.
+  - All static asset references (`styles.css`, `tree.css`, `app.js`, `js/*.js`, `js/guide/*.js`, `tree.js`, `print.js`, `badges.js`, `theme-boot.js`, `theme-engine.js`) use `?v=43` matching `ASSET_VERSION = "43"` in `public/theme-engine.js`.
 - **Target Form Factors**: Personal desktop/laptop browsers (employees picking their next skill, or a manager sitting alongside a report) and printed offline 1-on-1 / desk-side skill sheets (`public/print.js`).
 
 ---
@@ -64,31 +64,31 @@
 
 ---
 
-## 3. Users, Auth (Name + 4-Digit PIN), Authority & Ledger
+## 3. Users, Workplace Identity, Org Hierarchy, Authority & Ledger
 
-### 3.1 Users & Auth
-- Roles: `"admin"` or `"learner"`.
-- Auth uses **Name + 4-digit PIN** (`^\d{4}$`), hashed with `hashlib.pbkdf2_hmac("sha256", pin.encode(), salt, 120_000)`.
-- First-run bootstrap: When `users` table has 0 rows, `GET /api/auth/bootstrap-status` returns `{"needs_setup": true}` and `POST /api/auth/bootstrap` creates the first Admin (`name`, `pin`) and logs them in.
-- Session stored in `sessions(token_hash, user_id, created_at, expires_at)` via `HttpOnly; SameSite=Lax; Path=/` cookie `lc_session`.
-- **Landing Rule**:
-  - `admin` login → UI opens **Admin Screen**.
-  - `learner` login → UI checks `active_skills` count: if `> 0` opens **Learner Home** (highlighting active skills); if `== 0` opens **RPG Skill Tree**.
+### 3.1 Users, Capability Flags & Org Hierarchy (`lc_engine/org.py`, `lc_engine/authz.py`)
+- **Identity fields**: `display_name` (non-unique), `email` (optional, `COLLATE NOCASE`), `job_title`, `manager_id` (single direct manager adjacency list, cycle-checked on write), `is_super_admin` (`0|1`), `can_author_curricula` (`0|1` — grants curriculum catalog/pack editing with **zero** people progress visibility), `mentor_listing_opt_in` (`0|1`).
+- **Downward Subtree Visibility**: Resolved via recursive CTE (`WITH RECURSIVE ... UNION`) over active users + active, non-revoked, unexpired `visibility_grants(viewer_id, subject_root_id, include_subtree, granted_by, expires_at, revoked_at)`. Super Admins see all users. Every subject-bearing route passes through central deny-by-default `lc_engine/authz.py`.
+- **Primary Auth — Microsoft Entra ID OIDC (Authorization Code + PKCE)**: Single-tenant, `response_mode=query`, scopes `openid profile email`, state + nonce persisted in `oidc_auth_states`, ID token validated over direct TLS token endpoint (OIDC Core §3.1.3.7; checks `iss`, `aud`, `tid`, `exp/nbf`, `nonce`). Keyed immutably by `(provider='entra', subject=f"{tid}:{oid}")` — never mutable email/UPN. First SSO login links a pre-created user by email once within the tenant, then pins `(tid, oid)` forever.
+- **Backup Auth — Local Username + Password + Optional TOTP**: Controlled by `WC_LOCAL_AUTH` (`enabled` [default] | `admins-only` | `disabled`; break-glass local Super Admin always permitted). Passwords enforce NIST SP 800-63B-4 (`>= 12` chars min; `>= 15` chars when single-factor without MFA; common-password blocklist; zero arbitrary composition rules) hashed with PBKDF2-HMAC-SHA256 (`600,000` iterations, versioned `pbkdf2_sha256$600000$<salt>$<hash>`, run outside `DB_LOCK`). RFC 6238 TOTP (30s step, ±1 window, replay-protected via `totp_last_step`, 10 hashed single-use recovery codes) is optional for members and mandatory (`mfa_setup_required` prompt) for local Super Admins.
+- **First-Run Bootstrap**: Protected by a one-time setup token (`WC_SETUP_TOKEN` or auto-generated token logged once on boot when `users` is empty, verified via `hmac.compare_digest`) or CLI `scripts/create_admin.py`. `GET /api/auth/bootstrap-status` returns **only** `{"needs_setup", "oidc_enabled", "local_auth_mode"}` — zero user names or badges.
+- **Sessions**: Rotated on login; `HttpOnly; SameSite=Lax; Path=/` cookie (`__Host-wc_session` with `Secure` over HTTPS, `wc_session` on local HTTP dev). Idle timeout (`WC_SESSION_IDLE_MINUTES`, default `60`) + absolute timeout (`WC_SESSION_ABSOLUTE_HOURS`, default `12`).
+- **Departed Employees (Soft-Archive + Explicit Post-Archival Purge)**: `DELETE /api/admin/users/<id>` soft-archives (`archived_at`, revokes sessions). Super Admins may subsequently invoke `POST /api/admin/users/<id>/purge` (only when `archived_at IS NOT NULL`) to permanently delete the user's own progress, credentials, sessions, requests, and user row while **anonymizing `endorsements.approver_id = NULL` (displayed as `"Former member"`) on coworkers' endorsements** so nobody loses earned mastery or breaks 2-peer quorum.
 
-### 3.2 Authority & Two-Peer Quorum
-- **Admin (`role == "admin"`)**: May approve any learner (or self) for any level `0.5..4.0` unilaterally (`1` active Admin endorsement suffices).
-- **Level 4 Peer (`role == "learner"`)**: May endorse another learner (`approver_id != learner_id`) on `skill_id` for levels **`0.5..3.0` ONLY** (`level_x2 <= 6`) if and only if the approver currently holds **active, unlocked Level `4.0`** on `skill_id`.
-- **Above 3.0 (`3.5` and `4.0`)**: Strictly **Admin-only**.
-- **No notes or photos** on endorsements: store only `learner_id`, `skill_id`, `level_x2`, `approver_id`, `approver_was_admin`, `created_at` (ISO-8601 UTC), `revoked_by_batch_id`.
-- **Duplicate/Upgrade Rule**: A peer (or admin) can endorse the same `(learner_id, skill_id)` at a higher level later; each endorsement is a new immutable event in `endorsements`.
+### 3.2 Authority, Sign-Off Requests & Two-Peer Quorum
+- **No Self-Sign-Off for Anyone**: `approver_id == learner_id` is unconditionally rejected for all users, including Super Admins.
+- **Line Manager (`approver_authority = 'line'`)**: Any active ancestor in the learner's reporting chain may approve `0.5..4.0` unilaterally without needing to hold `>= 3.0` on the skill themselves. Authority is snapshotted on the endorsement so future re-orgs never retroactively invalidate earned mastery.
+- **Super Admin (`approver_authority = 'guide'`)**: May approve any non-self learner `0.5..4.0` unilaterally (escalation / break-glass for org roots).
+- **Peer Mentor (`approver_authority = 'peer'`)**: Any active member holding active, unlocked `4.0` on `skill_id` may endorse another member (`approver_id != learner_id`) for **`0.5..3.0` ONLY** (`level_x2 <= 6`) via a **member-initiated, text-free `signoff_request`** (2 distinct peers required for quorum). Peers are discoverable in chips ONLY when `mentor_listing_opt_in == 1`, and an open request grants read scope to *that single skill only while pending*.
+- **Zero Free-Text Invariant**: Neither `endorsements` nor `signoff_requests` carry notes, comments, or attachments. Every endorsement logs a text-free `security_events` row (`event="endorsement_recorded"`).
 - **Computed Achieved Level** (before prerequisite lockout check):
   - For a given `(learner_id, skill_id)`, consider all active endorsements (`revoked_by_batch_id IS NULL`):
   - For each candidate `lvl` in `8, 7, 6, 5, 4, 3, 2, 1` (descending):
-    - `has_admin = any(e.approver_was_admin == 1 and e.level_x2 >= lvl)`
-    - `peer_approvers = {e.approver_id for e in active if e.approver_was_admin == 0 and e.level_x2 >= lvl}`
-    - Achieved at `lvl` if `has_admin` OR (`lvl <= 6` and `len(peer_approvers) >= 2`).
+    - `has_single = any(e.approver_authority in ('guide', 'line') and e.level_x2 >= lvl)`
+    - `peer_approvers = {e.approver_id if e.approver_id is not None else -e.id for e in active if e.approver_authority == 'peer' and e.level_x2 >= lvl}`
+    - Achieved at `lvl` if `has_single` OR (`lvl <= 6` and `len(peer_approvers) >= 2`).
     - Return highest achieved `lvl / 2.0` (or `0.0`).
-  - Also compute `pending_peer_endorsement`: if a single active L4 peer endorsed higher than `achieved_level` (e.g. `1/2` endorsements toward `3.0`), return `{"target_level": 3.0, "count": 1, "required": 2, "approvers": [{"id": ..., "name": ..., "created_at": ...}]}` so the UI clearly shows *"1 of 2 Level 4 peer sign-offs"*.
+  - Also compute `pending_peer_endorsement`: if a single active L4 peer endorsed higher than `achieved_level`, return `{"target_level": 3.0, "count": 1, "required": 2, "approvers": [{"id": ..., "name": ..., "created_at": ...}]}`.
 
 ### 3.3 Audit Trail & Rollbacks
 - Table `revocation_batches(id, mode, target_approver_a, target_approver_b, skill_id, since_ts, until_ts, reason, created_by_admin_id, created_at, undone_at, undone_by_admin_id)`.
@@ -327,49 +327,103 @@ Placement quizzes are **objective, criterion-referenced checks of Level `2.0` ON
 
 ---
 
-## 7. SQLite Schema (`lc_engine/db.py`)
+## 7. SQLite Schema (`lc_engine/db.py`, `lc_engine/migrations.py` — `user_version = 3`)
 
 ```sql
 users (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  name TEXT NOT NULL UNIQUE COLLATE NOCASE,
-  role TEXT NOT NULL CHECK(role IN ('admin', 'learner')),
-  pin_hash TEXT NOT NULL,
-  pin_salt TEXT NOT NULL,
+  display_name TEXT NOT NULL,
+  email TEXT COLLATE NOCASE,
+  job_title TEXT NOT NULL DEFAULT '',
+  manager_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  is_super_admin INTEGER NOT NULL DEFAULT 0 CHECK(is_super_admin IN (0, 1)),
+  can_author_curricula INTEGER NOT NULL DEFAULT 0 CHECK(can_author_curricula IN (0, 1)),
+  mentor_listing_opt_in INTEGER NOT NULL DEFAULT 0 CHECK(mentor_listing_opt_in IN (0, 1)),
   theme_id TEXT DEFAULT 'atlas',
   theme_mode TEXT DEFAULT 'dark',
   accent_color TEXT DEFAULT '#1F8A88',
   celebrations_json TEXT DEFAULT NULL,
   archived_at TEXT DEFAULT NULL,
-  created_at TEXT NOT NULL
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+)
+
+user_identities (
+  provider TEXT NOT NULL CHECK(provider IN ('entra', 'local')),
+  subject TEXT NOT NULL,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at TEXT NOT NULL,
+  last_login_at TEXT,
+  PRIMARY KEY (provider, subject)
+)
+
+local_credentials (
+  user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  password_hash TEXT NOT NULL,
+  totp_secret TEXT,
+  totp_enabled_at TEXT,
+  totp_last_step INTEGER,
+  recovery_codes_json TEXT,
+  must_change INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT NOT NULL
 )
 
 sessions (
   token_hash TEXT PRIMARY KEY,
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  auth_method TEXT NOT NULL DEFAULT 'local',
   created_at TEXT NOT NULL,
+  last_seen_at TEXT NOT NULL,
+  idle_expires_at TEXT NOT NULL,
   expires_at TEXT NOT NULL
 )
 
-pin_rate_limits (
-  user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+auth_throttle (
+  key TEXT PRIMARY KEY,
   failures INTEGER NOT NULL DEFAULT 0,
   locked_until REAL NOT NULL DEFAULT 0
+)
+
+oidc_auth_states (
+  state TEXT PRIMARY KEY,
+  nonce TEXT NOT NULL,
+  code_verifier TEXT NOT NULL,
+  created_at REAL NOT NULL,
+  expires_at REAL NOT NULL
+)
+
+mfa_challenges (
+  token_hash TEXT PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at REAL NOT NULL,
+  expires_at REAL NOT NULL
+)
+
+visibility_grants (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  viewer_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  subject_root_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  include_subtree INTEGER NOT NULL DEFAULT 1 CHECK(include_subtree IN (0, 1)),
+  granted_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  created_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  revoked_at TEXT DEFAULT NULL
 )
 
 revocation_batches (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   mode TEXT NOT NULL CHECK(mode IN ('single', 'pair')),
-  target_approver_a INTEGER NOT NULL REFERENCES users(id),
-  target_approver_b INTEGER REFERENCES users(id),
+  target_approver_a INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  target_approver_b INTEGER REFERENCES users(id) ON DELETE SET NULL,
   skill_id TEXT,
   since_ts TEXT,
   until_ts TEXT,
   reason TEXT NOT NULL DEFAULT '',
-  created_by_admin_id INTEGER NOT NULL REFERENCES users(id),
+  created_by_admin_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
   created_at TEXT NOT NULL,
   undone_at TEXT,
-  undone_by_admin_id INTEGER REFERENCES users(id)
+  undone_by_admin_id INTEGER REFERENCES users(id) ON DELETE SET NULL
 )
 
 endorsements (
@@ -377,10 +431,38 @@ endorsements (
   learner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   skill_id TEXT NOT NULL,
   level_x2 INTEGER NOT NULL CHECK(level_x2 BETWEEN 1 AND 8),
-  approver_id INTEGER NOT NULL REFERENCES users(id),
-  approver_was_admin INTEGER NOT NULL CHECK(approver_was_admin IN (0, 1)),
+  approver_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  approver_authority TEXT NOT NULL CHECK(approver_authority IN ('guide', 'line', 'peer')),
   created_at TEXT NOT NULL,
   revoked_by_batch_id INTEGER REFERENCES revocation_batches(id)
+)
+
+signoff_requests (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  learner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  skill_id TEXT NOT NULL,
+  target_level_x2 INTEGER NOT NULL CHECK(target_level_x2 BETWEEN 1 AND 8),
+  approver_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  status TEXT NOT NULL CHECK(status IN ('pending', 'approved', 'declined', 'cancelled', 'expired')),
+  created_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  resolved_at TEXT DEFAULT NULL,
+  endorsement_id INTEGER REFERENCES endorsements(id)
+)
+
+security_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  at TEXT NOT NULL,
+  actor_id INTEGER,
+  event TEXT NOT NULL,
+  subject_id INTEGER,
+  meta_json TEXT NOT NULL DEFAULT '{}'
+)
+
+app_meta (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL,
+  updated_at TEXT NOT NULL
 )
 
 active_skills (
@@ -397,7 +479,7 @@ placement_submissions (
   proposals_json TEXT NOT NULL,
   status TEXT NOT NULL CHECK(status IN ('pending', 'reviewed')),
   created_at TEXT NOT NULL,
-  reviewed_by_admin_id INTEGER REFERENCES users(id),
+  reviewed_by_admin_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
   reviewed_at TEXT
 )
 
@@ -439,110 +521,68 @@ user_tree_preferences (
 
 ---
 
-## 8. REST API Contract (`server.py`)
+## 8. REST API Contract (`server.py` — Milestone 2)
 
-All endpoints return JSON with `Cache-Control: no-store`. Errors return `{"error": "<message>"}` with appropriate HTTP status (`400`, `401`, `403`, `404`, `409`).
+All endpoints return JSON with `Cache-Control: no-store`. Errors return `{"error": "<message>"}` with appropriate HTTP status (`400`, `401`, `403`, `404`, `409`, `429`).
 
-### Health, Auth & Profiles
-- `GET /api/health` → lightweight liveness/DB check (`{"ok": true}`, no catalog scan)
-- `GET /api/auth/bootstrap-status` → `{"needs_setup": bool, "profiles": [{"id", "name", "role", "recent_badges", "total_badge_count"}]}`
-- `POST /api/auth/bootstrap` `{name, pin}` → creates first Admin & sets session cookie → `{"user": {...}}`
-- `POST /api/auth/login` `{user_id, pin}` (or `{name, pin}`) → sets session cookie → `{"user": {...}, "active_skill_count": int, "default_view": "admin"|"home"|"tree"}`
-- `POST /api/auth/logout` → clears session cookie
-- `GET /api/auth/me` → current user + theme prefs + `active_skill_count` + `default_view`
+### Health, Auth & Account Security
+- `GET /api/health` → lightweight liveness/DB check (`{"ok": true}`)
+- `GET /api/auth/bootstrap-status` → `{"needs_setup": bool, "oidc_enabled": bool, "local_auth_mode": "enabled"|"admins-only"|"disabled"}` *(zero user names, profiles, or badges)*
+- `POST /api/auth/bootstrap` `{setup_token, display_name, username, password, email?}` → verifies one-time setup token (`WC_SETUP_TOKEN` or boot-generated token), creates first local Super Admin, sets session cookie → `{"user": {...}, "mfa_setup_recommended": true}`
+- `POST /api/auth/login` `{username, password}` → enforces `WC_LOCAL_AUTH` and atomic pre-verify throttle; returns either `{"user": {...}, "active_skill_count": int, "default_view": "team"|"home"|"tree", "mfa_setup_recommended": bool}` (with session cookie) OR `{"mfa_required": true, "mfa_token": "<short-lived token>"}` (no session cookie yet)
+- `POST /api/auth/mfa/verify` `{mfa_token, code}` → verifies 6-digit TOTP (with replay check) or single-use recovery code, rotates session cookie → `{"user": {...}, "active_skill_count": int, "default_view": ...}`
+- `GET /api/auth/oidc/login` → redirects (`302`) to Microsoft Entra ID authorize endpoint with PKCE (`S256`), `state`, `nonce`
+- `GET /api/auth/oidc/callback` → validates `state` + exchanges code over TLS + verifies `iss`/`aud`/`tid`/`exp`/`nbf`/`nonce`, links/looks up `(entra, tid:oid)`, sets session cookie, redirects to `/`
+- `POST /api/auth/logout` → revokes current session and clears cookie
+- `POST /api/auth/logout-all` → revokes all sessions for current user and clears cookie
+- `GET /api/auth/me` → current user + capabilities (`is_super_admin`, `can_author_curricula`, `has_reports`, `incoming_request_count`, `has_local_credentials`, `totp_enabled`, `mentor_listing_opt_in`, `auth_method`) + theme prefs + `active_skill_count` + `default_view`
 - `PUT /api/me/preferences` `{themeId, theme, accentColor}` → saves current user's theme settings
+- `PUT /api/me/mentor-opt-in` `{opt_in: bool}` → opts in/out of Peer Mentor discovery chips
+- `PUT /api/me/password` `{current_password, new_password}` → updates local password (revokes other sessions)
+- `GET /api/me/mfa/totp` → returns `{totp_enabled: bool}` (or generates pending secret + `otpauth_uri` when `?setup=1`)
+- `POST /api/me/mfa/totp` `{secret, code}` → verifies TOTP code, enables TOTP, returns one-time `recovery_codes: [...]`
+- `DELETE /api/me/mfa/totp` `{password, code}` → disables TOTP (blocked for local-only Super Admins if policy requires MFA)
 - `GET /api/themes` → auto-discovers `public/themes/*/theme.json` → `{"themes": [...]}`
 
-### Learner Curriculum, Active Skills & Endorsements
-- `GET /api/state?learner_id=<optional_for_admin>` → returns full evaluated state for learner:
-  ```json
-  {
-    "learner": {"id": 2, "name": "Sam", "role": "learner"},
-    "progress_summary": {
-      "by_tree": {
-        "life-curriculum": {
-          "foundations_count": 4,
-          "proficient_count": 3,
-          "advanced_count": 1,
-          "domains_complete_count": 1,
-          "domains_total": 5,
-          "skills_total": 45
-        }
-      }
-    },
-    "ring_breadth": {
-      "1": {
-        "core_domains_total": 5,
-        "domains_at_2": 3,
-        "domains_at_3": 1,
-        "roots_ready_2": false,
-        "proven_roots_3": false,
-        "per_domain": { "safety-readiness": { "count_at_2": 2, "count_at_3": 1 } }
-      }
-    },
-    "ring_breadth_by_tree": {
-      "life-curriculum": { "1": { "core_domains_total": 5, ... } }
-    },
-    "active_skill_ids": ["safety-readiness.kitchen-safety"],
-    "visible_tree_ids": ["life-curriculum"],
-    "trees": [ { "id": "life-curriculum", "name": "Life Curriculum", "description": "...", "pack_ids": ["life-ring-1", "life-ring-2", "life-ring-3"], "domain_ids": [...], "domain_count": 15, "skill_count": 151, "visible": true, "earned_skill_count": 0, "earned_badge_count": 0, "ring_titles": {"1": "...", "2": "...", "3": "..."}, "ring_horizon_label": "Adulthood Domains Ahead" } ],
-    "domains": [ { "id", "name", "short_name", "ring", "order", "icon", "accent_hint", "description", "pack_id", "unlocked", "unmet_requirements", "stats": {"total", "unlocked", "proficient", "mastered"}, "has_quiz", "quiz_schema_version", "pending_quiz_submission_id" } ],
-    "skills": [ { "id", "domain_id", "pack_id", "name", "summary", "order", "skill_type", "scale", "resources", "has_quiz_check", "unlock_rules", "status": "unlocked"|"locked"|"locked_suspended", "achieved_level", "effective_level", "unmet_requirements", "pending_peer_endorsement", "endorsements": [{"id","level","approver_id","approver_name","approver_was_admin","created_at"}], "is_active": bool, "is_overridden": bool } ],
-    "eligible_approvers_by_skill": { "<skill_id>": [{"id", "name", "role"}] }
-  }
-  ```
-- `POST /api/active-skills/toggle` `{skill_id}` → toggles pinned/working-on status for current user (auto-restoring owner tree visibility if pinned from an earned badge on a hidden tree) → `{"active_skill_ids": [...], "is_active": bool}`
-- `PUT /api/me/trees` `{tree_id, visible, learner_id?}` → non-destructively adds (`visible: true`) or removes (`visible: false`) an installed skill tree from the user's workspace (`learner_id` Admin-only when inspecting another user). Refuses hiding the final visible tree (`400`), unpins `active_skills` in a hidden tree so focus slots stay clean, and preserves 100% of endorsements, badges, and Level-4 mentoring authority → `{"tree_id", "visible", "visible_tree_ids": [...], "active_skill_ids": [...], "unpinned_count": int}`
-- `POST /api/me/celebrations/ack` `{scope: "home"|"map"|"both", source_skill_ids?}` → advances celebration watermark for the current user → `{"celebrations": {...}}`
-- `POST /api/endorsements` `{learner_id, skill_id, level, approver_id, approver_pin}`:
-  - Supports **both** inline PIN sign-off (replaced by `signoff_requests` in M2) **and** logged-in Admin sign-off (if current session is Admin and `approver_id` omitted).
-  - Enforces: `level > 3.0` strictly Admin-only; peer must hold active unlocked `4.0` on `skill_id` and `approver_id != learner_id`.
-  - Returns updated `skill` state + updated `progress_summary` (no `rpg` / XP payload).
+### Member Curriculum, State, Team & Sign-Off Requests
+- `GET /api/state?learner_id=<optional>` → enforces `authz.can_view_progress(viewer, subject_id)`; returns:
+  - `viewer`: `{"id", "is_self", "can_view", "can_request_signoff", "can_author_curricula", "is_super_admin", "has_reports"}`
+  - `learner`: `{"id", "name", "display_name", "email", "job_title", "manager_id", "is_super_admin", "can_author_curricula", "mentor_listing_opt_in"}`
+  - `progress_summary`: `{"by_tree": {...}}` *(included when `is_self` is true; omitted on manager views of others)*
+  - `ring_breadth`, `ring_breadth_by_tree`, `active_skill_ids`, `visible_tree_ids`, `trees`, `domains` (incl. `unlock_rules`), `celebrations`
+  - `skills`: each skill includes `approval: {"viewer_can_approve": bool, "viewer_max_level": 4.0|3.0|null, "chips": [{"id", "name", "relation": "line"|"mentor"}], "pending_request": {"id", "target_level", "approver_id", "approver_name", "created_at"} | null}` and `endorsements: [{"id","level","approver_id","approver_name","approver_authority","created_at"}]` (`approver_name = "Former member"` when `approver_id IS NULL`). *(No org-wide `eligible_approvers_by_skill`.)*
+- `GET /api/team?root=<user_id>` → lightweight one-level subtree view (`authz` checks `root in visible_subject_ids(viewer)`): returns `{root, breadcrumbs, members: [{id, display_name, job_title, is_super_admin, can_author_curricula, has_reports, report_count, focus: [{skill_id, name, effective_level}], pending_requests_for_viewer: [...], pending_placements_count}], incoming_peer_requests: [...]}`. *(Zero mastery counts, zero `last_activity`.)*
+- `GET /api/people/search?q=<query>&scope=<subtree|mentors>&skill_id=<optional>` → `scope=subtree` searches within `visible_subject_ids(viewer)`; `scope=mentors&skill_id=<id>` returns names/IDs of opted-in `4.0` peers on `skill_id` (never self).
+- `POST /api/active-skills/toggle` `{skill_id}` → toggles pinned focus for current user.
+- `PUT /api/me/trees` `{tree_id, visible, learner_id?}` → non-destructively toggles visible tree (`learner_id` requires `is_self` or `can_endorse`/Super Admin).
+- `POST /api/me/celebrations/ack` `{scope: "home"|"map"|"both", source_skill_ids?}` → advances celebration watermark for current user.
+- `POST /api/endorsements` `{learner_id, skill_id, level}` → logged-in viewer endorses `learner_id` (enforces `authz.can_endorse`; NEVER self; writes `security_events` row) → returns updated `skill` + `progress_summary` (if self).
+- `POST /api/signoff-requests` `{skill_id, target_level, approver_id}` → creates text-free pending request (14-day expiry) from current user to eligible `approver_id`.
+- `GET /api/signoff-requests` → returns `{incoming: [...], outgoing: [...]}` (incoming includes single-skill scale + requester's current level so Peer Mentors can review without tree access).
+- `POST /api/signoff-requests/<id>/resolve` `{action: "approve"|"adjust"|"decline", level?}` → approver resolves from their own session (`approve`/`adjust` re-checks `authz.can_endorse` and records endorsement; `decline` marks declined with zero reason text).
+- `DELETE /api/signoff-requests/<id>` → requester cancels their own pending request.
 
-### Placement Quizzes (Strict Level `2.0` Cap)
-- `GET /api/domains/<domain_id>/quiz` → returns `quiz.json` payload for that domain including `schema_version` (`1` or `2`), `max_level: 2.0`, and `latest_submission`.
-- `POST /api/domains/<domain_id>/quiz/submit` `{proposals: [{"skill_id", "proposed_level", "score"?, "safety_review_required"?}], approver_id?, approver_pin?, confirm_immediately?}`:
-  - Hard-clamps every `proposed_level <= 2.0` (`{0.0, 0.5, 1.0, 1.5, 2.0}`) and preserves optional per-proposal `score` (e.g. `"3/3"`) and `safety_review_required` (`bool`) in `proposals_json`.
-  - **Standard (Pending) Flow**: When `approver_id`/`approver_pin` and `confirm_immediately` are omitted, queues `"pending"` submission for review and returns `{"submission": ..., "confirmed": false}`.
-  - **Inline Confirmation**: When `approver_id` + `approver_pin` are supplied (or `confirm_immediately: true` from an active Admin session), verifies PBKDF2 PIN **outside `DB_LOCK`** and confirms approver is an active Admin, then atomically records the submission as `status='reviewed'` AND inserts Admin endorsements for every proposal with `proposed_level > 0`, returning `{"submission": ..., "confirmed": true, "endorsed_count": N, "progress_summary": ...}`.
-- `GET /api/admin/placements` → lists pending placement submissions with user name, domain name, and proposals (including `score` and `safety_review_required` when present).
-- `POST /api/admin/placements/<id>/review` `{decisions: [{"skill_id", "approved_level"}]}` (`approved_level: 0` skips/rejects) → writes Admin endorsement events for approved items and marks submission `"reviewed"`. Learner-submitted proposals remain strictly hard-clamped to `<= 2.0`, while Managers/Admins may intentionally select a **Direct Override (`2.5–4.0`)** during review when they have already observed live mastery.
+### Knowledge Checks (Strict Level `2.0` Cap)
+- `GET /api/domains/<domain_id>/quiz` → returns `quiz.json` payload (`max_level: 2.0`, `latest_submission`).
+- `POST /api/domains/<domain_id>/quiz/submit` `{proposals: [...], learner_id?, confirm_immediately?}`:
+  - Hard-clamps every `proposed_level <= 2.0`.
+  - `confirm_immediately: true` is allowed **only** when the logged-in viewer is a line manager or Super Admin for `learner_id` AND `viewer.id != learner_id` (never self-approval!). Otherwise queues `"pending"` submission routed to the user's upward reporting chain.
+- `GET /api/admin/placements` → lists pending submissions scoped strictly to `visible_subject_ids(viewer)` (excluding viewer's own submissions!).
+- `POST /api/admin/placements/<id>/review` `{decisions: [{"skill_id", "approved_level"}]}` → enforces `authz.can_endorse` for `learner_id` (never self!).
 
-### Admin: Users, Backup, Audit & Rollbacks
-- `GET /api/admin/backup` → Admin-only one-click backup download: takes a consistent live SQLite snapshot via `sqlite3.Connection.backup()` under `DB_LOCK`, bundles the DB plus local custom packs (if present) into a `.zip`, and returns `200 application/zip` with `Content-Disposition: attachment; filename="workcurriculum-backup-YYYYMMDD-HHMMSS.zip"` and `Cache-Control: no-store`
-- `GET /api/admin/users` → all users (active + archived) + operational stats (`active_skill_count`, `endorsements_granted`, `pending_placements_count` — zero XP/level/rank or comparative mastery counts)
-- `POST /api/admin/users` `{name, role, pin}` → creates user
-- `PUT /api/admin/users/<id>` `{name?, role?, pin?}` → updates user (prevents demoting the last active Admin; invalidates sessions on PIN change or Admin demotion)
-- `DELETE /api/admin/users/<id>` → soft-archives user (`archived_at`, preserving historical ledger; prevents archiving last active Admin or self)
-- `POST /api/admin/users/<id>/restore` → restores an archived user back to active status
-- `GET /api/admin/audit` `?approver_id=&learner_id=&skill_id=&include_revoked=1` → full endorsement ledger log + `revocation_batches`
-- `POST /api/admin/rollbacks/preview` `{mode, target_approver_a, target_approver_b?, skill_id?, since_ts?, until_ts?}` → dry-run impact summary
-- `POST /api/admin/rollbacks` `{mode?, target_approver_a?, target_approver_b?, skill_id?, since_ts?, until_ts?, reason, endorsement_ids?}` → commits rollback batch (by criteria or explicit `endorsement_ids`)
-- `POST /api/admin/rollbacks/<batch_id>/undo` → reverses rollback batch
-
-### Admin: Curriculum Customization & 3-Way GitHub Sync
-- `GET /api/admin/curriculum` → all packs, domains, and skills including disabled & local overrides
-- `PUT /api/admin/curriculum/override` `{entity_type, entity_id, pack_id, disabled?, override_data?}` → saves/clears local override or hide toggle
-- `POST /api/admin/curriculum/custom-skill` `{domain_id, name, summary, skill_type?, unlock_rules, scale, resources?}` → creates a local team skill inside `packs/local-custom/`
-- `POST /api/admin/packs/toggle` `{pack_id, disabled, cascade?}` → enables/disables an installed pack (honoring hard `requires`/`required_by` dependencies)
-- `POST /api/admin/packs/remove` `{pack_id, cascade?}` → removes an installed pack from disk without touching learner endorsement history
-- `GET /api/admin/sync/sources` → configured GitHub pack sources
-- `POST /api/admin/sync/sources` `{pack_id, repo_url, branch, subpath}` → saves/updates GitHub repo source
-- `POST /api/admin/sync/inspect-repo` `{repo_url, branch?, subpath?}` → inspects a public GitHub repo for installable packs and stages an install session
-- `POST /api/admin/sync/install-packs` `{session_token, pack_ids}` → validates and installs selected packs (plus same-repo hard dependencies) from a staged inspect session
-- `POST /api/admin/sync/check` `{pack_id}` (or `{repo_url, branch, subpath}`) → fetches GitHub zipball/files into temp staging, runs 3-way hash diff against `pack_sources.file_hashes_json` + `curriculum_overrides`, returns structured conflict report:
-  ```json
-  {
-    "sync_token": "<id>",
-    "pack_id": "core",
-    "clean_updates": [...],
-    "modified_conflicts": [{"entity_type","entity_id","name","local_data","upstream_data"}],
-    "disabled_updates": [{"entity_type","entity_id","name","upstream_data"}],
-    "new_items": [{"entity_type","entity_id","name","upstream_data"}],
-    "removed_upstream": [...]
-  }
-  ```
-- `POST /api/admin/sync/apply` `{sync_token, resolutions: {"<entity_type>:<entity_id>": "keep_mine"|"take_upstream"|"keep_disabled"|"enable_update"|"add"|"skip"}}` → applies clean updates + resolutions atomically and updates stored upstream hashes!
+### Super Admin & Curriculum Author Endpoints
+- `GET /api/admin/users` *(Super Admin only)* → directory of active + archived users (with `manager_id`, `email`, `job_title`, capability flags, `has_local_credentials`, `totp_enabled`, `entra_linked`, operational counts — zero mastery counts).
+- `POST /api/admin/users` *(Super Admin only)* `{display_name, email?, job_title?, manager_id?, is_super_admin?, can_author_curricula?, username?, password?}` → creates user (cycle-checks `manager_id`).
+- `PUT /api/admin/users/<id>` *(Super Admin only)* → updates profile, `manager_id` (cycle-checked), capability flags, or resets local password (prevents demoting last active Super Admin; invalidates sessions on privilege drop/password reset).
+- `DELETE /api/admin/users/<id>` *(Super Admin only)* → soft-archives user (`archived_at`, revokes sessions; prevents archiving last active Super Admin or self).
+- `POST /api/admin/users/<id>/restore` *(Super Admin only)* → restores archived user.
+- `POST /api/admin/users/<id>/purge` *(Super Admin only)* → **permanently deletes an already-archived user's records** (`archived_at IS NOT NULL`) while anonymizing `endorsements.approver_id = NULL` on coworkers' endorsements and recording a PII-free `security_events` row.
+- `POST /api/admin/users/import-csv` *(Super Admin only)* `{csv_text}` → bulk imports/updates users & `manager_email` links cleanly.
+- `GET/POST/DELETE /api/admin/visibility-grants` *(Super Admin only)* → manage expiring dotted-line visibility grants.
+- `GET /api/admin/security-events` *(Super Admin only)* → recent PII-free security audit events.
+- `GET /api/admin/backup` *(Super Admin only)* → consistent live DB + local custom packs `.zip` download (`workcurriculum-backup-YYYYMMDD-HHMMSS.zip`).
+- `GET /api/admin/audit`, `POST /api/admin/rollbacks/preview`, `POST /api/admin/rollbacks`, `POST /api/admin/rollbacks/<batch_id>/undo` *(Super Admin only)*.
+- `GET /api/admin/curriculum`, `PUT /api/admin/curriculum/override`, `POST /api/admin/curriculum/custom-skill`, `POST /api/admin/packs/toggle`, `POST /api/admin/packs/remove`, `/api/admin/sync/*` *(Super Admin OR `can_author_curricula`)*.
 
 ---
 

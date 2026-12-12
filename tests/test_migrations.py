@@ -1,4 +1,4 @@
-"""Tests for ordered schema migrations, DB path resolution, structured logging, and router table."""
+"""Tests for ordered schema migrations (v0/v1/v2 -> v3), DB path resolution, structured logging, and router table."""
 
 from __future__ import annotations
 
@@ -27,9 +27,21 @@ class TestMigrationsAndDbPath(unittest.TestCase):
         db_path = self.tmp / "fresh.db"
         conn = db.init_db(db_path=db_path)
         try:
+            self.assertEqual(migrations.get_user_version(conn), 3)
             self.assertEqual(migrations.get_user_version(conn), migrations.LATEST_VERSION)
             baks = list(self.tmp.glob("*.bak"))
             self.assertEqual(baks, [])
+            user_cols = {r[1] for r in conn.execute("PRAGMA table_info(users)").fetchall()}
+            self.assertIn("display_name", user_cols)
+            self.assertIn("manager_id", user_cols)
+            self.assertIn("is_super_admin", user_cols)
+            self.assertIn("can_author_curricula", user_cols)
+            self.assertIn("mentor_listing_opt_in", user_cols)
+            self.assertIsNone(
+                conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='pin_rate_limits'"
+                ).fetchone()
+            )
         finally:
             conn.close()
 
@@ -43,12 +55,11 @@ class TestMigrationsAndDbPath(unittest.TestCase):
         finally:
             conn2.close()
 
-    def test_legacy_v0_db_upgrades_with_snapshot_dedupe_and_dead_key_strip(self) -> None:
+    def test_legacy_v0_db_upgrades_to_v3_preserving_endorsements_and_migrating_roles(self) -> None:
         db_path = self.tmp / "legacy.db"
         raw = sqlite3.connect(str(db_path))
         try:
-            # Build an authentic pre-migration v0 database (user_version == 0, lacking newer
-            # columns/tables, with duplicate pending placements and retired XP keys).
+            # Build an authentic pre-migration v0 database with users, sessions, endorsements, rollbacks, placements.
             raw.executescript(
                 """
                 PRAGMA user_version = 0;
@@ -111,7 +122,13 @@ class TestMigrationsAndDbPath(unittest.TestCase):
                 );
                 INSERT INTO users (id, name, role, pin_hash, pin_salt, created_at)
                 VALUES (1, 'Dana', 'admin', 'h', 's', '2025-01-01T00:00:00Z'),
-                       (2, 'Sam', 'learner', 'h', 's', '2025-01-01T00:00:00Z');
+                       (2, 'Sam', 'learner', 'h', 's', '2025-01-01T00:00:00Z'),
+                       (3, 'Lee', 'learner', 'h', 's', '2025-01-01T00:00:00Z');
+                INSERT INTO sessions (token_hash, user_id, created_at, expires_at)
+                VALUES ('old-pin-session', 1, '2025-01-01T00:00:00Z', '2030-01-01T00:00:00Z');
+                INSERT INTO endorsements (id, learner_id, skill_id, level_x2, approver_id, approver_was_admin, created_at)
+                VALUES (100, 2, 'd1.a', 6, 1, 1, '2025-01-02T00:00:00Z'),
+                       (101, 2, 'd1.b', 6, 3, 0, '2025-01-02T00:00:00Z');
                 INSERT INTO placement_submissions (id, learner_id, domain_id, proposals_json, status, created_at)
                 VALUES (10, 2, 'd1', '[]', 'pending', '2025-01-02T00:00:00Z'),
                        (11, 2, 'd1', '[{"skill_id":"d1.a","proposed_level":2.0}]', 'pending', '2025-01-03T00:00:00Z');
@@ -121,35 +138,85 @@ class TestMigrationsAndDbPath(unittest.TestCase):
         finally:
             raw.close()
 
-        # First upgrade: automatic pre-migration .bak snapshot created, v1 + v2 run.
+        # First upgrade: automatic pre-migration .bak snapshot created, v1 + v2 + v3 run.
         conn = db.init_db(db_path=db_path)
         try:
-            self.assertEqual(migrations.get_user_version(conn), migrations.LATEST_VERSION)
-            baks = list(self.tmp.glob("legacy.db.pre-v2-*.bak"))
+            self.assertEqual(migrations.get_user_version(conn), 3)
+            baks = list(self.tmp.glob("legacy.db.pre-v3-*.bak"))
             self.assertEqual(len(baks), 1)
             self.assertGreater(baks[0].stat().st_size, 0)
 
-            # Snapshot preserves pre-migration state (both pending rows, user_version=0)
+            # Snapshot preserves pre-migration state
             snap_conn = sqlite3.connect(str(baks[0]))
             try:
                 self.assertEqual(migrations.get_user_version(snap_conn), 0)
                 self.assertEqual(
-                    snap_conn.execute("SELECT COUNT(*) FROM placement_submissions").fetchone()[0],
-                    2,
+                    snap_conn.execute("SELECT COUNT(*) FROM placement_submissions").fetchone()[0], 2
                 )
             finally:
                 snap_conn.close()
 
-            # Live DB has missing columns/tables added and duplicate pending row deduped to MAX(id)
+            # Verify v3 users table rebuild + role -> is_super_admin migration
             cols = {r[1] for r in conn.execute("PRAGMA table_info(users)").fetchall()}
-            self.assertIn("celebrations_json", cols)
-            self.assertIn("archived_at", cols)
-            for tbl in ("pin_rate_limits", "pack_settings", "user_tree_preferences"):
+            self.assertIn("display_name", cols)
+            self.assertIn("manager_id", cols)
+            self.assertIn("is_super_admin", cols)
+            self.assertIn("can_author_curricula", cols)
+            self.assertIn("mentor_listing_opt_in", cols)
+            self.assertNotIn("pin_hash", cols)
+            self.assertNotIn("role", cols)
+
+            u1 = conn.execute("SELECT display_name, is_super_admin FROM users WHERE id = 1").fetchone()
+            u2 = conn.execute("SELECT display_name, is_super_admin FROM users WHERE id = 2").fetchone()
+            self.assertEqual((u1[0], u1[1]), ("Dana", 1))
+            self.assertEqual((u2[0], u2[1]), ("Sam", 0))
+
+            # Non-unique display_name allowed in v3!
+            conn.execute(
+                "INSERT INTO users (display_name, created_at, updated_at) VALUES ('Sam', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')"
+            )
+            conn.commit()
+
+            # Legacy PIN sessions dropped and pin_rate_limits dropped
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM sessions").fetchone()[0], 0)
+            self.assertIsNone(
+                conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='pin_rate_limits'"
+                ).fetchone()
+            )
+
+            # New v3 tables created
+            for tbl in (
+                "user_identities",
+                "local_credentials",
+                "auth_throttle",
+                "oidc_auth_states",
+                "mfa_challenges",
+                "visibility_grants",
+                "signoff_requests",
+                "security_events",
+                "app_meta",
+                "pack_settings",
+                "user_tree_preferences",
+            ):
                 self.assertIsNotNone(
                     conn.execute(
                         "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (tbl,)
-                    ).fetchone()
+                    ).fetchone(),
+                    f"Missing table {tbl}",
                 )
+
+            # Endorsements preserved and approver_was_admin back-filled to approver_authority
+            e100 = conn.execute(
+                "SELECT approver_authority FROM endorsements WHERE id = 100"
+            ).fetchone()
+            e101 = conn.execute(
+                "SELECT approver_authority FROM endorsements WHERE id = 101"
+            ).fetchone()
+            self.assertEqual(e100[0], "guide")
+            self.assertEqual(e101[0], "peer")
+
+            # Duplicate pending placements deduped to MAX(id)
             pending_ids = [
                 r[0]
                 for r in conn.execute(
@@ -158,7 +225,7 @@ class TestMigrationsAndDbPath(unittest.TestCase):
             ]
             self.assertEqual(pending_ids, [11])
 
-            # Seed retired XP keys and verify migration v2 strips them cleanly without deleting valid keys.
+            # Seed retired XP keys and rewind user_version=1 to verify idempotent v2+v3 re-run
             conn.execute(
                 "UPDATE users SET celebrations_json = ? WHERE id = 2",
                 (
@@ -174,7 +241,7 @@ class TestMigrationsAndDbPath(unittest.TestCase):
 
         conn2 = db.init_db(db_path=db_path)
         try:
-            self.assertEqual(migrations.get_user_version(conn2), migrations.LATEST_VERSION)
+            self.assertEqual(migrations.get_user_version(conn2), 3)
             cel = json.loads(
                 conn2.execute("SELECT celebrations_json FROM users WHERE id = 2").fetchone()[0]
             )
@@ -182,8 +249,8 @@ class TestMigrationsAndDbPath(unittest.TestCase):
             self.assertNotIn("home_seen_rank_title", cel)
             self.assertNotIn("last_celebration", cel)
             self.assertEqual(cel["home_seen_badge_keys"], ["skill:d1.a:solid"])
+            self.assertEqual(conn2.execute("PRAGMA foreign_key_check").fetchall(), [])
 
-            # Subsequent boot creates NO extra snapshot and does NOT delete newly inserted rows.
             conn2.execute(
                 "INSERT INTO placement_submissions (learner_id, domain_id, proposals_json, status, created_at) "
                 "VALUES (2, 'd2', '[]', 'pending', '2026-01-04T00:00:00Z')"
@@ -214,12 +281,9 @@ class TestMigrationsAndDbPath(unittest.TestCase):
             with mock.patch.object(db, "DEFAULT_DB_PATH", new_default), mock.patch.object(
                 db, "LEGACY_DEFAULT_DB_PATH", legacy_default
             ):
-                # Neither exists -> prefers new workcurriculum.db
                 self.assertEqual(db.get_db_path(), new_default)
-                # Legacy exists while new does not -> reuses legacy seamlessly
                 legacy_default.write_bytes(b"")
                 self.assertEqual(db.get_db_path(), legacy_default)
-                # Once new exists -> prefers new
                 new_default.write_bytes(b"")
                 self.assertEqual(db.get_db_path(), new_default)
 
@@ -244,13 +308,13 @@ class TestLoggingAndRouteTable(unittest.TestCase):
             raise RuntimeError("Sensitive display name Sam Jordan failed at level 3.5")
         except RuntimeError as exc:
             exc_rec = logging_setup.build_exception_record(
-                exc, method="POST", route="/api/endorsements?pin=1234", req_id="req99"
+                exc, method="POST", route="/api/endorsements?token=secret", req_id="req99"
             )
         exc_json = json.dumps(exc_rec)
         self.assertEqual(exc_rec["exc_class"], "RuntimeError")
         self.assertEqual(exc_rec["route"], "/api/endorsements")
         self.assertNotIn("Sam Jordan", exc_json)
-        self.assertNotIn("pin=1234", exc_json)
+        self.assertNotIn("secret", exc_json)
         self.assertTrue(len(exc_rec["stack"]) >= 1)
 
     def test_route_table_matching_normalization_and_policy_metadata(self) -> None:
@@ -259,6 +323,10 @@ class TestLoggingAndRouteTable(unittest.TestCase):
         self.assertEqual(route.template, "/api/admin/users/{user_id}")
         self.assertEqual(route.auth, server.AUTH_ADMIN)
         self.assertEqual(params, {"user_id": 42})
+
+        c_route, _ = server.resolve_route("GET", "/api/admin/curriculum")
+        self.assertIsNotNone(c_route)
+        self.assertEqual(c_route.auth, server.AUTH_CURRICULUM)
 
         q_route, q_params = server.resolve_route("GET", "/api/domains/safety%2Dreadiness/quiz")
         self.assertIsNotNone(q_route)
@@ -279,7 +347,6 @@ class TestLoggingAndRouteTable(unittest.TestCase):
         srv._request_slots = threading.BoundedSemaphore(1)
         srv.shutdown_request = mock.MagicMock()
 
-        # Acquire the only slot so the next request is rejected with 503
         self.assertTrue(srv._request_slots.acquire(blocking=False))
         fake_req = mock.MagicMock()
         srv.process_request(fake_req, ("127.0.0.1", 12345))
@@ -289,7 +356,6 @@ class TestLoggingAndRouteTable(unittest.TestCase):
         self.assertIn(b"Retry-After: 1", sent)
         srv.shutdown_request.assert_called_once_with(fake_req)
 
-        # Release and verify process_request_thread always releases even on handler failure
         srv._request_slots.release()
         self.assertTrue(srv._request_slots.acquire(blocking=False))
         with mock.patch.object(
@@ -297,7 +363,6 @@ class TestLoggingAndRouteTable(unittest.TestCase):
         ):
             with self.assertRaises(RuntimeError):
                 srv.process_request_thread(fake_req, ("127.0.0.1", 12345))
-        # Semaphore must be free again
         self.assertTrue(srv._request_slots.acquire(blocking=False))
         srv._request_slots.release()
 

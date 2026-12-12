@@ -6,32 +6,38 @@ import {
   THEME_CACHE_KEY,
   applyThemeAndAccent,
   discoverAndLoadThemes,
-} from "./theme-engine.js?v=42";
-import { createSkillTree } from "./tree.js?v=42";
-import { setCustomIcons } from "./badges.js?v=42";
-import { renderGuideHub } from "./js/guide/guide-hub.js?v=42";
-import { apiFetch, setSessionExpiredHandler } from "./js/api.js?v=42";
-import { renderLoginView, renderSetupView } from "./js/auth-views.js?v=42";
+} from "./theme-engine.js?v=43";
+import { createSkillTree } from "./tree.js?v=43";
+import { setCustomIcons } from "./badges.js?v=43";
+import { renderGuideHub } from "./js/guide/guide-hub.js?v=43";
+import { apiFetch, setSessionExpiredHandler } from "./js/api.js?v=43";
+import { renderLoginView, renderSetupView } from "./js/auth-views.js?v=43";
 import {
   acknowledgeCelebrations,
   renderHomeView,
   toggleActiveSkill,
-} from "./js/home-view.js?v=42";
-import { openDomainModal, openSkillModal } from "./js/modals.js?v=42";
-import { openQuizModal } from "./js/quiz-modal.js?v=42";
+} from "./js/home-view.js?v=43";
+import { openDomainModal, openSkillModal } from "./js/modals.js?v=43";
+import { openQuizModal } from "./js/quiz-modal.js?v=43";
 import {
   closeSettingsFlyout,
   openSettingsFlyout,
-} from "./js/settings-flyout.js?v=42";
+} from "./js/settings-flyout.js?v=43";
 import {
   appState,
+  canAuthorCurricula,
+  canSeeTeamNav,
+  getTeamPendingCount,
+  isSuperAdmin,
+  isViewingOtherLearner,
   isViewingOwnLearnerState,
   registerAppHooks,
   registerSessionResetHook,
   resetSessionState,
   syncThemeFromUser,
-} from "./js/state.js?v=42";
-import { maybeLaunchFirstTimeTour } from "./js/tour-and-help.js?v=42";
+  userDisplayName,
+} from "./js/state.js?v=43";
+import { maybeLaunchFirstTimeTour } from "./js/tour-and-help.js?v=43";
 import {
   buildViewingBanner,
   clear,
@@ -40,21 +46,37 @@ import {
   modalStack,
   openDialogModal,
   showToast,
-} from "./js/ui-kit.js?v=42";
+} from "./js/ui-kit.js?v=43";
 
 // ============================================================================
 // Learner State & Tree Lifecycle
 // ============================================================================
 
 async function refreshLearnerState() {
-  const query =
-    appState.user && appState.user.role === "admin" && appState.inspectingLearnerId
-      ? `?learner_id=${encodeURIComponent(appState.inspectingLearnerId)}`
-      : "";
+  const isOther =
+    appState.user &&
+    appState.inspectingLearnerId !== null &&
+    appState.inspectingLearnerId !== undefined &&
+    Number(appState.inspectingLearnerId) !== Number(appState.user.id);
+  const query = isOther
+    ? `?learner_id=${encodeURIComponent(appState.inspectingLearnerId)}`
+    : "";
   const data = await apiFetch(`/api/state${query}`);
   if (data && data.custom_icons) setCustomIcons(data.custom_icons);
   appState.learnerState = data;
   return data;
+}
+
+async function refreshCurrentUser() {
+  try {
+    const me = await apiFetch("/api/auth/me");
+    appState.user = me.user || me;
+    renderHeader();
+    renderMfaRecommendBanner();
+    return appState.user;
+  } catch {
+    return appState.user;
+  }
 }
 
 function destroyTreeIfMounted() {
@@ -160,12 +182,8 @@ function openManageTreesDialog() {
   const allTreesInit = Array.isArray(state && state.trees) ? state.trees : [];
   if (allTreesInit.length < 2) return;
 
-  const isInspectingOther =
-    appState.user &&
-    appState.user.role === "admin" &&
-    appState.inspectingLearnerId !== null &&
-    Number(appState.inspectingLearnerId) !== Number(appState.user.id);
-  const learnerName = (state && state.learner && state.learner.name) || "this person";
+  const isInspectingOther = isViewingOtherLearner();
+  const learnerName = userDisplayName(state && state.learner) || "this person";
   const visibleInit = allTreesInit.filter((t) => t.visible !== false);
 
   openDialogModal({
@@ -386,17 +404,13 @@ function renderTreeView(opts = {}) {
   const state = appState.learnerState;
   clear(banner);
 
-  const isInspectingOther =
-    appState.user &&
-    appState.user.role === "admin" &&
-    appState.inspectingLearnerId !== null &&
-    Number(appState.inspectingLearnerId) !== Number(appState.user.id);
+  const isInspectingOther = isViewingOtherLearner();
 
   if (isInspectingOther) {
     banner.hidden = false;
     banner.appendChild(
       buildViewingBanner({
-        name: (state && state.learner && state.learner.name) || "team member",
+        name: userDisplayName(state && state.learner) || "team member",
         onBack: () => navigateTo("admin"),
       })
     );
@@ -411,17 +425,17 @@ function renderTreeView(opts = {}) {
   if (state && !hasDomains) {
     destroyTreeIfMounted();
     clear(mount);
-    const isAdmin = appState.user && appState.user.role === "admin";
+    const canAuthor = canAuthorCurricula(appState.user);
     mount.appendChild(
       el("div", { class: "metro-slot tree-empty-state" }, [
         el("h3", { class: "slot-title", text: "No active curriculum packs" }),
         el("p", {
           class: "muted-copy",
-          text: isAdmin
+          text: canAuthor
             ? "Enable an installed pack or install one from GitHub in Team → Curriculum & Sync."
             : "No curriculum packs are enabled right now. Ask an Org Admin to enable or install a pack.",
         }),
-        isAdmin
+        canAuthor
           ? el("button", {
               type: "button",
               class: "metro-btn accent",
@@ -467,7 +481,7 @@ function renderTreeView(opts = {}) {
 }
 
 // ============================================================================
-// Navigation & Header
+// Navigation, Header & Calm MFA Recommendation Prompt
 // ============================================================================
 
 const HEADER_SVG_NS = "http://www.w3.org/2000/svg";
@@ -494,25 +508,30 @@ function navIcon(name) {
     add("path", { d: "M3 20v-1a5 5 0 0 1 5-5h2a5 5 0 0 1 5 5v1" });
     add("path", { d: "M16 4.6a3.2 3.2 0 0 1 0 6.2" });
     add("path", { d: "M18 14.4a5 5 0 0 1 3 4.6v1" });
-  } else if (name === "gear") {
-    add("circle", { cx: "12", cy: "12", r: "3" });
-    add("path", {
-      d: "M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z",
-    });
   }
   return svg;
 }
 
-function headerIconBtn({ icon, label, active = false, onClick }) {
+function headerIconBtn({ icon, label, active = false, count = 0, onClick }) {
+  const ariaLabel = count > 0 ? `${label} (${count} pending)` : label;
   const btn = el("button", {
     type: "button",
     class: `icon-action-btn${active ? " active" : ""}`,
-    title: label,
-    "aria-label": label,
+    title: ariaLabel,
+    "aria-label": ariaLabel,
     "aria-current": active ? "page" : null,
     onClick,
   });
   btn.appendChild(navIcon(icon));
+  if (count > 0) {
+    btn.appendChild(
+      el("span", {
+        class: "nav-count-pip tabular",
+        "aria-hidden": "true",
+        text: count > 99 ? "99+" : String(count),
+      })
+    );
+  }
   return btn;
 }
 
@@ -525,6 +544,49 @@ function currentInspectTarget() {
   return appState.inspectingLearnerId;
 }
 
+function renderMfaRecommendBanner() {
+  const banner = document.getElementById("mfaRecommendBanner");
+  if (!banner) return;
+  clear(banner);
+
+  const show = Boolean(
+    appState.user &&
+      appState.mfaSetupRecommended &&
+      !appState.user.totp_enabled &&
+      appState.view !== "login" &&
+      appState.view !== "setup" &&
+      appState.view !== "loading"
+  );
+  banner.hidden = !show;
+  if (!show) return;
+
+  banner.appendChild(
+    el("div", { class: "mfa-recommend-inner" }, [
+      el("span", {
+        class: "mfa-recommend-copy",
+        text: "Protect your account by enabling two-factor authentication (TOTP).",
+      }),
+      el("div", { class: "mfa-recommend-actions" }, [
+        el("button", {
+          type: "button",
+          class: "metro-btn accent sm",
+          text: "Set up 2FA",
+          onClick: () => openSettingsFlyout({ openTotpSetup: true }),
+        }),
+        el("button", {
+          type: "button",
+          class: "metro-btn subtle sm",
+          text: "Later",
+          onClick: () => {
+            appState.mfaSetupRecommended = false;
+            renderMfaRecommendBanner();
+          },
+        }),
+      ]),
+    ])
+  );
+}
+
 function renderHeader() {
   const nav = document.getElementById("headerNav");
   const ctx = document.getElementById("headerContext");
@@ -535,6 +597,7 @@ function renderHeader() {
     nav.hidden = true;
     ctx.hidden = true;
     if (logoutBtn) logoutBtn.hidden = true;
+    renderMfaRecommendBanner();
     return;
   }
 
@@ -542,8 +605,8 @@ function renderHeader() {
   ctx.hidden = false;
   if (logoutBtn) logoutBtn.hidden = false;
   clear(ctx);
-  ctx.appendChild(document.createTextNode(appState.user.name));
-  if (appState.user.role === "admin") {
+  ctx.appendChild(document.createTextNode(userDisplayName(appState.user)));
+  if (isSuperAdmin(appState.user)) {
     ctx.appendChild(el("span", { class: "badge subtle header-role-chip", text: "Org Admin" }));
   }
 
@@ -565,21 +628,22 @@ function renderHeader() {
       onClick: () => openTreeView(inspectTarget),
     })
   );
-  if (appState.user.role === "admin") {
+  if (canSeeTeamNav(appState.user)) {
     nav.appendChild(
       headerIconBtn({
         icon: "team",
         label: "Team",
         active: appState.view === "admin",
+        count: getTeamPendingCount(appState.user),
         onClick: () => navigateTo("admin"),
       })
     );
   }
+  renderMfaRecommendBanner();
 }
 
 function showSection(viewName) {
   appState.view = viewName;
-  appState.activePinHandler = null;
   const map = {
     loading: "loadingView",
     setup: "setupView",
@@ -646,7 +710,10 @@ async function navigateTo(viewName, opts = {}) {
 
 async function openTreeView(learnerId = null) {
   const reqId = ++navSeq;
-  appState.inspectingLearnerId = learnerId;
+  appState.inspectingLearnerId =
+    learnerId === null || learnerId === undefined || Number(learnerId) === Number(appState.user?.id)
+      ? null
+      : Number(learnerId);
   showSection("tree");
   try {
     await refreshLearnerState();
@@ -658,32 +725,46 @@ async function openTreeView(learnerId = null) {
   }
 }
 
-async function performLogout() {
+function applyBootstrapStatus(status) {
+  if (!status || typeof status !== "object") return;
+  if (status.custom_icons) setCustomIcons(status.custom_icons);
+  appState.needsSetup = Boolean(status.needs_setup);
+  appState.oidcEnabled = Boolean(status.oidc_enabled);
+  appState.localAuthMode = status.local_auth_mode || "enabled";
+}
+
+async function performLogout(allDevices = false) {
   closeSettingsFlyout({ restoreFocus: false });
   try {
-    await apiFetch("/api/auth/logout", { method: "POST" });
+    await apiFetch(allDevices ? "/api/auth/logout-all" : "/api/auth/logout", { method: "POST" });
   } catch {
     // ignore
   }
   resetSessionState();
   try {
     const bs = await apiFetch("/api/auth/bootstrap-status");
-    if (bs && bs.custom_icons) setCustomIcons(bs.custom_icons);
-    appState.profiles = bs.profiles || [];
+    applyBootstrapStatus(bs);
   } catch (err) {
-    showToast(err.message || "Could not refresh profiles.", "error");
+    showToast(err.message || "Could not reach server.", "error");
   }
-  await navigateTo("login");
+  if (allDevices) {
+    showToast("Signed out of all devices.");
+  }
+  await navigateTo(appState.needsSetup ? "setup" : "login");
 }
 
 async function routeAfterAuth(authRes) {
-  const user = authRes.user || appState.user;
+  const user = (authRes && authRes.user) || appState.user;
   if (!user) return navigateTo("login");
+  if (authRes && authRes.mfa_setup_recommended) {
+    appState.mfaSetupRecommended = true;
+  }
 
-  // Uniform landing for all users: Home if active skills > 0, else Skill Tree
-  const defaultView = authRes.default_view;
-  const activeCount = Number(authRes.active_skill_count || 0);
-  if (defaultView === "home" || activeCount > 0) {
+  const defaultView = authRes && authRes.default_view;
+  const activeCount = Number((authRes && authRes.active_skill_count) || 0);
+  if (defaultView === "team" && canSeeTeamNav(user)) {
+    await navigateTo("admin");
+  } else if (defaultView === "home" || activeCount > 0) {
     await navigateTo("home");
   } else {
     await openTreeView(null);
@@ -701,12 +782,15 @@ registerAppHooks({
   openTreeView,
   routeAfterAuth,
   refreshLearnerState,
+  refreshCurrentUser,
   renderTreeView,
+  renderHeader,
   showSection,
   maybePlayMapCelebration,
   destroyTreeIfMounted,
   refreshGuideHub: renderGuideHub,
-  logout: performLogout,
+  logout: () => performLogout(false),
+  logoutAllDevices: () => performLogout(true),
 });
 
 setSessionExpiredHandler(async () => {
@@ -714,20 +798,18 @@ setSessionExpiredHandler(async () => {
   showToast("Session expired. Please sign in again.", "error");
   try {
     const status = await apiFetch("/api/auth/bootstrap-status");
-    if (status && status.custom_icons) setCustomIcons(status.custom_icons);
-    appState.needsSetup = Boolean(status.needs_setup);
-    appState.profiles = status.profiles || [];
+    applyBootstrapStatus(status);
   } catch {
     // ignore transient offline error
   }
-  await navigateTo("login");
+  await navigateTo(appState.needsSetup ? "setup" : "login");
 });
 
 function bindChromeEvents() {
   const headerLogoutBtn = document.getElementById("headerLogoutBtn");
   if (headerLogoutBtn) {
     headerLogoutBtn.addEventListener("click", () => {
-      performLogout();
+      performLogout(false);
     });
   }
   document.getElementById("settingsToggleBtn").addEventListener("click", () => {
@@ -759,11 +841,7 @@ function bindChromeEvents() {
       if (modalStack.length > 0) {
         const top = modalStack[modalStack.length - 1];
         closeModal(top.backdropId);
-        return;
       }
-    }
-    if (typeof appState.activePinHandler === "function") {
-      appState.activePinHandler(evt);
     }
   });
 }
@@ -771,9 +849,7 @@ function bindChromeEvents() {
 async function connectAndRoute() {
   try {
     const status = await apiFetch("/api/auth/bootstrap-status");
-    if (status && status.custom_icons) setCustomIcons(status.custom_icons);
-    appState.needsSetup = Boolean(status.needs_setup);
-    appState.profiles = status.profiles || [];
+    applyBootstrapStatus(status);
 
     if (appState.needsSetup) {
       await navigateTo("setup");
@@ -783,6 +859,9 @@ async function connectAndRoute() {
     try {
       const me = await apiFetch("/api/auth/me");
       appState.user = me.user || me;
+      if (me.mfa_setup_recommended) {
+        appState.mfaSetupRecommended = true;
+      }
       syncThemeFromUser(appState.user);
       await routeAfterAuth(me);
     } catch {

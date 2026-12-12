@@ -4,17 +4,14 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Set, Tuple
 
-from lc_engine.auth import (
-    ConflictError,
-    ForbiddenError,
-    NotFoundError,
-    ValidationError,
-    get_user_by_id,
-)
+from lc_engine import authz
+from lc_engine.audit_log import record_security_event
 from lc_engine.db import DB_LOCK, utc_now_iso
+from lc_engine.errors import ConflictError, ForbiddenError, NotFoundError, ValidationError
 from lc_engine.ledger.standings import get_learner_achieved_levels, level_to_x2, x2_to_level
+from lc_engine.org import get_ancestor_ids, get_user_by_id
 
 
 def get_latest_placement_submission(
@@ -50,6 +47,23 @@ def get_latest_placement_submission(
     }
 
 
+def _confirm_authority_for_learner(
+    conn: sqlite3.Connection, actor: Mapping[str, Any], learner_id: int
+) -> Optional[str]:
+    """Return `'line'` or `'guide'` if actor may confirm/review learner's knowledge check, else None."""
+    if actor.get("archived_at") is not None:
+        return None
+    aid = int(actor["id"])
+    lid = int(learner_id)
+    if aid == lid:
+        return None
+    if aid in get_ancestor_ids(conn, lid):
+        return "line"
+    if actor.get("is_super_admin"):
+        return "guide"
+    return None
+
+
 def submit_placement_quiz(
     conn: sqlite3.Connection,
     learner_id: int,
@@ -65,13 +79,17 @@ def submit_placement_quiz(
 
     learner = get_user_by_id(conn, int(learner_id))
     if learner.get("archived_at") is not None:
-        raise ConflictError("Cannot submit placement quizzes for an archived user.")
+        raise ConflictError("Cannot submit knowledge checks for an archived user.")
 
-    confirmed_admin: Optional[Dict[str, Any]] = None
+    confirmed_actor: Optional[Dict[str, Any]] = None
+    confirm_authority: Optional[str] = None
     if confirmed_by_admin_id is not None:
-        confirmed_admin = get_user_by_id(conn, int(confirmed_by_admin_id))
-        if confirmed_admin.get("archived_at") is not None or confirmed_admin["role"] != "admin":
-            raise ForbiddenError("Only an Org Admin can immediately confirm knowledge checks.")
+        confirmed_actor = get_user_by_id(conn, int(confirmed_by_admin_id))
+        confirm_authority = _confirm_authority_for_learner(conn, confirmed_actor, int(learner_id))
+        if confirm_authority is None:
+            raise ForbiddenError(
+                "Only a Line Manager or Org Admin for this member (never self) can immediately confirm knowledge checks."
+            )
 
     skills_map = catalog.get("skills", {})
     cleaned: List[Dict[str, Any]] = []
@@ -114,26 +132,35 @@ def submit_placement_quiz(
                 """,
                 (learner_id, domain_id),
             )
-            if confirmed_admin is not None:
+            if confirmed_actor is not None and confirm_authority is not None:
                 cur = conn.execute(
                     """
                     INSERT INTO placement_submissions
                       (learner_id, domain_id, proposals_json, status, created_at, reviewed_by_admin_id, reviewed_at)
                     VALUES (?, ?, ?, 'reviewed', ?, ?, ?)
                     """,
-                    (learner_id, domain_id, payload, now, confirmed_admin["id"], now),
+                    (learner_id, domain_id, payload, now, confirmed_actor["id"], now),
                 )
-                sub_id = cur.lastrowid
+                sub_id = int(cur.lastrowid)
+                created_count = 0
                 for sid, clamped_x2 in cleaned_x2:
                     if clamped_x2 > 0:
                         conn.execute(
                             """
                             INSERT INTO endorsements
-                              (learner_id, skill_id, level_x2, approver_id, approver_was_admin, created_at, revoked_by_batch_id)
-                            VALUES (?, ?, ?, ?, 1, ?, NULL)
+                              (learner_id, skill_id, level_x2, approver_id, approver_authority, created_at, revoked_by_batch_id)
+                            VALUES (?, ?, ?, ?, ?, ?, NULL)
                             """,
-                            (learner_id, sid, clamped_x2, confirmed_admin["id"], now),
+                            (learner_id, sid, clamped_x2, confirmed_actor["id"], confirm_authority, now),
                         )
+                        created_count += 1
+                record_security_event(
+                    conn,
+                    "placement_confirmed",
+                    actor_id=confirmed_actor["id"],
+                    subject_id=int(learner_id),
+                    meta={"domain_id": domain_id, "authority": confirm_authority, "count": created_count},
+                )
             else:
                 cur = conn.execute(
                     """
@@ -143,9 +170,9 @@ def submit_placement_quiz(
                     """,
                     (learner_id, domain_id, payload, now),
                 )
-                sub_id = cur.lastrowid
+                sub_id = int(cur.lastrowid)
 
-    if confirmed_admin is not None:
+    if confirmed_actor is not None:
         return {
             "id": sub_id,
             "learner_id": learner_id,
@@ -153,7 +180,7 @@ def submit_placement_quiz(
             "proposals": cleaned,
             "status": "reviewed",
             "created_at": now,
-            "reviewed_by_admin_id": confirmed_admin["id"],
+            "reviewed_by_admin_id": confirmed_actor["id"],
             "reviewed_at": now,
         }
 
@@ -167,14 +194,24 @@ def submit_placement_quiz(
     }
 
 
-def list_pending_placements(conn: sqlite3.Connection, catalog: Dict[str, Any]) -> List[Dict[str, Any]]:
+def list_pending_placements(
+    conn: sqlite3.Connection,
+    catalog: Dict[str, Any],
+    viewer: Optional[Mapping[str, Any]] = None,
+) -> List[Dict[str, Any]]:
+    visible_ids: Optional[Set[int]] = None
+    viewer_id: Optional[int] = None
+    if viewer is not None:
+        visible_ids = authz.visible_subject_ids(conn, viewer)
+        viewer_id = int(viewer["id"])
+
     with DB_LOCK:
         rows = conn.execute(
             """
-            SELECT p.*, u.name AS learner_name
+            SELECT p.*, u.display_name AS learner_name
             FROM placement_submissions p
             JOIN users u ON u.id = p.learner_id
-            WHERE p.status = 'pending'
+            WHERE p.status = 'pending' AND u.archived_at IS NULL
             ORDER BY p.created_at ASC, p.id ASC
             """
         ).fetchall()
@@ -182,7 +219,11 @@ def list_pending_placements(conn: sqlite3.Connection, catalog: Dict[str, Any]) -
     # Keep only the newest pending row per (learner_id, domain_id) in memory without writing on GET.
     latest_by_pair: Dict[Tuple[int, str], sqlite3.Row] = {}
     for r in rows:
-        latest_by_pair[(r["learner_id"], r["domain_id"])] = r
+        lid = int(r["learner_id"])
+        if visible_ids is not None:
+            if lid not in visible_ids or lid == viewer_id:
+                continue
+        latest_by_pair[(lid, r["domain_id"])] = r
     deduped_rows = sorted(latest_by_pair.values(), key=lambda r: (r["created_at"], r["id"]))
 
     domains_map = catalog.get("domains", {})
@@ -241,6 +282,8 @@ def review_placement_submission(
     if not isinstance(decisions, list):
         raise ValidationError("decisions must be a list.")
 
+    reviewer = get_user_by_id(conn, int(admin_id))
+
     with DB_LOCK:
         row = conn.execute(
             "SELECT * FROM placement_submissions WHERE id = ?",
@@ -250,6 +293,12 @@ def review_placement_submission(
         raise NotFoundError("Placement submission not found.")
     if row["status"] != "pending":
         raise ConflictError("Placement submission has already been reviewed.")
+
+    authority = _confirm_authority_for_learner(conn, reviewer, int(row["learner_id"]))
+    if authority is None:
+        raise ForbiddenError(
+            "Only a Line Manager or Org Admin for this member (never self) can review knowledge checks."
+        )
 
     skills_map = catalog.get("skills", {})
     sub_domain_id = row["domain_id"]
@@ -266,13 +315,14 @@ def review_placement_submission(
         if sid in seen_sids:
             continue
         seen_sids.add(sid)
-        x2 = level_to_x2(item.get("approved_level", 0.0), allow_zero=True)
+        x2 = min(level_to_x2(item.get("approved_level", 0.0), allow_zero=True), 8)
+        if x2 > 0:
+            authz.require_can_endorse(conn, reviewer, int(row["learner_id"]), sid, x2, catalog)
         validated_decisions.append((sid, x2))
 
     now = utc_now_iso()
     created_count = 0
     with DB_LOCK:
-        # Re-check status inside lock to avoid concurrent double-review or concurrent replacement
         fresh = conn.execute(
             "SELECT status, learner_id FROM placement_submissions WHERE id = ?",
             (submission_id,),
@@ -287,10 +337,10 @@ def review_placement_submission(
                     conn.execute(
                         """
                         INSERT INTO endorsements
-                          (learner_id, skill_id, level_x2, approver_id, approver_was_admin, created_at, revoked_by_batch_id)
-                        VALUES (?, ?, ?, ?, 1, ?, NULL)
+                          (learner_id, skill_id, level_x2, approver_id, approver_authority, created_at, revoked_by_batch_id)
+                        VALUES (?, ?, ?, ?, ?, ?, NULL)
                         """,
-                        (fresh["learner_id"], sid, x2, admin_id, now),
+                        (fresh["learner_id"], sid, x2, reviewer["id"], authority, now),
                     )
                     created_count += 1
             conn.execute(
@@ -299,7 +349,14 @@ def review_placement_submission(
                 SET status = 'reviewed', reviewed_by_admin_id = ?, reviewed_at = ?
                 WHERE id = ?
                 """,
-                (admin_id, now, submission_id),
+                (reviewer["id"], now, submission_id),
+            )
+            record_security_event(
+                conn,
+                "placement_reviewed",
+                actor_id=reviewer["id"],
+                subject_id=int(fresh["learner_id"]),
+                meta={"submission_id": submission_id, "authority": authority, "count": created_count},
             )
 
     return {
@@ -308,7 +365,7 @@ def review_placement_submission(
             "learner_id": row["learner_id"],
             "domain_id": row["domain_id"],
             "status": "reviewed",
-            "reviewed_by_admin_id": admin_id,
+            "reviewed_by_admin_id": reviewer["id"],
             "reviewed_at": now,
         },
         "endorsements_created": created_count,

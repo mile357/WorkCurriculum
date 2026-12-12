@@ -2,10 +2,10 @@
  * WorkCurriculum — Team: Direct-Manipulation Sign-Off Ledger & Inline Rollback
  */
 
-import { apiFetch } from "../api.js?v=42";
-import { formatDate, formatLevel } from "../constants.js?v=42";
-import { appState } from "../state.js?v=42";
-import { clear, confirmActionDialog, el, showToast } from "../ui-kit.js?v=42";
+import { apiFetch } from "../api.js?v=43";
+import { formatAuthorityLabel, formatDate, formatLevel } from "../constants.js?v=43";
+import { appState, userDisplayName } from "../state.js?v=43";
+import { clear, confirmActionDialog, el, showToast } from "../ui-kit.js?v=43";
 
 let auditLoadSeq = 0;
 
@@ -77,7 +77,7 @@ function buildApproverMultiSelect(users, onChange) {
   const summaryText = () => {
     if (ledgerUi.approverIds.length === 0) return "All Approvers";
     const names = ledgerUi.approverIds
-      .map((id) => (userById.get(String(id)) ? userById.get(String(id)).name : id));
+      .map((id) => (userById.get(String(id)) ? userDisplayName(userById.get(String(id))) : id));
     return names.join(" + ");
   };
 
@@ -144,12 +144,14 @@ function buildApproverMultiSelect(users, onChange) {
           { class: `approver-ms-option${atMax ? " is-disabled" : ""}` },
           [
             cb,
-            el("span", { text: u.name }),
-            el("span", {
-              class: "muted-copy",
-              style: { marginLeft: "auto", fontSize: "12px" },
-              text: u.role === "admin" ? "Manager" : "Peer",
-            }),
+            el("span", { text: userDisplayName(u) }),
+            u.is_super_admin
+              ? el("span", {
+                  class: "muted-copy",
+                  style: { marginLeft: "auto", fontSize: "12px" },
+                  text: "Org Admin",
+                })
+              : null,
           ]
         )
       );
@@ -321,7 +323,7 @@ export async function renderGuideAuditTab(container) {
         [
           el("option", { value: "", text: "All people" }),
           ...users.map((u) => {
-            const opt = el("option", { value: u.id, text: u.name });
+            const opt = el("option", { value: u.id, text: userDisplayName(u) });
             if (String(u.id) === String(ledgerUi.learnerId)) opt.selected = true;
             return opt;
           }),
@@ -477,11 +479,11 @@ export async function renderGuideAuditTab(container) {
           }),
         ]),
         el("td", {}, [
-          el("span", { text: row.approver_name || row.approver_id }),
+          el("span", { text: row.approver_name || "Former member" }),
           el("span", {
             class: "muted-copy",
             style: { marginLeft: "6px", fontSize: "12px" },
-            text: row.approver_was_admin ? "Manager" : "Peer",
+            text: formatAuthorityLabel(row.approver_authority || (row.approver_was_admin ? "line" : "peer")),
           }),
         ]),
         el("td", { style: { textAlign: "right", whiteSpace: "nowrap" } }, [
@@ -587,6 +589,94 @@ export async function renderGuideAuditTab(container) {
         ])
       );
     }
+    // Collapsible Security Events Log Viewer (GET /api/admin/security-events)
+    const secBody = el("div", { class: "slot-body" }, [
+      el("p", { class: "muted-copy", text: "Expand to load recent security events." }),
+    ]);
+    let secLoaded = false;
+
+    async function loadSecurityEvents() {
+      clear(secBody);
+      secBody.appendChild(el("p", { class: "muted-copy", text: "Loading security events…" }));
+      try {
+        const res = await apiFetch("/api/admin/security-events");
+        const events = Array.isArray(res.events) ? res.events : [];
+        clear(secBody);
+        if (events.length === 0) {
+          secBody.appendChild(el("p", { class: "muted-copy", text: "No security events recorded yet." }));
+          return;
+        }
+        secBody.appendChild(
+          el("div", { class: "data-table-wrap" }, [
+            el("table", { class: "data-table" }, [
+              el("thead", {}, [
+                el("tr", {}, [
+                  el("th", { text: "When" }),
+                  el("th", { text: "Event" }),
+                  el("th", { text: "Actor" }),
+                  el("th", { text: "Subject" }),
+                  el("th", { text: "Details" }),
+                ]),
+              ]),
+              el(
+                "tbody",
+                {},
+                events.slice(0, 100).map((ev) => {
+                  const metaObj = ev.meta && typeof ev.meta === "object" ? ev.meta : null;
+                  const metaText =
+                    metaObj && Object.keys(metaObj).length > 0
+                      ? Object.entries(metaObj)
+                          .map(([k, v]) => `${k}=${v}`)
+                          .join(" · ")
+                      : "—";
+                  return el("tr", {}, [
+                    el("td", { class: "tabular muted-copy", text: formatDate(ev.at) }),
+                    el("td", {}, [el("span", { class: "badge subtle", text: ev.event || "—" })]),
+                    el("td", { text: ev.actor_name || (ev.actor_id != null ? `#${ev.actor_id}` : "System") }),
+                    el("td", { text: ev.subject_name || (ev.subject_id != null ? `#${ev.subject_id}` : "—") }),
+                    el("td", { class: "muted-copy tabular", style: { fontSize: "12.5px" }, text: metaText }),
+                  ]);
+                })
+              ),
+            ]),
+          ])
+        );
+      } catch (err) {
+        clear(secBody);
+        secBody.appendChild(
+          el("p", { class: "form-error", text: err.message || "Could not load security events." })
+        );
+      }
+    }
+
+    const secDetails = el("details", { class: "metro-slot security-events-details" }, [
+      el("summary", { class: "slot-header security-events-summary" }, [
+        el("div", { class: "slot-title-group" }, [
+          el("span", { class: "eyebrow", text: "PII-Free Audit Log" }),
+          el("h3", { class: "slot-title", text: "Security events" }),
+        ]),
+        el("button", {
+          type: "button",
+          class: "metro-btn subtle sm",
+          text: "Refresh",
+          onClick: (evt) => {
+            evt.preventDefault();
+            evt.stopPropagation();
+            secDetails.open = true;
+            secLoaded = true;
+            loadSecurityEvents();
+          },
+        }),
+      ]),
+      secBody,
+    ]);
+    secDetails.addEventListener("toggle", () => {
+      if (secDetails.open && !secLoaded) {
+        secLoaded = true;
+        loadSecurityEvents();
+      }
+    });
+    container.appendChild(secDetails);
   };
 
   draw();

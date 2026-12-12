@@ -6,8 +6,10 @@ file-backed database, an automatic consistent `.backup()` snapshot is written ne
 to the DB file (`<db>.pre-v<target>-<UTC timestamp>.bak`) so a failed or unwanted
 upgrade can always be rolled back by hand.
 
-Migrations never run destructive DML on every boot: anything that rewrites data
-(e.g., the legacy duplicate-pending placement cleanup) runs exactly once here.
+Migration v3 uses SQLite's 12-step table-rebuild pattern (`PRAGMA foreign_keys = OFF`
+outside the transaction, rebuild inside `BEGIN IMMEDIATE`, `PRAGMA foreign_key_check`,
+`COMMIT`, `PRAGMA foreign_keys = ON`) to upgrade legacy LifeCurriculum schemas cleanly
+to the WorkCurriculum v3 workplace schema.
 """
 
 from __future__ import annotations
@@ -18,7 +20,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, List, Optional, Tuple, Union
 
-LATEST_VERSION = 2
+LATEST_VERSION = 3
 
 # Keys that only ever fed the retired XP / Character Level / Rank celebration engine
 # (plus the 24h "Celebrate" replay record, retired with it).
@@ -52,7 +54,7 @@ def _column_names(conn: sqlite3.Connection, table: str) -> set:
 
 
 def _migration_v1(conn: sqlite3.Connection) -> None:
-    """Baseline: ensure legacy v0 columns/tables exist + one-time pending-placement dedupe."""
+    """Baseline: ensure legacy v0/v1 columns/tables exist + one-time pending-placement dedupe."""
     user_cols = _column_names(conn, "users")
     if "celebrations_json" not in user_cols:
         conn.execute("ALTER TABLE users ADD COLUMN celebrations_json TEXT DEFAULT NULL")
@@ -65,6 +67,33 @@ def _migration_v1(conn: sqlite3.Connection) -> None:
           user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
           failures INTEGER NOT NULL DEFAULT 0,
           locked_until REAL NOT NULL DEFAULT 0
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS curriculum_overrides (
+          entity_type TEXT NOT NULL CHECK(entity_type IN ('domain', 'skill')),
+          entity_id TEXT NOT NULL,
+          pack_id TEXT NOT NULL,
+          disabled INTEGER NOT NULL DEFAULT 0,
+          override_json TEXT,
+          base_hash TEXT,
+          updated_at TEXT NOT NULL,
+          PRIMARY KEY (entity_type, entity_id)
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS pack_sources (
+          pack_id TEXT PRIMARY KEY,
+          repo_url TEXT NOT NULL,
+          branch TEXT NOT NULL DEFAULT 'main',
+          subpath TEXT NOT NULL DEFAULT '',
+          last_synced_at TEXT,
+          last_commit_sha TEXT,
+          file_hashes_json TEXT NOT NULL DEFAULT '{}'
         )
         """
     )
@@ -93,7 +122,6 @@ def _migration_v1(conn: sqlite3.Connection) -> None:
     )
 
     # One-time cleanup of legacy duplicate pending placement rows per (learner_id, domain_id).
-    # (Previously ran on every boot inside init_db; now runs exactly once.)
     conn.execute(
         """
         DELETE FROM placement_submissions
@@ -141,9 +169,310 @@ def _migration_v2(conn: sqlite3.Connection) -> None:
             )
 
 
+def _ensure_v3_support_tables_and_indexes(conn: sqlite3.Connection) -> None:
+    """Idempotently create all v3 auxiliary tables and indexes."""
+    statements = [
+        """
+        CREATE TABLE IF NOT EXISTS user_identities (
+          provider TEXT NOT NULL CHECK(provider IN ('entra', 'local')),
+          subject TEXT NOT NULL,
+          user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          created_at TEXT NOT NULL,
+          last_login_at TEXT,
+          PRIMARY KEY (provider, subject)
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS local_credentials (
+          user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+          username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+          password_hash TEXT NOT NULL,
+          totp_secret TEXT,
+          totp_enabled_at TEXT,
+          totp_last_step INTEGER,
+          recovery_codes_json TEXT,
+          must_change INTEGER NOT NULL DEFAULT 0,
+          updated_at TEXT NOT NULL
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS auth_throttle (
+          key TEXT PRIMARY KEY,
+          failures INTEGER NOT NULL DEFAULT 0,
+          locked_until REAL NOT NULL DEFAULT 0
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS oidc_auth_states (
+          state TEXT PRIMARY KEY,
+          nonce TEXT NOT NULL,
+          code_verifier TEXT NOT NULL,
+          created_at REAL NOT NULL,
+          expires_at REAL NOT NULL
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS mfa_challenges (
+          token_hash TEXT PRIMARY KEY,
+          user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          created_at REAL NOT NULL,
+          expires_at REAL NOT NULL
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS visibility_grants (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          viewer_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          subject_root_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          include_subtree INTEGER NOT NULL DEFAULT 1 CHECK(include_subtree IN (0, 1)),
+          granted_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+          created_at TEXT NOT NULL,
+          expires_at TEXT NOT NULL,
+          revoked_at TEXT DEFAULT NULL
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS signoff_requests (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          learner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          skill_id TEXT NOT NULL,
+          target_level_x2 INTEGER NOT NULL CHECK(target_level_x2 BETWEEN 1 AND 8),
+          approver_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          status TEXT NOT NULL CHECK(status IN ('pending', 'approved', 'declined', 'cancelled', 'expired')),
+          created_at TEXT NOT NULL,
+          expires_at TEXT NOT NULL,
+          resolved_at TEXT DEFAULT NULL,
+          endorsement_id INTEGER REFERENCES endorsements(id)
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS security_events (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          at TEXT NOT NULL,
+          actor_id INTEGER,
+          event TEXT NOT NULL,
+          subject_id INTEGER,
+          meta_json TEXT NOT NULL DEFAULT '{}'
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS app_meta (
+          key TEXT PRIMARY KEY,
+          value TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        )
+        """,
+        "CREATE INDEX IF NOT EXISTS idx_users_manager ON users(manager_id)",
+        "CREATE INDEX IF NOT EXISTS idx_users_email ON users(email)",
+        "CREATE INDEX IF NOT EXISTS idx_user_identities_user ON user_identities(user_id)",
+        "CREATE INDEX IF NOT EXISTS idx_sessions_user_id ON sessions(user_id)",
+        "CREATE INDEX IF NOT EXISTS idx_sessions_expires_at ON sessions(expires_at)",
+        "CREATE INDEX IF NOT EXISTS idx_visibility_grants_viewer ON visibility_grants(viewer_id, expires_at, revoked_at)",
+        "CREATE INDEX IF NOT EXISTS idx_endorsements_learner_skill ON endorsements(learner_id, skill_id)",
+        "CREATE INDEX IF NOT EXISTS idx_endorsements_approver ON endorsements(approver_id)",
+        "CREATE INDEX IF NOT EXISTS idx_endorsements_batch ON endorsements(revoked_by_batch_id)",
+        "CREATE INDEX IF NOT EXISTS idx_endorsements_skill ON endorsements(skill_id)",
+        "CREATE INDEX IF NOT EXISTS idx_signoff_requests_approver ON signoff_requests(approver_id, status, expires_at)",
+        "CREATE INDEX IF NOT EXISTS idx_signoff_requests_learner ON signoff_requests(learner_id, status, expires_at)",
+        "CREATE INDEX IF NOT EXISTS idx_security_events_at ON security_events(at DESC, id DESC)",
+        "CREATE INDEX IF NOT EXISTS idx_placements_status ON placement_submissions(status, created_at)",
+        "CREATE INDEX IF NOT EXISTS idx_placements_learner ON placement_submissions(learner_id)",
+        "CREATE INDEX IF NOT EXISTS idx_user_tree_prefs_user ON user_tree_preferences(user_id)",
+    ]
+    for stmt in statements:
+        conn.execute(stmt)
+
+
+def _migration_v3(conn: sqlite3.Connection) -> None:
+    """Milestone 2 workplace identity, hierarchy, authority, and signoff_requests rebuild."""
+    user_cols = _column_names(conn, "users")
+    if "display_name" not in user_cols:
+        # 1. Rebuild users
+        conn.execute(
+            """
+            CREATE TABLE users_new (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              display_name TEXT NOT NULL,
+              email TEXT COLLATE NOCASE,
+              job_title TEXT NOT NULL DEFAULT '',
+              manager_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+              is_super_admin INTEGER NOT NULL DEFAULT 0 CHECK(is_super_admin IN (0, 1)),
+              can_author_curricula INTEGER NOT NULL DEFAULT 0 CHECK(can_author_curricula IN (0, 1)),
+              mentor_listing_opt_in INTEGER NOT NULL DEFAULT 0 CHECK(mentor_listing_opt_in IN (0, 1)),
+              theme_id TEXT DEFAULT 'atlas',
+              theme_mode TEXT DEFAULT 'dark',
+              accent_color TEXT DEFAULT '#1F8A88',
+              celebrations_json TEXT DEFAULT NULL,
+              archived_at TEXT DEFAULT NULL,
+              created_at TEXT NOT NULL,
+              updated_at TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO users_new (
+              id, display_name, email, job_title, manager_id,
+              is_super_admin, can_author_curricula, mentor_listing_opt_in,
+              theme_id, theme_mode, accent_color, celebrations_json,
+              archived_at, created_at, updated_at
+            )
+            SELECT
+              id,
+              name,
+              NULL,
+              '',
+              NULL,
+              CASE WHEN role = 'admin' THEN 1 ELSE 0 END,
+              0,
+              0,
+              COALESCE(theme_id, 'atlas'),
+              COALESCE(theme_mode, 'dark'),
+              COALESCE(accent_color, '#1F8A88'),
+              celebrations_json,
+              archived_at,
+              created_at,
+              created_at
+            FROM users
+            """
+        )
+        conn.execute("DROP TABLE users")
+        conn.execute("ALTER TABLE users_new RENAME TO users")
+
+    # 2. Rebuild sessions (drop old PIN sessions on upgrade)
+    session_cols = _column_names(conn, "sessions") if _table_exists(conn, "sessions") else set()
+    if "idle_expires_at" not in session_cols:
+        conn.execute("DROP TABLE IF EXISTS sessions")
+        conn.execute(
+            """
+            CREATE TABLE sessions (
+              token_hash TEXT PRIMARY KEY,
+              user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+              auth_method TEXT NOT NULL DEFAULT 'local',
+              created_at TEXT NOT NULL,
+              last_seen_at TEXT NOT NULL,
+              idle_expires_at TEXT NOT NULL,
+              expires_at TEXT NOT NULL
+            )
+            """
+        )
+
+    # 3. Drop legacy pin_rate_limits
+    conn.execute("DROP TABLE IF EXISTS pin_rate_limits")
+
+    # 4. Rebuild revocation_batches with ON DELETE SET NULL nullable admin/approver FKs
+    rb_cols = _column_names(conn, "revocation_batches") if _table_exists(conn, "revocation_batches") else set()
+    if rb_cols:
+        conn.execute(
+            """
+            CREATE TABLE revocation_batches_new (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              mode TEXT NOT NULL CHECK(mode IN ('single', 'pair')),
+              target_approver_a INTEGER REFERENCES users(id) ON DELETE SET NULL,
+              target_approver_b INTEGER REFERENCES users(id) ON DELETE SET NULL,
+              skill_id TEXT,
+              since_ts TEXT,
+              until_ts TEXT,
+              reason TEXT NOT NULL DEFAULT '',
+              created_by_admin_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+              created_at TEXT NOT NULL,
+              undone_at TEXT,
+              undone_by_admin_id INTEGER REFERENCES users(id) ON DELETE SET NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO revocation_batches_new (
+              id, mode, target_approver_a, target_approver_b, skill_id,
+              since_ts, until_ts, reason, created_by_admin_id,
+              created_at, undone_at, undone_by_admin_id
+            )
+            SELECT
+              id, mode, target_approver_a, target_approver_b, skill_id,
+              since_ts, until_ts, reason, created_by_admin_id,
+              created_at, undone_at, undone_by_admin_id
+            FROM revocation_batches
+            """
+        )
+        conn.execute("DROP TABLE revocation_batches")
+        conn.execute("ALTER TABLE revocation_batches_new RENAME TO revocation_batches")
+
+    # 5. Rebuild endorsements with nullable approver_id (ON DELETE SET NULL) & approver_authority
+    end_cols = _column_names(conn, "endorsements") if _table_exists(conn, "endorsements") else set()
+    if "approver_authority" not in end_cols:
+        conn.execute(
+            """
+            CREATE TABLE endorsements_new (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              learner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+              skill_id TEXT NOT NULL,
+              level_x2 INTEGER NOT NULL CHECK(level_x2 BETWEEN 1 AND 8),
+              approver_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+              approver_authority TEXT NOT NULL CHECK(approver_authority IN ('guide', 'line', 'peer')),
+              created_at TEXT NOT NULL,
+              revoked_by_batch_id INTEGER REFERENCES revocation_batches(id)
+            )
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO endorsements_new (
+              id, learner_id, skill_id, level_x2,
+              approver_id, approver_authority, created_at, revoked_by_batch_id
+            )
+            SELECT
+              id, learner_id, skill_id, level_x2,
+              approver_id,
+              CASE WHEN approver_was_admin = 1 THEN 'guide' ELSE 'peer' END,
+              created_at,
+              revoked_by_batch_id
+            FROM endorsements
+            """
+        )
+        conn.execute("DROP TABLE endorsements")
+        conn.execute("ALTER TABLE endorsements_new RENAME TO endorsements")
+
+    # 6. Rebuild placement_submissions with ON DELETE SET NULL reviewed_by_admin_id
+    ps_cols = _column_names(conn, "placement_submissions") if _table_exists(conn, "placement_submissions") else set()
+    if ps_cols:
+        conn.execute(
+            """
+            CREATE TABLE placement_submissions_new (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              learner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+              domain_id TEXT NOT NULL,
+              proposals_json TEXT NOT NULL,
+              status TEXT NOT NULL CHECK(status IN ('pending', 'reviewed')),
+              created_at TEXT NOT NULL,
+              reviewed_by_admin_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+              reviewed_at TEXT
+            )
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO placement_submissions_new (
+              id, learner_id, domain_id, proposals_json, status,
+              created_at, reviewed_by_admin_id, reviewed_at
+            )
+            SELECT
+              id, learner_id, domain_id, proposals_json, status,
+              created_at, reviewed_by_admin_id, reviewed_at
+            FROM placement_submissions
+            """
+        )
+        conn.execute("DROP TABLE placement_submissions")
+        conn.execute("ALTER TABLE placement_submissions_new RENAME TO placement_submissions")
+
+    # 7. Create all new v3 tables and indexes
+    _ensure_v3_support_tables_and_indexes(conn)
+
+
 MIGRATIONS: List[Tuple[int, Callable[[sqlite3.Connection], None]]] = [
     (1, _migration_v1),
     (2, _migration_v2),
+    (3, _migration_v3),
 ]
 
 
@@ -226,18 +555,35 @@ def run_migrations(
 
     if conn.in_transaction:
         conn.commit()
+    prev_fk_row = conn.execute("PRAGMA foreign_keys").fetchone()
+    prev_fk = int(prev_fk_row[0]) if prev_fk_row is not None else 1
+
     for version, fn in MIGRATIONS:
         if version <= current:
             continue
-        # Explicit BEGIN so DDL (ALTER/CREATE), DML, and the user_version bump are atomic.
-        conn.execute("BEGIN IMMEDIATE")
-        try:
-            fn(conn)
-            _set_user_version(conn, version)
+        if conn.in_transaction:
             conn.commit()
-        except BaseException:
-            conn.rollback()
-            raise
+        if version == 3:
+            # SQLite ignores PRAGMA foreign_keys changes inside a transaction.
+            conn.execute("PRAGMA foreign_keys = OFF")
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                fn(conn)
+                if version == 3:
+                    fk_violations = conn.execute("PRAGMA foreign_key_check").fetchall()
+                    if fk_violations:
+                        raise RuntimeError(
+                            f"Foreign key check failed after migration v3: {[tuple(r) for r in fk_violations]}"
+                        )
+                _set_user_version(conn, version)
+                conn.commit()
+            except BaseException:
+                conn.rollback()
+                raise
+        finally:
+            if version == 3:
+                conn.execute(f"PRAGMA foreign_keys = {1 if prev_fk else 0}")
         result["applied"].append(version)
         result["to_version"] = version
     return result

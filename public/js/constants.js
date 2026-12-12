@@ -61,6 +61,14 @@ export const RESOURCE_MODALITY_LABELS = {
   sandbox: "Sandbox",
 };
 
+export function formatAuthorityLabel(authority) {
+  const key = String(authority || "").toLowerCase();
+  if (key === "line") return "Manager";
+  if (key === "guide") return "Org Admin";
+  if (key === "peer" || key === "mentor") return "Peer Mentor";
+  return "Manager";
+}
+
 export function formatLevel(val) {
   const num = Number(val || 0);
   return Number.isFinite(num) ? num.toFixed(1) : "0.0";

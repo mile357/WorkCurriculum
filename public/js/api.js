@@ -9,24 +9,12 @@ export function setSessionExpiredHandler(fn) {
   sessionExpiredHandler = typeof fn === "function" ? fn : null;
 }
 
-function isExcludedFromSessionExpiry(url, rawBody) {
+function isExcludedFromSessionExpiry(url) {
   const pathOnly = String(url || "").split("?")[0];
   if (pathOnly.startsWith("/api/auth/")) {
     return true;
   }
-  const hasApproverPin = Boolean(
-    rawBody &&
-      typeof rawBody === "object" &&
-      !(rawBody instanceof FormData) &&
-      rawBody.approver_pin != null &&
-      String(rawBody.approver_pin).trim() !== ""
-  );
-  if (
-    hasApproverPin &&
-    (pathOnly === "/api/endorsements" ||
-      pathOnly.startsWith("/api/endorsements/") ||
-      pathOnly.endsWith("/quiz/submit"))
-  ) {
+  if (pathOnly === "/api/me/password" || pathOnly === "/api/me/mfa/totp") {
     return true;
   }
   return false;
@@ -64,7 +52,7 @@ export async function apiFetch(url, options = {}) {
 
     if (
       res.status === 401 &&
-      !isExcludedFromSessionExpiry(url, rawBody) &&
+      !isExcludedFromSessionExpiry(url) &&
       typeof sessionExpiredHandler === "function" &&
       !sessionExpiryInFlight
     ) {

@@ -233,7 +233,7 @@ class TestPacksAndGraph(unittest.TestCase):
         self.assertEqual(tree["ring_horizon_label"], "Expedition Domains Ahead")
 
         # Verify build_learner_state propagates trees with ring_titles & ring_horizon_label
-        admin, _ = auth.bootstrap_admin(self.conn, "Guide", "1234")
+        admin = auth.create_user(self.conn, "Guide", is_super_admin=True)
         state = ledger.build_learner_state(self.conn, admin["id"], cat)
         self.assertEqual(state["trees"][0]["ring_titles"], tree["ring_titles"])
         self.assertEqual(state["trees"][0]["ring_horizon_label"], "Expedition Domains Ahead")

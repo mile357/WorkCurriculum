@@ -1,8 +1,10 @@
 """Marzano 0.0-4.0 scale conversion, per-skill standings, focus skills, and tree visibility.
 
 Standings are always derived live from the append-only `endorsements` ledger:
-one active Admin endorsement suffices at any level, while Level-4 peers need a
-2-distinct-peer quorum and are capped at 3.0.
+one active Org Admin ('guide') or Line Manager ('line') endorsement suffices at any
+level (0.5-4.0), while Level-4 Peer Mentors ('peer') need a 2-distinct-peer quorum
+and are capped at 3.0. Anonymized endorsements (`approver_id IS NULL` after a former
+member is purged) remain distinct via `-id` so earned mastery and quorum never break.
 """
 
 from __future__ import annotations
@@ -12,8 +14,9 @@ import sqlite3
 from collections import defaultdict
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Set, Tuple
 
-from lc_engine.auth import NotFoundError, ValidationError, get_user_by_id
 from lc_engine.db import DB_LOCK, utc_now_iso
+from lc_engine.errors import NotFoundError, ValidationError
+from lc_engine.org import get_user_by_id
 
 
 def _evaluate_graph(catalog: Dict[str, Any], achieved_levels: Dict[str, float]) -> Dict[str, Any]:
@@ -47,6 +50,11 @@ def x2_to_level(level_x2: int) -> float:
     return round(int(level_x2) / 2.0, 1)
 
 
+def _peer_distinct_key(row: Mapping[str, Any]) -> int:
+    aid = row["approver_id"]
+    return int(aid) if aid is not None else -int(row["id"])
+
+
 def _first_threshold_reached_at(
     rows: List[Mapping[str, Any]], target_x2: int
 ) -> Optional[str]:
@@ -58,10 +66,10 @@ def _first_threshold_reached_at(
     for r in chronological:
         if int(r["level_x2"]) < target_x2:
             continue
-        if int(r["approver_was_admin"]) == 1:
+        if r["approver_authority"] in ("guide", "line"):
             return str(r["created_at"] or "") or None
         if target_x2 <= 6:
-            peer_approvers.add(int(r["approver_id"]))
+            peer_approvers.add(_peer_distinct_key(r))
             if len(peer_approvers) >= 2:
                 return str(r["created_at"] or "") or None
     return None
@@ -72,11 +80,15 @@ def compute_skill_standing(endorsement_rows: Iterable[Mapping[str, Any]]) -> Dic
     rows = list(endorsement_rows)
     achieved_x2 = 0
     for lvl in range(8, 0, -1):
-        has_admin = any(r["approver_was_admin"] == 1 and r["level_x2"] >= lvl for r in rows)
+        has_single = any(
+            r["approver_authority"] in ("guide", "line") and r["level_x2"] >= lvl for r in rows
+        )
         peer_approvers = {
-            r["approver_id"] for r in rows if r["approver_was_admin"] == 0 and r["level_x2"] >= lvl
+            _peer_distinct_key(r)
+            for r in rows
+            if r["approver_authority"] == "peer" and r["level_x2"] >= lvl
         }
-        if has_admin or (lvl <= 6 and len(peer_approvers) >= 2):
+        if has_single or (lvl <= 6 and len(peer_approvers) >= 2):
             achieved_x2 = lvl
             break
 
@@ -87,11 +99,11 @@ def compute_skill_standing(endorsement_rows: Iterable[Mapping[str, Any]]) -> Dic
     for lvl in range(6, achieved_x2, -1):
         matching_peers: Dict[int, Mapping[str, Any]] = {}
         for r in rows:
-            if r["approver_was_admin"] == 0 and r["level_x2"] >= lvl:
-                aid = r["approver_id"]
-                prev = matching_peers.get(aid)
+            if r["approver_authority"] == "peer" and r["level_x2"] >= lvl:
+                pkey = _peer_distinct_key(r)
+                prev = matching_peers.get(pkey)
                 if prev is None or (r["created_at"], r["id"]) > (prev["created_at"], prev["id"]):
-                    matching_peers[aid] = r
+                    matching_peers[pkey] = r
         if len(matching_peers) == 1:
             approver_row = next(iter(matching_peers.values()))
             pending_peer = {
@@ -101,7 +113,7 @@ def compute_skill_standing(endorsement_rows: Iterable[Mapping[str, Any]]) -> Dic
                 "approvers": [
                     {
                         "id": approver_row["approver_id"],
-                        "name": approver_row["approver_name"],
+                        "name": approver_row["approver_name"] or "Former member",
                         "created_at": approver_row["created_at"],
                     }
                 ],
@@ -114,8 +126,8 @@ def compute_skill_standing(endorsement_rows: Iterable[Mapping[str, Any]]) -> Dic
             "id": r["id"],
             "level": x2_to_level(r["level_x2"]),
             "approver_id": r["approver_id"],
-            "approver_name": r["approver_name"],
-            "approver_was_admin": bool(r["approver_was_admin"]),
+            "approver_name": r["approver_name"] or "Former member",
+            "approver_authority": r["approver_authority"],
             "created_at": r["created_at"],
         }
         for r in ordered_rows
@@ -137,9 +149,9 @@ def _fetch_active_endorsements_for_learner(
     with DB_LOCK:
         return conn.execute(
             """
-            SELECT e.*, u.name AS approver_name
+            SELECT e.*, u.display_name AS approver_name
             FROM endorsements e
-            JOIN users u ON u.id = e.approver_id
+            LEFT JOIN users u ON u.id = e.approver_id
             WHERE e.learner_id = ? AND e.revoked_by_batch_id IS NULL
             ORDER BY e.created_at ASC, e.id ASC
             """,

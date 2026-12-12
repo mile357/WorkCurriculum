@@ -6,12 +6,11 @@ import json
 import sqlite3
 from typing import Any, Dict, List, Mapping, Optional, Set
 
-from lc_engine.auth import get_user_by_id, list_users_raw
+from lc_engine import authz
 from lc_engine.db import DB_LOCK
 from lc_engine.graph import get_quiz_covered_skill_ids, get_quiz_schema_version
 from lc_engine.ledger.badges import compute_earned_badges
 from lc_engine.ledger.celebrations import evaluate_celebrations_for_state
-from lc_engine.ledger.endorsements import get_eligible_approvers_by_skill
 from lc_engine.ledger.standings import (
     _evaluate_graph,
     get_active_skill_ids,
@@ -19,16 +18,25 @@ from lc_engine.ledger.standings import (
     get_user_tree_preferences,
     resolve_user_visible_tree_ids,
 )
+from lc_engine.org import get_user_by_id, list_users_raw
 
 
 def build_learner_state(
     conn: sqlite3.Connection,
     learner_id: int,
     catalog: Dict[str, Any],
+    viewer: Optional[Mapping[str, Any]] = None,
     include_approvers: bool = True,
-    viewer_is_self: bool = False,
+    viewer_is_self: Optional[bool] = None,
 ) -> Dict[str, Any]:
     learner = get_user_by_id(conn, learner_id)
+    effective_viewer: Mapping[str, Any] = viewer if viewer is not None else learner
+    is_self = (
+        bool(viewer_is_self)
+        if viewer_is_self is not None
+        else (int(effective_viewer["id"]) == int(learner["id"]))
+    )
+
     standings = get_learner_standings(conn, learner_id)
     achieved_levels = {
         sid: data["achieved_level"]
@@ -121,6 +129,12 @@ def build_learner_state(
         )
     domains_out.sort(key=lambda d: (d["ring"], d["order"], d["name"].lower()))
 
+    approval_ctx = (
+        authz.build_skill_approval_context(conn, effective_viewer, learner_id, catalog)
+        if include_approvers
+        else None
+    )
+
     eval_skills = eval_res.get("skills", {})
     skills_out: List[Dict[str, Any]] = []
     for sid, s_def in catalog.get("skills", {}).items():
@@ -145,6 +159,18 @@ def build_learner_state(
             if effective >= 4.0
             else ("solid" if effective >= 3.0 else ("preview" if effective >= 2.0 else None))
         )
+        approval_info = (
+            authz.get_skill_approval_info(
+                conn, effective_viewer, learner_id, sid, catalog, context=approval_ctx
+            )
+            if approval_ctx is not None
+            else {
+                "viewer_can_approve": False,
+                "viewer_max_level": None,
+                "chips": [],
+                "pending_request": None,
+            }
+        )
         skills_out.append(
             {
                 "id": sid,
@@ -168,6 +194,7 @@ def build_learner_state(
                 "last_activity_at": last_activity_at,
                 "unmet_requirements": list(s_eval.get("unmet_requirements", [])),
                 "pending_peer_endorsement": standing["pending_peer_endorsement"] if standing else None,
+                "approval": approval_info,
                 "endorsements": endorsements_list,
                 "is_active": sid in active_set,
                 "is_overridden": bool(s_def.get("is_overridden", False)),
@@ -175,7 +202,6 @@ def build_learner_state(
         )
     skills_out.sort(key=lambda s: (s["domain_id"], s["order"], s["name"].lower()))
 
-    approvers_map = get_eligible_approvers_by_skill(conn, learner_id, catalog) if include_approvers else {}
     valid_skill_ids = set(catalog.get("skills", {}).keys())
     celebrations_payload, _ = evaluate_celebrations_for_state(
         conn,
@@ -184,7 +210,7 @@ def build_learner_state(
         badge_data,
         domains_out,
         skills_out,
-        viewer_is_self=viewer_is_self,
+        viewer_is_self=is_self,
     )
 
     tree_prefs = get_user_tree_preferences(conn, learner_id)
@@ -214,9 +240,27 @@ def build_learner_state(
             }
         )
 
-    return {
-        "learner": {"id": learner["id"], "name": learner["name"], "role": learner["role"]},
-        "progress_summary": compute_progress_summary(catalog, skills_out, domains_out),
+    payload: Dict[str, Any] = {
+        "viewer": {
+            "id": int(effective_viewer["id"]),
+            "is_self": is_self,
+            "can_view": True,
+            "can_request_signoff": is_self,
+            "can_author_curricula": bool(effective_viewer.get("can_author_curricula")),
+            "is_super_admin": bool(effective_viewer.get("is_super_admin")),
+            "has_reports": bool(effective_viewer.get("has_reports")),
+        },
+        "learner": {
+            "id": learner["id"],
+            "name": learner["display_name"],
+            "display_name": learner["display_name"],
+            "email": learner["email"],
+            "job_title": learner["job_title"],
+            "manager_id": learner["manager_id"],
+            "is_super_admin": learner["is_super_admin"],
+            "can_author_curricula": learner["can_author_curricula"],
+            "mentor_listing_opt_in": learner["mentor_listing_opt_in"],
+        },
         "badges": badge_data["badges"],
         "custom_icons": catalog.get("icons", {}),
         "celebrations": celebrations_payload,
@@ -227,8 +271,10 @@ def build_learner_state(
         "active_skill_ids": [sid for sid in active_ids if sid in valid_skill_ids],
         "domains": domains_out,
         "skills": skills_out,
-        "eligible_approvers_by_skill": approvers_map,
     }
+    if is_self:
+        payload["progress_summary"] = compute_progress_summary(catalog, skills_out, domains_out)
+    return payload
 
 
 def compute_progress_summary(
@@ -266,14 +312,14 @@ def compute_progress_summary(
 def list_admin_users_with_stats(
     conn: sqlite3.Connection, catalog: Optional[Dict[str, Any]] = None
 ) -> List[Dict[str, Any]]:
-    """Admin roster with operational stats only (no XP, levels, ranks, or mastery counts)."""
-    users = list_users_raw(conn)
+    """Admin directory with operational stats only (no XP, levels, ranks, or mastery counts)."""
+    users = list_users_raw(conn, include_archived=True)
     with DB_LOCK:
         grant_rows = conn.execute(
             """
             SELECT approver_id, COUNT(*) AS cnt
             FROM endorsements
-            WHERE revoked_by_batch_id IS NULL
+            WHERE revoked_by_batch_id IS NULL AND approver_id IS NOT NULL
             GROUP BY approver_id
             """
         ).fetchall()
@@ -288,18 +334,34 @@ def list_admin_users_with_stats(
             GROUP BY learner_id
             """
         ).fetchall()
+        cred_rows = conn.execute(
+            "SELECT user_id, username FROM local_credentials"
+        ).fetchall()
 
     grants_by_user = {r["approver_id"]: r["cnt"] for r in grant_rows}
     active_by_user = {r["user_id"]: r["cnt"] for r in active_rows}
     pending_by_user = {r["learner_id"]: r["cnt"] for r in pending_rows}
+    username_by_user = {r["user_id"]: r["username"] for r in cred_rows}
 
     return [
         {
             "id": u["id"],
-            "name": u["name"],
-            "role": u["role"],
+            "display_name": u["display_name"],
+            "name": u["display_name"],
+            "email": u["email"],
+            "job_title": u["job_title"],
+            "manager_id": u["manager_id"],
+            "is_super_admin": u["is_super_admin"],
+            "can_author_curricula": u["can_author_curricula"],
+            "mentor_listing_opt_in": u["mentor_listing_opt_in"],
+            "has_reports": u["has_reports"],
+            "has_local_credentials": u["has_local_credentials"],
+            "username": username_by_user.get(u["id"]),
+            "totp_enabled": u["totp_enabled"],
+            "entra_linked": u["entra_linked"],
             "archived_at": u.get("archived_at"),
             "created_at": u.get("created_at"),
+            "updated_at": u.get("updated_at"),
             "active_skill_count": active_by_user.get(u["id"], 0),
             "endorsements_granted": grants_by_user.get(u["id"], 0),
             "pending_placements_count": pending_by_user.get(u["id"], 0),

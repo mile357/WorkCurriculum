@@ -7,14 +7,16 @@ from collections import defaultdict
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Set, Tuple
 
-from lc_engine.auth import ConflictError, NotFoundError, ValidationError, get_user_by_id
+from lc_engine.audit_log import record_security_event
 from lc_engine.db import DB_LOCK, utc_now_iso
+from lc_engine.errors import ConflictError, NotFoundError, ValidationError
 from lc_engine.ledger.standings import (
     _evaluate_graph,
     _fetch_active_endorsements_for_learner,
     compute_skill_standing,
     x2_to_level,
 )
+from lc_engine.org import get_user_by_id
 
 
 def _parse_iso_dt(value: Optional[str], field_name: str) -> Optional[datetime]:
@@ -74,10 +76,10 @@ def _select_rollback_endorsements(
         if mode == "single":
             rows = conn.execute(
                 """
-                SELECT e.*, lu.name AS learner_name, au.name AS approver_name
+                SELECT e.*, lu.display_name AS learner_name, au.display_name AS approver_name
                 FROM endorsements e
                 JOIN users lu ON lu.id = e.learner_id
-                JOIN users au ON au.id = e.approver_id
+                LEFT JOIN users au ON au.id = e.approver_id
                 WHERE e.revoked_by_batch_id IS NULL AND e.approver_id = ?
                 ORDER BY e.created_at ASC, e.id ASC
                 """,
@@ -86,10 +88,10 @@ def _select_rollback_endorsements(
         else:
             rows = conn.execute(
                 """
-                SELECT e.*, lu.name AS learner_name, au.name AS approver_name
+                SELECT e.*, lu.display_name AS learner_name, au.display_name AS approver_name
                 FROM endorsements e
                 JOIN users lu ON lu.id = e.learner_id
-                JOIN users au ON au.id = e.approver_id
+                LEFT JOIN users au ON au.id = e.approver_id
                 WHERE e.revoked_by_batch_id IS NULL AND e.approver_id IN (?, ?)
                 ORDER BY e.created_at ASC, e.id ASC
                 """,
@@ -116,7 +118,8 @@ def _select_rollback_endorsements(
 
     approvers_by_pair: Dict[Tuple[int, str], Set[int]] = defaultdict(set)
     for r in filtered:
-        approvers_by_pair[(r["learner_id"], r["skill_id"])].add(r["approver_id"])
+        if r["approver_id"] is not None:
+            approvers_by_pair[(r["learner_id"], r["skill_id"])].add(r["approver_id"])
 
     colluding_pairs = {
         pair for pair, approvers in approvers_by_pair.items() if app_a in approvers and app_b in approvers
@@ -232,7 +235,7 @@ def preview_rollback(
         affected_learners.append(
             {
                 "learner_id": lid,
-                "learner_name": learner["name"],
+                "learner_name": learner["display_name"],
                 "skill_drops": skill_drops,
                 "newly_suspended_skills": newly_suspended,
             }
@@ -249,25 +252,48 @@ def preview_rollback(
     }
 
 
+def _display_or_former(name_val: Optional[str], id_val: Optional[int]) -> Optional[str]:
+    if name_val is not None:
+        return name_val
+    return "Former member" if id_val is not None else None
+
+
 def _serialize_batch(row: sqlite3.Row) -> Dict[str, Any]:
+    keys = set(row.keys())
     return {
         "id": row["id"],
         "mode": row["mode"],
         "target_approver_a": row["target_approver_a"],
-        "target_approver_a_name": row["target_approver_a_name"] if "target_approver_a_name" in row.keys() else None,
+        "target_approver_a_name": (
+            _display_or_former(row["target_approver_a_name"], row["target_approver_a"])
+            if "target_approver_a_name" in keys
+            else None
+        ),
         "target_approver_b": row["target_approver_b"],
-        "target_approver_b_name": row["target_approver_b_name"] if "target_approver_b_name" in row.keys() else None,
+        "target_approver_b_name": (
+            _display_or_former(row["target_approver_b_name"], row["target_approver_b"])
+            if "target_approver_b_name" in keys
+            else None
+        ),
         "skill_id": row["skill_id"],
         "since_ts": row["since_ts"],
         "until_ts": row["until_ts"],
         "reason": row["reason"],
         "created_by_admin_id": row["created_by_admin_id"],
-        "created_by_admin_name": row["created_by_admin_name"] if "created_by_admin_name" in row.keys() else None,
+        "created_by_admin_name": (
+            _display_or_former(row["created_by_admin_name"], row["created_by_admin_id"])
+            if "created_by_admin_name" in keys
+            else None
+        ),
         "created_at": row["created_at"],
         "undone_at": row["undone_at"],
         "undone_by_admin_id": row["undone_by_admin_id"],
-        "undone_by_admin_name": row["undone_by_admin_name"] if "undone_by_admin_name" in row.keys() else None,
-        "affected_count": row["affected_count"] if "affected_count" in row.keys() else 0,
+        "undone_by_admin_name": (
+            _display_or_former(row["undone_by_admin_name"], row["undone_by_admin_id"])
+            if "undone_by_admin_name" in keys
+            else None
+        ),
+        "affected_count": row["affected_count"] if "affected_count" in keys else 0,
     }
 
 
@@ -283,7 +309,7 @@ def commit_rollback(
     reason: str = "",
     endorsement_ids: Optional[List[int]] = None,
 ) -> Dict[str, Any]:
-    clean_reason = str(reason or "").strip()
+    clean_reason = str(reason or "").strip()[:200]
     clean_skill = skill_id.strip() if isinstance(skill_id, str) and skill_id.strip() else None
 
     with DB_LOCK:
@@ -291,7 +317,7 @@ def commit_rollback(
             if not isinstance(endorsement_ids, list) or len(endorsement_ids) == 0:
                 raise ValidationError("Select at least one active sign-off to roll back.")
             clean_ids: List[int] = []
-            seen_ids: set[int] = set()
+            seen_ids: Set[int] = set()
             for raw_id in endorsement_ids:
                 try:
                     eid = int(raw_id)
@@ -321,15 +347,17 @@ def commit_rollback(
                 raise ValidationError("No active endorsements match the selected sign-offs.")
 
             target_ids = [r["id"] for r in found_rows]
-            unique_approvers = sorted({int(r["approver_id"]) for r in found_rows})
+            unique_approvers = sorted(
+                {int(r["approver_id"]) for r in found_rows if r["approver_id"] is not None}
+            )
             if target_approver_a is not None and str(target_approver_a).strip() != "":
                 try:
-                    app_a = int(target_approver_a)
+                    app_a: Optional[int] = int(target_approver_a)
                 except (TypeError, ValueError) as exc:
                     raise ValidationError("Invalid target_approver_a.") from exc
                 get_user_by_id(conn, app_a)
             else:
-                app_a = unique_approvers[0]
+                app_a = unique_approvers[0] if unique_approvers else None
 
             if target_approver_b is not None and str(target_approver_b).strip() != "":
                 try:
@@ -373,7 +401,7 @@ def commit_rollback(
                 """,
                 (eff_mode, app_a, app_b, clean_skill, norm_since, norm_until, clean_reason, admin_id, now),
             )
-            batch_id = cur.lastrowid
+            batch_id = int(cur.lastrowid)
             revoked_count = 0
             for start in range(0, len(target_ids), 500):
                 chunk = target_ids[start : start + 500]
@@ -387,6 +415,12 @@ def commit_rollback(
                     (batch_id, *chunk),
                 )
                 revoked_count += max(0, upd.rowcount)
+            record_security_event(
+                conn,
+                "rollback_committed",
+                actor_id=admin_id,
+                meta={"batch_id": batch_id, "mode": eff_mode, "revoked_count": revoked_count},
+            )
 
         batch_row = _fetch_batch_row(conn, batch_id)
 
@@ -397,15 +431,15 @@ def _fetch_batch_row(conn: sqlite3.Connection, batch_id: int) -> Optional[sqlite
     return conn.execute(
         """
         SELECT b.*,
-               ua.name AS target_approver_a_name,
-               ub.name AS target_approver_b_name,
-               ca.name AS created_by_admin_name,
-               ua2.name AS undone_by_admin_name,
+               ua.display_name AS target_approver_a_name,
+               ub.display_name AS target_approver_b_name,
+               ca.display_name AS created_by_admin_name,
+               ua2.display_name AS undone_by_admin_name,
                (SELECT COUNT(*) FROM endorsements e WHERE e.revoked_by_batch_id = b.id) AS affected_count
         FROM revocation_batches b
-        JOIN users ua ON ua.id = b.target_approver_a
+        LEFT JOIN users ua ON ua.id = b.target_approver_a
         LEFT JOIN users ub ON ub.id = b.target_approver_b
-        JOIN users ca ON ca.id = b.created_by_admin_id
+        LEFT JOIN users ca ON ca.id = b.created_by_admin_id
         LEFT JOIN users ua2 ON ua2.id = b.undone_by_admin_id
         WHERE b.id = ?
         """,
@@ -434,6 +468,12 @@ def undo_rollback(conn: sqlite3.Connection, batch_id: int, admin_id: int) -> Dic
                 WHERE id = ?
                 """,
                 (now, admin_id, batch_id),
+            )
+            record_security_event(
+                conn,
+                "rollback_undone",
+                actor_id=admin_id,
+                meta={"batch_id": batch_id, "restored_count": restored_count},
             )
         updated = _fetch_batch_row(conn, batch_id)
     return {"batch": _serialize_batch(updated), "restored_count": restored_count}
@@ -466,11 +506,11 @@ def get_audit_log(
         e_rows = conn.execute(
             f"""
             SELECT e.*,
-                   lu.name AS learner_name,
-                   au.name AS approver_name
+                   lu.display_name AS learner_name,
+                   au.display_name AS approver_name
             FROM endorsements e
             JOIN users lu ON lu.id = e.learner_id
-            JOIN users au ON au.id = e.approver_id
+            LEFT JOIN users au ON au.id = e.approver_id
             {where_sql}
             ORDER BY e.created_at DESC, e.id DESC
             """,
@@ -480,15 +520,15 @@ def get_audit_log(
         b_rows = conn.execute(
             """
             SELECT b.*,
-                   ua.name AS target_approver_a_name,
-                   ub.name AS target_approver_b_name,
-                   ca.name AS created_by_admin_name,
-                   ua2.name AS undone_by_admin_name,
+                   ua.display_name AS target_approver_a_name,
+                   ub.display_name AS target_approver_b_name,
+                   ca.display_name AS created_by_admin_name,
+                   ua2.display_name AS undone_by_admin_name,
                    (SELECT COUNT(*) FROM endorsements e WHERE e.revoked_by_batch_id = b.id) AS affected_count
             FROM revocation_batches b
-            JOIN users ua ON ua.id = b.target_approver_a
+            LEFT JOIN users ua ON ua.id = b.target_approver_a
             LEFT JOIN users ub ON ub.id = b.target_approver_b
-            JOIN users ca ON ca.id = b.created_by_admin_id
+            LEFT JOIN users ca ON ca.id = b.created_by_admin_id
             LEFT JOIN users ua2 ON ua2.id = b.undone_by_admin_id
             ORDER BY b.id DESC
             """
@@ -502,8 +542,8 @@ def get_audit_log(
             "skill_id": r["skill_id"],
             "level": x2_to_level(r["level_x2"]),
             "approver_id": r["approver_id"],
-            "approver_name": r["approver_name"],
-            "approver_was_admin": bool(r["approver_was_admin"]),
+            "approver_name": r["approver_name"] or "Former member",
+            "approver_authority": r["approver_authority"],
             "created_at": r["created_at"],
             "revoked_by_batch_id": r["revoked_by_batch_id"],
         }

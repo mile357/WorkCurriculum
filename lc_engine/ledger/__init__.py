@@ -1,8 +1,5 @@
 """Endorsement ledger package: Marzano 0.0-4.0 standings, badges, capability celebrations,
-endorsements, knowledge-check placements, rollbacks, and evaluated learner state.
-
-Split from the former monolithic `lc_engine/ledger.py`. Every public name is re-exported
-here so `from lc_engine import ledger` and `from lc_engine.ledger import ...` keep working.
+endorsements, sign-off requests, knowledge-check placements, rollbacks, team subtree, and state.
 
 WorkCurriculum is de-gamified: there are no XP points, Character Levels, Rank Titles, or
 XP sparklines anywhere in the ledger or API (see docs/CONTRACTS.md §2.2).
@@ -37,7 +34,14 @@ from lc_engine.ledger.celebrations import (
     acknowledge_celebrations,
     evaluate_celebrations_for_state,
 )
-from lc_engine.ledger.endorsements import get_eligible_approvers_by_skill, grant_endorsement
+from lc_engine.ledger.endorsements import grant_endorsement
+from lc_engine.ledger.signoff_requests import (
+    cancel_signoff_request,
+    create_signoff_request,
+    expire_stale_signoff_requests,
+    list_signoff_requests,
+    resolve_signoff_request,
+)
 from lc_engine.ledger.placements import (
     get_latest_placement_submission,
     list_pending_placements,
@@ -57,6 +61,7 @@ from lc_engine.ledger.state import (
     compute_progress_summary,
     list_admin_users_with_stats,
 )
+from lc_engine.ledger.team import build_team_view, search_people
 
 __all__ = [
     # standings
@@ -78,8 +83,13 @@ __all__ = [
     "acknowledge_celebrations",
     "evaluate_celebrations_for_state",
     # endorsements
-    "get_eligible_approvers_by_skill",
     "grant_endorsement",
+    # signoff_requests
+    "cancel_signoff_request",
+    "create_signoff_request",
+    "expire_stale_signoff_requests",
+    "list_signoff_requests",
+    "resolve_signoff_request",
     # placements
     "get_latest_placement_submission",
     "list_pending_placements",
@@ -94,4 +104,7 @@ __all__ = [
     "build_learner_state",
     "compute_progress_summary",
     "list_admin_users_with_stats",
+    # team
+    "build_team_view",
+    "search_people",
 ]

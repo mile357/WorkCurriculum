@@ -1,13 +1,14 @@
 /**
- * WorkCurriculum — Domain, Skill Detail & Sign-Off Modals
+ * WorkCurriculum — Domain, Skill Detail & Capability-Driven Sign-Off Modals
  */
 
-import { createBadgeSvg, formatBadgeTitle } from "../badges.js?v=42";
-import { printProficiencyScale } from "../print.js?v=42";
-import { apiFetch } from "./api.js?v=42";
+import { createBadgeSvg, formatBadgeTitle } from "../badges.js?v=43";
+import { printProficiencyScale } from "../print.js?v=43";
+import { apiFetch } from "./api.js?v=43";
 import {
   LEVELS_ALL,
   SKILL_TYPE_CHIP_LABELS,
+  formatAuthorityLabel,
   formatCoversLevels,
   formatDate,
   formatLevel,
@@ -15,9 +16,9 @@ import {
   halfStepGuideFor,
   isSafeHttpsUrl,
   tierFallbackLabel,
-} from "./constants.js?v=42";
-import { renderHomeView, showShineToast, toggleActiveSkill } from "./home-view.js?v=42";
-import { openQuizModal } from "./quiz-modal.js?v=42";
+} from "./constants.js?v=43";
+import { renderHomeView, showShineToast, toggleActiveSkill } from "./home-view.js?v=43";
+import { openQuizModal } from "./quiz-modal.js?v=43";
 import {
   appHooks,
   appState,
@@ -25,18 +26,34 @@ import {
   getDownstreamUnlocks,
   getSkillById,
   isViewingOwnLearnerState,
-} from "./state.js?v=42";
+  userDisplayName,
+} from "./state.js?v=43";
 import {
   buildCalmCheckTip,
   clear,
   closeModal,
-  createPinPad,
   el,
   iconActionButton,
   openDialogModal,
   openModal,
   showToast,
-} from "./ui-kit.js?v=42";
+} from "./ui-kit.js?v=43";
+
+function approverRelationLabel(relation) {
+  const rel = String(relation || "").toLowerCase();
+  if (rel === "mentor" || rel === "peer") return "Peer Mentor";
+  if (rel === "guide") return "Org Admin";
+  return "Manager";
+}
+
+function approverMaxLevel(chip) {
+  if (!chip) return 4.0;
+  if (chip.max_level != null && Number.isFinite(Number(chip.max_level))) {
+    return Number(chip.max_level);
+  }
+  const rel = String(chip.relation || "").toLowerCase();
+  return rel === "mentor" || rel === "peer" ? 3.0 : 4.0;
+}
 
 export function openDomainModal(domainId) {
   const state = appState.learnerState;
@@ -148,14 +165,32 @@ export function openDomainModal(domainId) {
 }
 
 // ============================================================================
-// Skill Detail Modal & Inline Approver Sign-Off Modal
+// Skill Detail Modal & Capability-Driven Sign-Off Modal
 // ============================================================================
+
+async function cancelPendingSignoffRequest(requestId, skillId) {
+  await apiFetch(`/api/signoff-requests/${encodeURIComponent(requestId)}`, {
+    method: "DELETE",
+  });
+  await appHooks.refreshLearnerState();
+  if (appState.view === "home") {
+    renderHomeView();
+  } else if (appState.view === "tree" && appState.treeController) {
+    appHooks.renderTreeView();
+  }
+  if (!document.getElementById("skillModalBackdrop").hidden && skillId) {
+    openSkillModal(skillId);
+  }
+  showToast("Sign-off request cancelled.");
+}
 
 export function openSkillModal(skillId) {
   const state = appState.learnerState;
   const skill = getSkillById(skillId);
   if (!state || !skill) return;
   const domain = getDomainById(skill.domain_id);
+  const viewer = state.viewer || {};
+  const learnerName = userDisplayName(state.learner) || "Team member";
 
   document.getElementById("skillModalBreadcrumb").textContent = domain
     ? `${domain.name} · Ring ${domain.ring}`
@@ -175,11 +210,7 @@ export function openSkillModal(skillId) {
           ? "level-pill proficient"
           : "level-pill";
 
-  const canPinSelf =
-    appState.user &&
-    (appState.user.role === "learner" ||
-      !appState.inspectingLearnerId ||
-      Number(appState.inspectingLearnerId) === Number(appState.user.id));
+  const canPinSelf = Boolean(viewer.is_self !== undefined ? viewer.is_self : isViewingOwnLearnerState());
 
   const canFastForward =
     Boolean(skill.has_quiz_check) &&
@@ -206,7 +237,6 @@ export function openSkillModal(skillId) {
           glyph: skill.is_active ? "\u2605" : "\u2606",
           label: skill.is_active ? "Focused \u2014 click to remove focus" : "Focus on this skill",
           active: Boolean(skill.is_active),
-          // refreshAfterFocusChange refreshes this modal if it stays open (avoids clobbering modalStack on WIP swap)
           onClick: async () => {
             await toggleActiveSkill(skill.id);
           },
@@ -215,7 +245,7 @@ export function openSkillModal(skillId) {
     iconActionButton({
       glyph: "\u2399",
       label: "Print skill sheet",
-      onClick: () => printProficiencyScale(skill, domain, state.learner.name),
+      onClick: () => printProficiencyScale(skill, domain, learnerName),
     }),
   ]);
 
@@ -263,7 +293,7 @@ export function openSkillModal(skillId) {
     ])
   );
 
-  // Conditional Lockout / Locked / Pending Peer Callouts
+  // Conditional Lockout / Locked / Pending Sign-Off Request / Pending Quiz / Pending Peer Callouts
   if (skill.status === "locked_suspended") {
     const reqText = (skill.unmet_requirements || []).join(" · ");
     body.appendChild(
@@ -283,6 +313,45 @@ export function openSkillModal(skillId) {
       el("div", { class: "callout-banner info" }, [
         el("strong", { text: "Skill locked" }),
         el("span", { class: "muted-copy", text: reqText }),
+      ])
+    );
+  }
+
+  const pendingReq = skill.approval && skill.approval.pending_request ? skill.approval.pending_request : null;
+  if (skill.status !== "locked_suspended" && pendingReq) {
+    const cancelBtn = canPinSelf
+      ? el("button", {
+          type: "button",
+          class: "metro-btn subtle sm",
+          text: "Cancel request",
+          onClick: async (evt) => {
+            const btn = evt.currentTarget;
+            if (btn.disabled) return;
+            btn.disabled = true;
+            try {
+              await cancelPendingSignoffRequest(pendingReq.id, skill.id);
+            } catch (err) {
+              btn.disabled = false;
+              showToast(err.message || "Could not cancel request.", "error");
+            }
+          },
+        })
+      : null;
+
+    body.appendChild(
+      el("div", { class: "callout-banner warning" }, [
+        el("div", { class: "pending-req-callout-row" }, [
+          el("div", {}, [
+            el("strong", {
+              text: `Proposed ${formatLevel(pendingReq.target_level)} · awaiting ${pendingReq.approver_name || "reviewer"}`,
+            }),
+            el("div", {
+              class: "muted-copy",
+              text: "The map updates automatically when they confirm.",
+            }),
+          ]),
+          cancelBtn,
+        ]),
       ])
     );
   }
@@ -313,7 +382,10 @@ export function openSkillModal(skillId) {
           text: `${p.count} of ${p.required} Peer Mentor sign-offs toward ${formatLevel(p.target_level)}`,
         }),
         names
-          ? el("span", { class: "muted-copy", text: `Signed off by: ${names}. One more distinct Peer Mentor (or a manager) completes this level.` })
+          ? el("span", {
+              class: "muted-copy",
+              text: `Signed off by: ${names}. One more distinct Peer Mentor (or a manager) completes this level.`,
+            })
           : null,
       ])
     );
@@ -488,7 +560,7 @@ export function openSkillModal(skillId) {
     }
   }
 
-  // Sign-Off History (Timestamp + Approver Name only)
+  // Sign-Off History (Timestamp + Approver Name + Authority chip; zero free-text notes)
   const endorsements = skill.endorsements || [];
   const historyList =
     endorsements.length === 0
@@ -496,20 +568,36 @@ export function openSkillModal(skillId) {
       : el(
           "div",
           { class: "slot-body" },
-          endorsements.map((e) =>
-            el("div", { class: "metro-list-item", style: { display: "flex", justifyContent: "space-between", alignItems: "center", gap: "10px", flexWrap: "wrap" } }, [
-              el("div", {}, [
-                el("strong", { class: "tabular", text: formatLevel(e.level) }),
-                el("span", { text: ` · ${e.approver_name || `User #${e.approver_id}`}` }),
-                el("span", {
-                  class: `badge${e.approver_was_admin ? " accent" : ""}`,
-                  style: { marginLeft: "8px" },
-                  text: e.approver_was_admin ? "Manager" : "Peer Mentor",
-                }),
-              ]),
-              el("span", { class: "muted-copy tabular", text: formatDate(e.created_at) }),
-            ])
-          )
+          endorsements.map((e) => {
+            const authority = e.approver_authority || (e.approver_was_admin ? "line" : "peer");
+            const approverDisplay = e.approver_name || "Former member";
+            const isPeer = String(authority).toLowerCase() === "peer";
+            return el(
+              "div",
+              {
+                class: "metro-list-item",
+                style: {
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                  gap: "10px",
+                  flexWrap: "wrap",
+                },
+              },
+              [
+                el("div", {}, [
+                  el("strong", { class: "tabular", text: formatLevel(e.level) }),
+                  el("span", { text: ` · ${approverDisplay}` }),
+                  el("span", {
+                    class: `badge${isPeer ? "" : " accent"}`,
+                    style: { marginLeft: "8px" },
+                    text: formatAuthorityLabel(authority),
+                  }),
+                ]),
+                el("span", { class: "muted-copy tabular", text: formatDate(e.created_at) }),
+              ]
+            );
+          })
         );
 
   body.appendChild(
@@ -527,121 +615,77 @@ export function openSignoffModal(skillId) {
   const skill = getSkillById(skillId);
   if (!state || !skill) return;
 
+  const viewer = state.viewer || {};
+  const viewerId = viewer.id != null ? Number(viewer.id) : Number(appState.user?.id);
+  const learnerId = Number(state.learner?.id);
+  const learnerName = userDisplayName(state.learner) || "Team member";
+  const approval = skill.approval || {};
+
   const titleEl = document.getElementById("signoffModalTitle");
   const body = document.getElementById("signoffModalBody");
   titleEl.textContent = `Sign off: ${skill.name}`;
   clear(body);
 
-  const eligibleAll =
-    (state.eligible_approvers_by_skill && state.eligible_approvers_by_skill[skill.id]) || [];
-
-  let selectedLevel = Math.min(4.0, Math.max(0.5, Number(skill.effective_level || 0) + 0.5));
-  if (selectedLevel > 3.0 && !eligibleAll.some((a) => a.role === "admin")) {
-    selectedLevel = 3.0;
-  }
-  let selectedApproverId = eligibleAll.length ? eligibleAll[0].id : null;
-
-  const adminOnlyHint = el("p", {
-    class: "muted-copy",
-    text: "Levels 3.5 and 4.0 require a manager. Levels 0.5–3.0 accept a manager or two distinct Peer Mentors.",
-  });
-
-  const levelGrid = el("div", { class: "level-grid-8" });
-  const levelBtns = new Map();
-
-  const approverGrid = el("div", { class: "chip-list" });
-  const pinSection = el("div", { class: "field-group" });
-  const loggedInAdminAction = el("div", { class: "card-actions-row" });
-
-  let activePinPad = null;
-
-  function renderApproversForLevel() {
-    // Always deactivate any previous PIN handler before rebuilding approver UI
-    if (activePinPad) {
-      activePinPad.deactivate();
-      activePinPad = null;
-    }
-    clear(approverGrid);
-    clear(pinSection);
-    clear(loggedInAdminAction);
-
-    const requiresAdmin = selectedLevel > 3.0;
-    const filtered = eligibleAll.filter((a) => !requiresAdmin || a.role === "admin");
-
-    if (!filtered.some((a) => Number(a.id) === Number(selectedApproverId))) {
-      selectedApproverId = filtered.length ? filtered[0].id : null;
-    }
-
-    if (filtered.length === 0) {
-      approverGrid.appendChild(
-        el("p", {
-          class: "form-error",
-          role: "alert",
-          text: requiresAdmin
-            ? "No manager is available to sign off above 3.0."
-            : "No eligible manager or Peer Mentor is available for this skill yet.",
-        })
-      );
-      return;
-    }
-
-    filtered.forEach((approver) => {
-      const isSelected = Number(approver.id) === Number(selectedApproverId);
-      approverGrid.appendChild(
-        el("button", {
-          type: "button",
-          class: `metro-btn sm${isSelected ? " active" : ""}`,
-          "aria-pressed": String(isSelected),
-          text: `${approver.name} (${approver.role === "admin" ? "Manager" : "Peer Mentor"})`,
-          onClick: () => {
-            selectedApproverId = approver.id;
-            renderApproversForLevel();
-          },
-        })
-      );
+  // Build approver chips strictly excluding self (no self-sign-off for anyone)
+  const rawChips = Array.isArray(approval.chips) ? approval.chips : [];
+  const chips = [];
+  const seenIds = new Set();
+  for (const c of rawChips) {
+    if (!c || c.id == null) continue;
+    const cid = Number(c.id);
+    if (cid === learnerId || seenIds.has(cid)) continue;
+    seenIds.add(cid);
+    chips.push({
+      id: cid,
+      name: c.name || c.display_name || `Member #${cid}`,
+      relation: c.relation || "line",
+      max_level: c.max_level != null ? Number(c.max_level) : approverMaxLevel(c),
     });
+  }
 
-    const chosen = filtered.find((a) => Number(a.id) === Number(selectedApproverId));
-    const isLoggedInAdminSelf =
-      appState.user &&
-      appState.user.role === "admin" &&
-      chosen &&
-      Number(chosen.id) === Number(appState.user.id);
+  // If viewer can approve this learner directly and isn't already in chips, include viewer first
+  if (
+    approval.viewer_can_approve &&
+    !viewer.is_self &&
+    viewerId &&
+    viewerId !== learnerId &&
+    !seenIds.has(viewerId)
+  ) {
+    const vmax = approval.viewer_max_level != null ? Number(approval.viewer_max_level) : 4.0;
+    chips.unshift({
+      id: viewerId,
+      name: userDisplayName(appState.user) || "You",
+      relation: vmax <= 3.0 ? "mentor" : viewer.is_super_admin ? "guide" : "line",
+      max_level: vmax,
+    });
+  } else {
+    // Prefer the logged-in viewer first when viewing a report's skill
+    chips.sort((a, b) => {
+      if (a.id === viewerId && b.id !== viewerId) return -1;
+      if (b.id === viewerId && a.id !== viewerId) return 1;
+      const aIsLine = a.relation !== "mentor" && a.relation !== "peer";
+      const bIsLine = b.relation !== "mentor" && b.relation !== "peer";
+      if (aIsLine !== bIsLine) return aIsLine ? -1 : 1;
+      return a.name.localeCompare(b.name);
+    });
+  }
 
-    if (isLoggedInAdminSelf) {
-      const approveBtn = el("button", {
-        type: "button",
-        class: "metro-btn accent",
-        style: { width: "100%" },
-        text: `Approve ${formatLevel(selectedLevel)} as ${appState.user.name}`,
-        onClick: async () => {
-          approveBtn.disabled = true;
-          try {
-            await submitEndorsement(state.learner.id, skill.id, selectedLevel, appState.user.id, null);
-          } catch (err) {
-            showToast(err.message || "Could not record sign-off.", "error");
-          } finally {
-            approveBtn.disabled = false;
-          }
-        },
-      });
-      loggedInAdminAction.appendChild(approveBtn);
-    } else if (chosen) {
-      activePinPad = createPinPad({
-        submitLabel: `Approve ${formatLevel(selectedLevel)}`,
-        autoSubmit: true,
-        onSubmit: async (pin) => {
-          await submitEndorsement(state.learner.id, skill.id, selectedLevel, chosen.id, pin);
-        },
-      });
-      pinSection.appendChild(
-        el("span", {
-          class: "field-label",
-          text: `${chosen.name}'s 4-digit PIN`,
-        })
-      );
-      pinSection.appendChild(activePinPad.el);
-      activePinPad.activate();
+  let selectedApproverId = chips.length > 0 ? chips[0].id : null;
+  const initialApprover = chips.find((c) => c.id === selectedApproverId) || null;
+  const viewerMaxLimit =
+    !viewer.is_self && approval.viewer_can_approve && approval.viewer_max_level != null
+      ? Number(approval.viewer_max_level)
+      : 4.0;
+  const initialMax = initialApprover
+    ? Math.min(approverMaxLevel(initialApprover), initialApprover.id === viewerId ? viewerMaxLimit : 4.0)
+    : 4.0;
+  let selectedLevel = Math.min(initialMax, Math.max(0.5, Number(skill.effective_level || 0) + 0.5));
+
+  let pollTimer = null;
+  function stopPolling() {
+    if (pollTimer) {
+      clearInterval(pollTimer);
+      pollTimer = null;
     }
   }
 
@@ -657,34 +701,8 @@ export function openSignoffModal(skillId) {
     4.0: "Advanced",
   };
 
-  LEVELS_ALL.forEach((lvl) => {
-    const b = el(
-      "button",
-      {
-        type: "button",
-        class: `metro-btn level-btn${lvl === selectedLevel ? " active" : ""}${lvl === 3.0 ? " level-btn-target" : ""}`,
-        "aria-pressed": String(lvl === selectedLevel),
-        onClick: () => {
-          selectedLevel = lvl;
-          levelBtns.forEach((btnEl, k) => {
-            const active = k === selectedLevel;
-            btnEl.classList.toggle("active", active);
-            btnEl.setAttribute("aria-pressed", String(active));
-          });
-          renderApproversForLevel();
-        },
-      },
-      [
-        el("span", { class: "tabular", text: formatLevel(lvl) }),
-        el("small", { text: LEVEL_SUBTAGS[lvl] || "" }),
-      ]
-    );
-    levelBtns.set(lvl, b);
-    levelGrid.appendChild(b);
-  });
-
-  async function submitEndorsement(learnerId, targetSkillId, level, approverId, approverPin) {
-    const prevSkill = getSkillById(targetSkillId);
+  async function submitDirectEndorsement(level) {
+    const prevSkill = getSkillById(skill.id);
     const prevLevel = Number(prevSkill?.effective_level || 0);
     const prevDomain = prevSkill ? getDomainById(prevSkill.domain_id) : null;
     const prevDomainEarned = Boolean(prevDomain?.badge_earned);
@@ -692,22 +710,20 @@ export function openSignoffModal(skillId) {
       (b) => b.kind === "skill" && b.tier === "gold"
     );
 
-    const payload = {
-      learner_id: learnerId,
-      skill_id: targetSkillId,
-      level,
-      approver_id: approverId,
-    };
-    if (approverPin) payload.approver_pin = approverPin;
     const res = await apiFetch("/api/endorsements", {
       method: "POST",
-      body: payload,
+      body: {
+        learner_id: learnerId,
+        skill_id: skill.id,
+        level,
+      },
     });
-    if (activePinPad) activePinPad.deactivate();
+    stopPolling();
     closeModal("signoffModalBackdrop");
     await appHooks.refreshLearnerState();
+    appHooks.refreshCurrentUser();
 
-    const updatedSkill = getSkillById(targetSkillId) || res.skill;
+    const updatedSkill = getSkillById(skill.id) || res.skill;
     const newLevel = Number(updatedSkill ? updatedSkill.effective_level : level);
     const updatedDomain = updatedSkill ? getDomainById(updatedSkill.domain_id) : prevDomain;
     const newlyEarnedDomain = Boolean(updatedDomain?.badge_earned && !prevDomainEarned);
@@ -729,14 +745,18 @@ export function openSignoffModal(skillId) {
     if (appState.view === "tree" && appState.treeController) {
       const shouldCelebrateMap =
         isViewingOwnLearnerState() &&
-        (newlyGold || newlySolid || newlyPreview || newlyEarnedDomain || appState.learnerState?.celebrations?.pending_map?.has_any);
+        (newlyGold ||
+          newlySolid ||
+          newlyPreview ||
+          newlyEarnedDomain ||
+          appState.learnerState?.celebrations?.pending_map?.has_any);
       if (shouldCelebrateMap && !document.getElementById("skillModalBackdrop").hidden) {
         closeModal("skillModalBackdrop");
       }
-      appHooks.renderTreeView(shouldCelebrateMap ? { sourceSkillIds: [targetSkillId] } : {});
+      appHooks.renderTreeView(shouldCelebrateMap ? { sourceSkillIds: [skill.id] } : {});
     }
     if (!document.getElementById("skillModalBackdrop").hidden) {
-      openSkillModal(targetSkillId);
+      openSkillModal(skill.id);
     }
 
     if (updatedSkill && updatedSkill.pending_peer_endorsement && updatedSkill.effective_level < level) {
@@ -803,26 +823,301 @@ export function openSignoffModal(skillId) {
     }
   }
 
-  body.appendChild(adminOnlyHint);
-  body.appendChild(buildCalmCheckTip());
-  body.appendChild(
-    el("div", { class: "field-group" }, [
-      el("span", { class: "field-label", text: "Proficiency level" }),
-      levelGrid,
-    ])
-  );
-  body.appendChild(
-    el("div", { class: "field-group" }, [
-      el("span", { class: "field-label", text: "Approver" }),
-      approverGrid,
-    ])
-  );
-  body.appendChild(loggedInAdminAction);
-  body.appendChild(pinSection);
+  function renderSentConfirmation(approverName, targetLevel, requestId) {
+    stopPolling();
+    clear(body);
+    const baselineLevel = Number(skill.effective_level || 0);
 
-  renderApproversForLevel();
-  openModal("signoffModalBackdrop", () => {
-    if (activePinPad) activePinPad.deactivate();
-  });
+    const cancelBtn = requestId
+      ? el("button", {
+          type: "button",
+          class: "metro-btn subtle",
+          text: "Cancel request",
+          onClick: async () => {
+            if (cancelBtn.disabled) return;
+            cancelBtn.disabled = true;
+            try {
+              stopPolling();
+              await cancelPendingSignoffRequest(requestId, skill.id);
+              renderSignoffForm();
+            } catch (err) {
+              cancelBtn.disabled = false;
+              showToast(err.message || "Could not cancel request.", "error");
+            }
+          },
+        })
+      : null;
+
+    body.appendChild(
+      el("div", { class: "signoff-sent-state" }, [
+        el("div", { class: "callout-banner info" }, [
+          el("strong", {
+            text: `Sent to ${approverName} (${formatLevel(targetLevel)})`,
+          }),
+          el("span", {
+            class: "muted-copy",
+            text: `Sent to ${approverName}. You can close this \u2014 the map updates when they confirm.`,
+          }),
+        ]),
+        el("div", { class: "card-actions-row", style: { justifyContent: "flex-end" } }, [
+          cancelBtn,
+          el("button", {
+            type: "button",
+            class: "metro-btn accent",
+            text: "Done",
+            onClick: () => closeModal("signoffModalBackdrop"),
+          }),
+        ]),
+      ])
+    );
+
+    // Gentle short poll while modal remains open so side-by-side approval updates live
+    pollTimer = setInterval(async () => {
+      const backdrop = document.getElementById("signoffModalBackdrop");
+      if (!backdrop || backdrop.hidden) {
+        stopPolling();
+        return;
+      }
+      try {
+        await appHooks.refreshLearnerState();
+        const fresh = getSkillById(skill.id);
+        if (!fresh) return;
+        const freshPending = fresh.approval && fresh.approval.pending_request;
+        if (Number(fresh.effective_level || 0) > baselineLevel || (!freshPending && requestId)) {
+          stopPolling();
+          if (appState.view === "home") renderHomeView();
+          else if (appState.view === "tree" && appState.treeController) appHooks.renderTreeView();
+          if (!document.getElementById("skillModalBackdrop").hidden) openSkillModal(skill.id);
+          closeModal("signoffModalBackdrop");
+          if (Number(fresh.effective_level || 0) > baselineLevel) {
+            showToast(`${skill.name} confirmed at ${formatLevel(fresh.effective_level)}.`);
+          }
+        }
+      } catch {
+        // ignore transient poll errors
+      }
+    }, 5000);
+  }
+
+  function renderSignoffForm() {
+    stopPolling();
+    clear(body);
+
+    const freshSkill = getSkillById(skill.id) || skill;
+    const existingPending = freshSkill.approval && freshSkill.approval.pending_request;
+
+    // Header context line: Name · currently X.X
+    body.appendChild(
+      el("div", { class: "signoff-subject-meta muted-copy tabular" }, [
+        el("strong", { text: learnerName }),
+        document.createTextNode(` · currently ${formatLevel(freshSkill.effective_level)}`),
+      ])
+    );
+
+    if (existingPending && viewer.is_self) {
+      const cancelExistingBtn = el("button", {
+        type: "button",
+        class: "metro-btn subtle sm",
+        text: "Cancel request",
+        onClick: async () => {
+          if (cancelExistingBtn.disabled) return;
+          cancelExistingBtn.disabled = true;
+          try {
+            await cancelPendingSignoffRequest(existingPending.id, skill.id);
+            renderSignoffForm();
+          } catch (err) {
+            cancelExistingBtn.disabled = false;
+            showToast(err.message || "Could not cancel request.", "error");
+          }
+        },
+      });
+      body.appendChild(
+        el("div", { class: "callout-banner warning" }, [
+          el("div", { class: "pending-req-callout-row" }, [
+            el("span", {
+              text: `Pending request: ${formatLevel(existingPending.target_level)} · awaiting ${existingPending.approver_name || "reviewer"}`,
+            }),
+            cancelExistingBtn,
+          ]),
+        ])
+      );
+    }
+
+    const levelGrid = el("div", { class: "level-grid-8" });
+    const levelBtns = new Map();
+    const approverGrid = el("div", { class: "chip-list" });
+    const actionWrap = el("div", { class: "signoff-action-wrap" });
+
+    function activeApprover() {
+      return chips.find((c) => c.id === selectedApproverId) || null;
+    }
+
+    function maxLevelForCurrentSelection() {
+      const chosen = activeApprover();
+      if (!chosen) return 4.0;
+      const chipMax = approverMaxLevel(chosen);
+      if (chosen.id === viewerId && approval.viewer_max_level != null) {
+        return Math.min(chipMax, Number(approval.viewer_max_level));
+      }
+      return chipMax;
+    }
+
+    function syncLevelButtons() {
+      const maxAllowed = maxLevelForCurrentSelection();
+      if (selectedLevel > maxAllowed) {
+        selectedLevel = maxAllowed;
+      }
+      levelBtns.forEach((btnEl, lvl) => {
+        const disabled = chips.length > 0 && lvl > maxAllowed;
+        const active = !disabled && lvl === selectedLevel;
+        btnEl.disabled = disabled;
+        btnEl.classList.toggle("active", active);
+        btnEl.setAttribute("aria-pressed", String(active));
+        if (disabled) {
+          btnEl.title =
+            activeApprover() && activeApprover().id === viewerId
+              ? "Peer Mentors can confirm up to 3.0. Levels 3.5–4.0 require a manager."
+              : "Peer Mentors can confirm up to 3.0. Select a manager for 3.5–4.0.";
+        } else {
+          btnEl.removeAttribute("title");
+        }
+      });
+    }
+
+    function renderApproverAndAction() {
+      clear(approverGrid);
+      clear(actionWrap);
+      syncLevelButtons();
+
+      if (chips.length === 0) {
+        approverGrid.appendChild(
+          el("p", {
+            class: "muted-copy",
+            text: `No one is configured to confirm ${formatLevel(selectedLevel)} for this skill yet.`,
+          })
+        );
+        return;
+      }
+
+      chips.forEach((approver) => {
+        const isSelected = approver.id === selectedApproverId;
+        const relLabel = approverRelationLabel(approver.relation);
+        approverGrid.appendChild(
+          el("button", {
+            type: "button",
+            class: `metro-btn sm${isSelected ? " active" : ""}`,
+            "aria-pressed": String(isSelected),
+            text: `${approver.name} \u2014 ${relLabel}`,
+            onClick: () => {
+              selectedApproverId = approver.id;
+              const nextMax = maxLevelForCurrentSelection();
+              if (selectedLevel > nextMax) selectedLevel = nextMax;
+              renderApproverAndAction();
+            },
+          })
+        );
+      });
+
+      const chosen = activeApprover();
+      if (!chosen) return;
+
+      const isViewerApproving = chosen.id === viewerId && Boolean(approval.viewer_can_approve);
+      if (isViewerApproving) {
+        const approveBtn = el("button", {
+          type: "button",
+          class: "metro-btn accent",
+          style: { width: "100%" },
+          text: `Approve ${formatLevel(selectedLevel)}`,
+          onClick: async () => {
+            if (approveBtn.disabled) return;
+            approveBtn.disabled = true;
+            approveBtn.textContent = "Recording…";
+            try {
+              await submitDirectEndorsement(selectedLevel);
+            } catch (err) {
+              showToast(err.message || "Could not record sign-off.", "error");
+              approveBtn.disabled = false;
+              approveBtn.textContent = `Approve ${formatLevel(selectedLevel)}`;
+            }
+          },
+        });
+        actionWrap.appendChild(approveBtn);
+      } else {
+        const askBtn = el("button", {
+          type: "button",
+          class: "metro-btn accent",
+          style: { width: "100%" },
+          text: `Ask ${chosen.name} to review ${formatLevel(selectedLevel)}`,
+          onClick: async () => {
+            if (askBtn.disabled) return;
+            askBtn.disabled = true;
+            askBtn.textContent = "Sending…";
+            try {
+              const res = await apiFetch("/api/signoff-requests", {
+                method: "POST",
+                body: {
+                  skill_id: skill.id,
+                  target_level: selectedLevel,
+                  approver_id: chosen.id,
+                },
+              });
+              const reqId = (res && res.request && res.request.id) || (res && res.id) || null;
+              await appHooks.refreshLearnerState();
+              if (appState.view === "home") renderHomeView();
+              else if (appState.view === "tree" && appState.treeController) appHooks.renderTreeView();
+              if (!document.getElementById("skillModalBackdrop").hidden) openSkillModal(skill.id);
+              renderSentConfirmation(chosen.name, selectedLevel, reqId);
+            } catch (err) {
+              showToast(err.message || "Could not send sign-off request.", "error");
+              askBtn.disabled = false;
+              askBtn.textContent = `Ask ${chosen.name} to review ${formatLevel(selectedLevel)}`;
+            }
+          },
+        });
+        actionWrap.appendChild(askBtn);
+      }
+    }
+
+    LEVELS_ALL.forEach((lvl) => {
+      const b = el(
+        "button",
+        {
+          type: "button",
+          class: `metro-btn level-btn${lvl === selectedLevel ? " active" : ""}${lvl === 3.0 ? " level-btn-target" : ""}`,
+          "aria-pressed": String(lvl === selectedLevel),
+          onClick: () => {
+            if (b.disabled) return;
+            selectedLevel = lvl;
+            renderApproverAndAction();
+          },
+        },
+        [
+          el("span", { class: "tabular", text: formatLevel(lvl) }),
+          el("small", { text: LEVEL_SUBTAGS[lvl] || "" }),
+        ]
+      );
+      levelBtns.set(lvl, b);
+      levelGrid.appendChild(b);
+    });
+
+    body.appendChild(
+      el("div", { class: "field-group" }, [
+        el("span", { class: "field-label", text: "Proficiency level" }),
+        levelGrid,
+      ])
+    );
+    body.appendChild(
+      el("div", { class: "field-group" }, [
+        el("span", { class: "field-label", text: "Signing" }),
+        approverGrid,
+      ])
+    );
+    body.appendChild(buildCalmCheckTip());
+    body.appendChild(actionWrap);
+
+    renderApproverAndAction();
+  }
+
+  renderSignoffForm();
+  openModal("signoffModalBackdrop", stopPolling);
 }
-

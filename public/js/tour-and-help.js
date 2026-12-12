@@ -6,8 +6,8 @@
  * - Exposes manual launchers for both Quick Tour and Comprehensive Help from Settings (•••).
  */
 
-import { appState } from "./state.js?v=42";
-import { clear, el, modalStack, openDialogModal } from "./ui-kit.js?v=42";
+import { appState, canSeeTeamNav, isSuperAdmin } from "./state.js?v=43";
+import { clear, el, modalStack, openDialogModal } from "./ui-kit.js?v=43";
 
 const TOUR_STORAGE_PREFIX = "lc_tour_seen_v1_";
 
@@ -110,7 +110,7 @@ function renderTourBullet(line) {
  * Marks the tour as seen for the signed-in user when dismissed or completed.
  */
 export function openTourModal({ user = appState.user, manual = false } = {}) {
-  const isManager = Boolean(user && user.role === "admin");
+  const isManager = Boolean(user && (user.has_reports || isSuperAdmin(user)));
   const steps = buildTourSteps(isManager);
   let stepIdx = 0;
 
@@ -257,7 +257,8 @@ function buildHelpSection(id, heading, children) {
  * Opens the comprehensive, scannable Help documentation modal.
  */
 export function openHelpModal() {
-  const isManager = Boolean(appState.user && appState.user.role === "admin");
+  const isManager = canSeeTeamNav(appState.user);
+  const isAdmin = isSuperAdmin(appState.user);
 
   openDialogModal({
     eyebrow: "Reference",
@@ -385,8 +386,8 @@ export function openHelpModal() {
           el("ul", { class: "help-list" }, [
             el("li", {}, [
               el("strong", { text: "Backup: " }),
-              isManager
-                ? "In Team, click \u201cDownload backup (.zip)\u201d to save a consistent snapshot of the database and any local custom packs."
+              isAdmin
+                ? "In Team, click the backup icon to download a consistent snapshot of the database and any local custom packs."
                 : "Org Admins can download a full .zip snapshot of progress and custom packs from Team.",
             ]),
             el("li", {}, [
@@ -413,8 +414,8 @@ export function openHelpModal() {
               "Press Escape to close the active dialog or Settings flyout. Tab and Shift+Tab cycle focus inside dialogs.",
             ]),
             el("li", {}, [
-              el("strong", { text: "PIN entry: " }),
-              "Type digits 0\u20139 directly, Backspace to erase, or Enter to submit.",
+              el("strong", { text: "Account security: " }),
+              "Open Settings (\u2022\u2022\u2022) to enable two-factor authentication (TOTP), opt in or out of Peer Mentor discovery, change a local password, or sign out all devices.",
             ]),
             el("li", {}, [
               el("strong", { text: "Skill tree: " }),
