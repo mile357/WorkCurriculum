@@ -1,150 +1,157 @@
-# LifeCurriculum
+# WorkCurriculum
 
-**A self-hosted, zero-dependency RPG skill tree for real-world life skills — built on Marzano mastery scales, peer mentoring, and drop-in curriculum packs.**
+**A self-hosted, encrypted skill-development engine for real teams — built on Marzano mastery scales, applied work entrustment, and peer mentoring.**
 
-`Self-Hosted` · `Python 3 Stdlib + SQLite` · `Zero Build Step` · `Public Beta`
+`Self-Hosted & On-Prem` · `SQLCipher AES-256` · `OIDC SSO + TOTP` · `Python 3 + Vanilla JS` · `Public Beta`
 
 ---
 
-## What Is LifeCurriculum?
+## Why WorkCurriculum Exists
 
-Most chore apps track compliance. Most learning platforms track clicks. **LifeCurriculum** tracks real-world capability.
+Most workplace learning tools fail for one of two reasons: **LMS platforms track clicks** instead of real capability, and **HR tools turn growth into surveillance** (rankings, quotas, due dates, and performance-review ammunition).
 
-It maps 158 practical life skills—from boiling pasta, budgeting, and boundary-setting to CPR, home repairs, rhetoric, and taxes—onto an interactive **3-ring RPG skill tree**. Learners explore their own constellation, study vetted resources, take fast-forward placement checks for foundational knowledge, and earn mastery by demonstrating skills in the real world.
+**WorkCurriculum** is a **developmental capability engine** built on a simple premise: when people can see *exactly* what proficiency looks like, build mastery on real work, and get honest coaching without fear of a scorecard, teams level up dramatically faster.
 
-It runs anywhere Python 3 runs (a laptop, a Raspberry Pi, a NAS, or a Docker container) with **zero external dependencies**, no accounts, no cloud lock-in, and no telemetry.
+It maps your team's real capabilities onto an interactive radial skill tree — with clear `2.0 / 3.0 / 4.0` criteria, Level-2.0-capped Knowledge Checks, applied work entrustment (`work_activity`), and horizontal `4.0` Peer Mentoring — all running on your own infrastructure with **SQLCipher AES-256 encryption at rest** and **zero cloud lock-in, zero outbound telemetry, and zero outbound LLM calls**.
 
-> **Status: Beta.** The core platform, curriculum, and Guide tools are ready for everyday use. We're actively dogfooding it and welcome bug reports, usability feedback, and community curriculum packs.
+> **Public Beta:** Core platform security, multi-provider OIDC SSO, encrypted DB packs, the standalone AI-ready curriculum builder, and team workflows are ready for real-world team testing. Expect polish and bug fixes as teams put it through its paces — issues, feedback, and field reports are very welcome.
 
 ---
 
 ## What Makes It Different
 
-- **Real-World Mastery, Not Click-Through Checkboxes**: Every skill uses a **Marzano `0.0–4.0` half-step proficiency scale** with uniform RPG XP (`0.5 = 15 XP` up to `4.0 = 275 XP`). Objective placement quizzes ("Level Checks") can fast-forward foundational knowledge up to `2.0`, but `3.0` (independent execution) and `4.0` (transfer & mentoring) always require real-world demonstration.
-- **Peer Mentoring Built Into the Rules**: Guides can sign off any level (`0.5–4.0`), and **any two active Level-4 peers** can jointly endorse a teammate up to `3.0`. Mastery becomes a social engine where experienced learners coach newer ones—backed by an append-only ledger and reversible audit rollbacks if collusion ever happens.
-- **Guides Are Learners, Too**: There is no "us vs. them" teacher portal. Guides sit on the same skill tree alongside everyone else, modeling lifelong learning while keeping administrative tools tucked cleanly inside the Guide Hub.
-- **Built for Shared Screens & Offline Use**: Name + 4-digit PIN sign-in with an inline approver modal lets a Guide or two L4 peers endorse a skill right on the learner's tablet or wall touchscreen without logging anyone out. Heading off-grid? Print any skill or domain as a clean **offline field worksheet**.
-- **Interactive "Modern Field Atlas" Skill Tree**: Pan, zoom, search, and filter across concentric rings in Light (*Field Atlas*) or Dark (*Star Chart*) mode, with custom SVG badges, 7 per-learner accent colors, and conditional lockouts that preserve earned history if a prerequisite is ever rolled back.
-- **Drop-In Packs & 3-Way GitHub Sync**: Curriculum packs are plain JSON folders. Customize skills or study links inline (saved non-destructively in SQLite or `packs/local-custom/`), switch between multiple trees, and pull upstream GitHub updates with a 3-way hash merge that preserves your local edits.
+- **Real Capability Over Click-Through Compliance (Marzano `0.0–4.0`)**: Every skill defines clear, observable criteria at `2.0` (*Foundations* — cleared for supervised work), `3.0` (*Proficient / Entrusted* — the universal target), and `4.0` (*Advanced* — strictly voluntary transfer, system hardening, or coaching). Objective Knowledge Checks fast-forward foundational `2.0` knowledge (`1.0` cap on safety misses), while `3.0` and `4.0` *always* require real-world demonstration or applied work.
+- **The Developmental Firewall (Zero XP, Zero Surveillance, Zero Jira Creep)**: WorkCurriculum intentionally has **no XP points, no character levels, no leaderboards, no comparative Team-card counters, no free-text HR notes, and no due dates or overdue flags**. Work tickets and deadlines stay in Jira/Linear; WorkCurriculum stays a psychologically safe map of growing capability.
+- **Built Around Real Work (EPA `work_activity` Synthesis)**: Beyond single-session skills (`capability`) and bounded cadence experiments (`habit`), WorkCurriculum models **Entrustable Professional Activities (`work_activity`)** with swappable real-world `work_context[]` examples surfaced as soon as a teammate reaches `2.0` — so growth happens on real sprints, incidents, and releases rather than artificial homework.
+- **Peer Mentoring Built Into the Rules**: Line managers can endorse skills up their reporting chain (`0.5–4.0`), and **any two opted-in `4.0` peers** can jointly endorse a teammate up to `3.0` on member-initiated, text-free sign-off requests — backed by an append-only ledger and reversible audit rollbacks.
+- **Everyone Sits on the Same Tree**: Managers, Org Admins, Peer Mentors, and Team Members all appear on the same skill tree with uniform Team cards. There is no segregated "boss portal" — leaders model continuous learning right alongside their teams.
+- **Scoped Org Tracks + Private Individual Growth Tracks**: Import org-wide or team-scoped curricula (`shared_db`) alongside confidential, manager-authored 1-on-1 growth tracks (`individual`, `ind-u<id>-*`) stored directly inside your encrypted SQLCipher database — or drop plain JSON packs onto disk.
+- **Modern Field Atlas UI & Printable 1-on-1 Sheets**: Pan, zoom, search, and filter across arbitrary N-ring skill trees in Light (*Field Atlas*) or Dark (*Star Chart*) mode, with 7 personal accent hues, non-fungible Skill & Domain Badges, and clean offline print layouts for desk-side 1-on-1s.
+- **Radically Minimal, Auditable Stack**: Python 3 stdlib backend + vanilla ES modules/CSS/SVG frontend (zero web frameworks, zero ORMs, zero npm build step), with **`sqlcipher3`** as the sole required third-party runtime dependency. Benchmarked at **300 users × 150 skills under AES-256** with p95 state loads under 30 ms.
+
+> New to the underlying model? Read the **[Philosophy & Team Adoption Playbook](docs/PHILOSOPHY.md)** for a plain-English walkthrough of the `0.0–4.0` scale, the Developmental Firewall, and a 30-day team rollout plan.
 
 ---
 
-## What's Inside the Core Curriculum
+## How WorkCurriculum + WorkCurriculumBuilder Fit Together
 
-LifeCurriculum ships with **3 modular core packs** enabled out of the box (**17 domains · 158 skills · 400+ vetted books, guides, and videos · 17 placement checks**), plus an optional example extension pack (`backcountry-aquatics`, 3 skills):
+WorkCurriculum separates **authoring curricula** from **running them in production** so your production server stays air-gapped, auditable, and free of AI API keys:
 
-| Ring | Pack | Domains Included | Skills |
-| :--- | :--- | :--- | :---: |
-| **Ring 1** | **Life Foundations** | Communication & Boundaries · Everyday Craft, Tools & Home · Everyday Math & Money · Safety & Readiness · Self-Leadership & Habits | **45** |
-| **Ring 2** | **Life Craft & Outdoors** | Cooking & Nutrition · Digital Life & Tech · First Aid & Emergency Response · Home Maintenance & Trades · Movement, Body & Preventive Health · Outdoors & Wilderness · Relationships & Social Craft | **64** |
-| **Ring 3** | **Life Independence** | Career & Adult Logistics · Civics, Law & Community · Personal Finance · Rhetoric, Logic & Philosophy · Science & How the World Works | **49** |
+```text
+  Your existing team artifacts                 WorkCurriculumBuilder                        WorkCurriculum (On-Prem)
+  ────────────────────────────                 ─────────────────────                        ────────────────────────
+  • Job descriptions & role ladders     ──►    AI coding agent + AGENT_PROMPT.md     ──►    Upload single JSON bundle
+  • On-call runbooks & checklists              • Designs domains, 2.0/3.0/4.0 scales        • Preview domains/skills safely
+  • Onboarding docs & skill matrices           • Lints against Method I & EPA rules         • Store encrypted in SQLCipher
+  • 1-on-1 growth goals                        • Exports validated *-bundle.json            • Assign to Org, Subtree, or 1 User
+```
 
-Every resource link is vetted against a strict quality rubric (zero hallucinated books or dead links), and every pack can be toggled, customized, or replaced with your own.
+1. **[`builder/`](builder/README.md) (`WorkCurriculumBuilder`)** is a standalone, zero-dependency, AI-agent-ready authoring kit (also usable as a standalone GitHub template repo). Hand your existing JDs, task lists, or runbooks to an AI coding agent (Antigravity, Claude Code, Cursor, or a local LLM), iterate in plain English, validate with `validate.py --strict`, and export a single `*-bundle.json`.
+2. **WorkCurriculum** imports that bundle straight through the UI (**Team → Curriculum & Packs → Encrypted DB Packs & Bundle Import**) or API (`POST /api/curricula/import`) — assigning it to the whole org, a manager's subtree, or a single teammate as a private individual track.
 
----
-
-## Ways to Use It
-
-- **Families & Homeschoolers**: Give kids and teens (ages 8–18) a concrete, respectful, non-schoolish roadmap toward independence—with clear criteria everyone can see and celebrate together.
-- **Scouts, Youth Groups & Co-Ops**: Run it on a shared tablet during meetings, lean on two-peer Level-4 mentoring for badge-style sign-offs, and print offline field worksheets for campouts and workshops.
-- **Makerspaces, Apprenticeships & Custom Teams**: Toggle off the default life-skills packs (or run alongside them via the multi-tree switcher) and drop in your own JSON skill packs for shop safety, homesteading, backcountry skills, or team onboarding.
+*Want to explore immediately before building a workplace pack?* WorkCurriculum ships with 3 optional starter packs (`life-ring-1` through `life-ring-3`, 17 domains · 158 skills) plus a working workplace mini-pack in [`builder/examples/incident-response-starter/`](builder/examples/incident-response-starter/) so you can click around a full multi-ring tree on Day 1 and toggle off the starter packs whenever your own team tracks are ready.
 
 ---
 
-## Quick Start & Deployment
+## Ways Teams Use & Deploy It
 
-### Option 1: Run Locally (Zero Dependencies)
+| Use Case | How It Works |
+| :--- | :--- |
+| **Engineering, Security & Ops Skill Trees** | Turn role ladders, incident response runbooks, and domain competencies into shared N-ring trees with `work_activity` entrustment and `4.0` Peer Mentors. |
+| **Structured 1-on-1 Growth Plans** | Line managers build private `individual` (`ind-u<id>-*`) tracks tailored to a single teammate's next-quarter goals, review progress side-by-side, or print clean desk-side skill sheets. |
+| **Faster, Clearer Onboarding** | New hires take Level-2.0-capped Knowledge Checks to skip redundant basics, immediately see *"Cleared for supervised work"* contexts, and earn early wins in Ring 1. |
+| **Cross-Team Mentoring & Guilds** | Opt-in `4.0` specialists appear in peer mentor discovery chips across the org, allowing horizontal two-peer `3.0` sign-offs without bottlenecking line managers. |
 
-Requires **Python 3.9+** (standard library only — no `pip install`, no Node, no build step):
+**Supported Deployment Modes:**
+- **Hardened Docker Compose / Container** *(recommended for production)* — Non-root `appuser` (`10001:10001`), read-only rootfs, SQLCipher AES-256, separate-key daily encrypted backups, loopback binding behind Caddy/Nginx TLS, and `WC_ALLOW_PACK_SYNC=0`.
+- **Bare-Metal Linux VM (`systemd`)** — Dedicated Python virtual environment + `sqlcipher3`, `0600` key files outside the data directory, hardened `systemd` unit, and internal TLS reverse proxy.
+- **Enterprise Multi-Provider SSO** — Native Authorization Code + PKCE (`S256`) for **Microsoft Entra ID**, **Google Workspace** (with strict hosted-domain `hd` lock), and **Generic OIDC** (Okta, Keycloak, Authentik, Auth0) — run one or multiple providers simultaneously, alongside NIST SP 800-63B-4 local passwords + offline RFC 6238 TOTP MFA.
+- **Air-Gapped / High-Security Environments** — Zero external CDN/font requests, offline QR generation for TOTP, read-only bundled packs, outbound sync disabled by default, and allowlisted internal resource hosts (`WC_INTERNAL_RESOURCE_HOSTS`).
+- **Local Evaluation (5-Minute Tryout)** — Clone and run directly on your laptop with Python 3 to explore the UI and test packs before setting up encryption and SSO.
+
+---
+
+## Quick Start
+
+### Option A: 2-Minute Local Evaluation (Laptop / Dev)
+
+Requires **Python 3.9+** (standard library is enough for unencrypted local evaluation; add `pip install -r requirements.txt` for SQLCipher encryption):
 
 ```bash
-git clone https://github.com/mile357/lifeCurriculum.git
-cd lifeCurriculum
+git clone https://github.com/mile357/WorkCurriculum.git
+cd WorkCurriculum
 python3 server.py
 ```
 
-Open **[http://localhost:8080](http://localhost:8080)**. On first launch, you'll create the initial Guide (Admin) profile with a name and 4-digit PIN, and an optional built-in tour walks through the workspace.
+Open **[http://localhost:8080](http://localhost:8080)**. Check your terminal output for the one-time setup token (or create your first Org Admin via `python3 scripts/create_admin.py --username admin --display-name "Org Admin"`).
 
-### Option 2: Docker / Home Server / Raspberry Pi / NAS
+> **Note:** Plaintext mode is strictly for local evaluation. Always enable `WC_REQUIRE_ENCRYPTION=1` with SQLCipher AES-256 and TLS for real team data.
+
+### Option B: Hardened Production Container (Docker Compose)
+
+Generate two distinct 256-bit keys **outside** the database volume, set your internal HTTPS origin, and launch:
 
 ```bash
-docker compose up -d
+git clone https://github.com/mile357/WorkCurriculum.git
+cd WorkCurriculum
+
+mkdir -p secrets && chmod 700 secrets
+python3 scripts/rekey.py --generate-key --out secrets/wc_db_key
+python3 scripts/rekey.py --generate-key --out secrets/wc_backup_key
+
+# On Linux hosts, assign ownership to the container's pinned non-root UID/GID (10001:10001):
+sudo chown 10001:10001 secrets/wc_db_key secrets/wc_backup_key
+chmod 400 secrets/wc_db_key secrets/wc_backup_key
+
+export WC_PUBLIC_ORIGIN="https://workcurriculum.internal"
+docker compose up -d --build
+
+# Create the initial Org Admin (break-glass local Super Admin)
+docker compose exec -it workcurriculum \
+  python3 scripts/create_admin.py --username orgadmin --display-name "Org Admin" --email "orgadmin@company.internal"
 ```
 
-- Exposes port **`8080`** with a built-in healthcheck at `GET /api/health`
-- Runs as a non-root `appuser` using named Docker volumes (`lifecurriculum_data` for `/app/data` and `lifecurriculum_packs` for `/app/packs`) so permissions work out of the box on Linux, Raspberry Pi, and NAS hosts
-- *Want to edit pack JSON files directly on the host?* Swap the named volumes in [`docker-compose.yml`](docker-compose.yml) for bind mounts (`./data:/app/data` and `./packs:/app/packs`) writable by `appuser`
+Place Caddy or Nginx in front of `127.0.0.1:8080` to terminate TLS, then wire up Entra ID, Google Workspace, or Generic OIDC SSO.
 
-### Option 3: Remote or Multi-Household Access (Security Posture)
-
-Name + 4-digit PIN auth and the visual profile picker are designed for a **trusted household or local network (LAN)**.
-
-> **Do not expose port `8080` directly to the public internet.** Doing so exposes member names/badges and leaves 4-digit PINs vulnerable to online abuse.
-
-To access your instance remotely or host it on a VPS, place it behind a private mesh VPN (**Tailscale** or **WireGuard**) or an external authentication gate (**Cloudflare Access**, **Authelia**, or **Caddy/Nginx Basic Auth** over HTTPS), and set `LC_SECURE_COOKIES=1` (also auto-enabled when your reverse proxy forwards `X-Forwarded-Proto: https`).
-
-<details>
-<summary><strong>Configuration, Backups & Emergency PIN Recovery</strong></summary>
-
-#### Environment Variables
-| Variable | Default | Description |
-| :--- | :--- | :--- |
-| `HOST` | `0.0.0.0` | Bind address |
-| `PORT` | `8080` | HTTP port |
-| `LC_DB_PATH` | `data/lifecurriculum.db` | SQLite database file path |
-| `LC_PACKS_DIR` | `packs/` | Curriculum packs directory |
-| `LC_SECURE_COOKIES` | *(auto)* | Set to `1` to force `Secure` session cookies |
-
-#### Backups
-- **One-Click UI Backup**: Guides can download a consistent live `.zip` archive (`lifecurriculum.db` + `packs/local-custom/` if present) from the Guide Hub (**Download Backup (.zip)**) or `GET /api/admin/backup`.
-- **Scripted Host Backup (SQLite WAL-safe)**:
-  ```bash
-  sqlite3 data/lifecurriculum.db ".backup data/backup.db"
-  ```
-
-#### Emergency CLI PIN Reset
-If a Guide forgets their 4-digit PIN, reset it from the terminal (also clears any PIN rate-limit lockout and revokes active sessions for that user):
-```bash
-# Local install (prompts securely without echoing the PIN):
-python3 scripts/reset_pin.py --user "Mom"
-
-# Explicit flags:
-python3 scripts/reset_pin.py --user "Mom" --pin 1234 --db data/lifecurriculum.db
-
-# Docker deployment:
-docker compose exec -it lifecurriculum python3 scripts/reset_pin.py --user "Mom"
-```
-
-</details>
+👉 **See [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md)** for the complete step-by-step build & operations manual covering **Docker & Bare-Metal (`systemd`)**, **SQLCipher encryption & key rotation**, **separate-key encrypted backups & DR restores**, **Caddy/Nginx TLS**, and **Entra ID / Google Workspace / Generic OIDC SSO**.
 
 ---
 
-## How It Was Built
+## How It Was Created
 
-LifeCurriculum was co-architected with AI assistance and intentionally held to two strict standards: **zero-dependency software craft** and **evidence-based learning design**.
+WorkCurriculum grew out of **[LifeCurriculum](https://github.com/mile357/lifeCurriculum)** (an open-source life-skills tree for families and youth groups) and was re-engineered from the ground up for real workplaces — stripping out scalar RPG XP and household PINs, and adding org-hierarchy authorization, multi-provider OIDC SSO, whole-database SQLCipher encryption, Entrustable Professional Activities (`work_activity`), and encrypted DB-stored curriculum packs.
 
-- **Pedagogy & UX Review Panels**: Every major curriculum, interaction, and architectural decision was stress-tested against structured review lenses inspired by **Robert Marzano** (0.0–4.0 mastery scales & prerequisite DAGs), **Dr. Thomas Gordon** (P.E.T./T.E.T. mutual respect and non-authoritarian framing), **BJ Fogg** (low-friction behavior design & honest celebration of progress), and **Steve Krug** (*"Content, Not Chrome"* usability). You can read the full design playbook in [SoftwarePrinter](https://github.com/mile357/SoftwarePrinter).
-- **Zero-Dependency, Modular Architecture**: The backend is a focused Python 3 standard-library server backed by SQLite in WAL mode (`server.py` + `lc_engine/`). The frontend is native ES modules + vanilla CSS/SVG (`public/js/` + `public/tree.js`) with no bundler, no framework churn, and clean module boundaries.
+The project was co-architected with AI coding agents using **[SoftwarePrinter](https://github.com/mile357/SoftwarePrinter)** and held to two strict disciplines:
+1. **Evidence-Based Learning & Management Science**: Every rubric, interaction, and workflow was stress-tested across four structured review lenses — **Dr. Robert Marzano** (`0.0–4.0` unidimensional proficiency scales), **Dr. Thomas Gordon** (*Leader Effectiveness Training* — mutual respect, Method III problem-solving, zero Method I coercion), **Olle ten Cate & Adult Learning** (Entrustable Professional Activities & neurodiversity-affirming scaffolds), and **Dr. BJ Fogg** (*Tiny Habits* low-friction momentum & honest capability celebration).
+2. **Boring, Auditable Software Craft**: Zero web frameworks, zero JS build pipelines, strict CSP (`script-src 'self'`), deny-by-default authorization (`lc_engine/authz.py`), append-only ledgers, and comprehensive automated test gates.
 
 ---
 
-## Extending, Verifying & Contributing
+## Documentation Map
 
-LifeCurriculum is designed to be forked, extended, and adapted to your community without touching core code:
+| Guide | Who It's For |
+| :--- | :--- |
+| **[`docs/PHILOSOPHY.md`](docs/PHILOSOPHY.md)** | Team leads, managers, and newcomers — the philosophy, scale mechanics, and a 30-day team rollout playbook. |
+| **[`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md)** | Sysadmins & platform engineers — container & bare-metal (`systemd`) builds, SQLCipher encryption, backups/DR, TLS proxies, and OIDC SSO. |
+| **[`builder/README.md`](builder/README.md)** | Curriculum authors & managers — AI-agent-first guide to generating, linting, and exporting custom team or individual packs. |
+| **[`resources/README.md`](resources/README.md)** | Deep-dive curriculum designers — the 4-lens editorial guides (`01`–`04`) and review rubric. |
+| **[`packs/README.md`](packs/README.md)** | Pack maintainers — JSON schemas, `unlock_rules`, custom SVG badges, and filesystem pack layout. |
+| **[`docs/CONTRACTS.md`](docs/CONTRACTS.md)** | Contributors & integrators — full database schema, REST API, and architectural invariants. |
 
-- **Author a Drop-In Pack**: Drop a folder under `packs/<pack-id>/` with `pack.json`, `domains/<domain-id>/domain.json`, optional `quiz.json`, and `skills/<slug>.json`. See [`packs/README.md`](packs/README.md) for the schema and `unlock_rules` contract.
-- **Curriculum Editorial Standards**: See [`resources/README.md`](resources/README.md) for the domain design, proficiency scale, and resource-vetting guides.
-- **Architecture & API Contracts**: See [`docs/CONTRACTS.md`](docs/CONTRACTS.md) and [`public/themes/README.md`](public/themes/README.md).
+---
 
-Before opening a PR—especially when adding or editing curriculum packs—run the test suite and strict v2 pack validator:
+## Contributing & Verification
+
+Pull requests, bug reports, security reviews, and community workplace curriculum packs are welcome. Before opening a PR, run the test suite (and pack validators if modifying files under `packs/`):
 
 ```bash
+# Full automated test suite (use your venv Python if sqlcipher3 is installed there)
 python3 -m unittest discover -s tests -v
+
+# Standalone builder kit tests
+python3 -m unittest discover -s builder/tests -v
+
+# If editing curriculum packs under packs/:
 python3 scripts/validate_packs.py --strict-v2
-```
-
-When modifying study resource URLs in a domain, also run:
-
-```bash
-python3 scripts/check_resource_links.py --domain <domain-id>
+python3 -m unittest tests/test_curriculum_quality.py -v
 ```

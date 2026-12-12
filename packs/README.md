@@ -1,6 +1,8 @@
-# LifeCurriculum Pack Authoring Guide
+# WorkCurriculum Pack Authoring Guide
 
-Curriculum packs are self-contained, drop-in folders discovered automatically by `lc_engine/packs.py`. Adding or updating a pack requires **zero edits** to core server or UI code.
+Curriculum packs are self-contained, drop-in JSON folders discovered automatically by `lc_engine/packs.py` — or packaged into single-file JSON bundles via [`builder/`](../builder/README.md) (`WorkCurriculumBuilder`) and stored encrypted inside SQLCipher (`db_packs`). Adding or updating a pack requires **zero edits** to core server or UI code.
+
+> **Authoring a new workplace or individual team track?** Use [`builder/README.md`](../builder/README.md) (`WorkCurriculumBuilder`) for the AI-agent-first authoring flow, JSON Schemas, workplace Method I linter (`validate.py --strict`), and encrypted DB bundle exporter (`export_bundle.py`). This guide documents the underlying on-disk pack format used in `packs/` (and `WC_PACKS_CORE_DIR` / `WC_PACKS_LOCAL_DIR`).
 
 ---
 
@@ -117,12 +119,15 @@ Author **only** levels `"2.0"`, `"3.0"`, and `"4.0"`. The engine derives all hal
   ]
 }
 ```
-- **`skill_type`** (optional, default `"capability"`): `"capability"` (Type A single-session/afternoon demonstration) or `"habit"` (Type B bounded habit experiment). Ring 1 Day-1 root skills (`unlock_rules` empty) MUST NOT be `"habit"`.
-- **`resources`** (optional, default `[]`): Verified learning resources (`type`: `"book" | "video" | "guide" | "interactive"`, `age_band`: `"8-12" | "12-18" | "all-ages"`, `covers_levels`: non-empty subset of `["2.0", "3.0", "4.0"]`, required strings `title`, `author_or_source`, `duration_or_scope`, `notes`; `url` required when `type != "book"` and any non-empty `url` MUST start with `https://`; optional `isbn` and `co_review_recommended`). **Zero hallucinated titles or unverified URLs.**
+- **`skill_type`** (optional, default `"capability"`): `"capability"` (Type A single-session demonstration), `"work_activity"` (EPA-aligned applied work with non-empty swappable `work_context[]` surfaced from `2.0` onward and bounded ≤ 1–2 week `3.0` criteria), or `"habit"` (Type B bounded cadence/habit experiment). Ring 1 Day-1 root skills (`unlock_rules` empty) MUST NOT be `"habit"`.
+- **`work_context`** (optional, default `[]`; required non-empty on workplace `work_activity` skills): Up to 20 swappable applied-work context strings (max 240 chars each; zero hardcoded ticket IDs or due dates).
+- **`peer_mentorable`** (optional boolean, default `true` on shared packs): Forced to `false` on private `individual` (`ind-*`) tracks.
+- **`experience_level`** (optional): `"foundational" | "practitioner" | "senior" | "all-levels"`.
+- **`resources`** (optional, default `[]`): Verified learning resources (`type`: `"book" | "video" | "guide" | "interactive" | "runbook" | "sandbox" | "internal"`, `experience_level`: `"foundational" | "practitioner" | "senior" | "all-levels"` or legacy `age_band`: `"8-12" | "12-18" | "all-ages"`, `covers_levels`: non-empty subset of `["2.0", "3.0", "4.0"]`, required strings `title`, `author_or_source`, `duration_or_scope`, `notes`; `url` optional on `book`/`runbook`/`sandbox`/`internal`, required `https://` on `video`/`guide`/`interactive`, and any non-empty `url` MUST start with `https://` — internal/runbook/sandbox URLs are checked against `WC_INTERNAL_RESOURCE_HOSTS` when configured; optional `isbn` and `co_review_recommended`). **Zero hallucinated titles or unverified URLs.**
 
-### `quiz.json` (Optional Fast-Forward Placement Check — Schema v2, Strictly Capped at `2.0`)
-- Placement quizzes are **objective, criterion-referenced checks of Level `2.0` ONLY** (`0.0`–`2.0`; NEVER `3.0` or `4.0`, since `3.0` requires real-world demonstration).
-- Schema v2 (`schema_version: 2`, `max_level: 2.0`) organizes items by `skill_checks` (100% enabled domain skills, 3–4 items/skill with 4 required when `scale["2.0"].criteria` has 4 bullets, every `criterion_index` covered, 3–4 non-unsure options + 1 `"is_unsure": true` option, exactly 1 `"correct": true` option, 1-sentence `explanation`, optional `"critical_safety": true` capping missed life-safety skills at `1.0`).
+### `quiz.json` (Optional Fast-Forward Knowledge Check — Schema v2, Strictly Capped at `2.0`)
+- Knowledge Checks are **objective, criterion-referenced checks of Level `2.0` ONLY** (`0.0`–`2.0`; NEVER `3.0` or `4.0`, since `3.0` requires real-world demonstration or applied work entrustment).
+- Schema v2 (`schema_version: 2`, `max_level: 2.0`) organizes items by `skill_checks` (100% enabled domain skills by default, or an enabled subset when `"partial_coverage": true` is set; 3–4 items/skill with 4 required when `scale["2.0"].criteria` has 4 bullets, every `criterion_index` covered, 3–4 non-unsure options + 1 `"is_unsure": true` option, exactly 1 `"correct": true` option, 1-sentence `explanation`, optional `"critical_safety": true` capping missed safety/risk-critical skills at `1.0`).
 - Legacy v1 (`questions` array) remains readable during migration (hard-clamped to `<= 2.0`), and `scripts/validate_packs.py --strict-v2` enforces v2 across all packs.
 
 ```json
@@ -159,7 +164,7 @@ Author **only** levels `"2.0"`, `"3.0"`, and `"4.0"`. The engine derives all hal
 
 ## 3. Custom Pack Badges (`icons/*.svg`)
 
-Packs can ship their own custom badge emblems by placing `.svg` files inside `packs/<pack-id>/icons/`. LifeCurriculum automatically parses and sanitizes each SVG into safe vector geometry and renders it inside the standard Field Atlas / Star Chart circular medal—so custom badges automatically inherit Light/Dark themes, `preview` (2.0) / `solid` (3.0) / `gold` (4.0) styling, and Domain compass rings.
+Packs can ship their own custom badge emblems by placing `.svg` files inside `packs/<pack-id>/icons/`. WorkCurriculum automatically parses and sanitizes each SVG into safe vector geometry and renders it inside the standard Field Atlas / Star Chart circular medal—so custom badges automatically inherit Light/Dark themes, `preview` (2.0) / `solid` (3.0) / `gold` (4.0) styling, and Domain compass rings.
 
 ### Naming & Auto-Matching
 Filenames must use lowercase letters, digits, `.`, `_`, or `-` (e.g., `kayak.svg`, `cold-water-safety.svg`, `backcountry-aquatics.svg`).
@@ -178,7 +183,7 @@ Icons are resolved in this order:
 - **Design**: Standard `24×24` single-color line-art SVGs (such as Lucide, Tabler, Heroicons, Figma, or Inkscape exports) look sharpest. Any positive `viewBox` is scaled and centered automatically, and filled monochrome icons (`stroke="none"` with a non-none `fill`) are also supported.
 - **Allowed vector elements**: `<path>`, `<circle>`, `<ellipse>`, `<rect>`, `<line>`, `<polyline>`, `<polygon>`, and `<g>` containers (up to `64` shapes and `64 KB` per file).
 - **Disallowed**: `<script>`, `<foreignObject>`, `<style>`, `<image>`, `<use>`, `<a>`, `on*` event attributes, `href`/`xlink:href`, and `<!DOCTYPE>`/`<!ENTITY>` declarations. Invalid or unsafe SVGs are flagged by `scripts/validate_packs.py`.
-- **GitHub Sync**: When a pack is installed or synced from GitHub (`Guide Hub -> Curriculum & Packs`), `icons/*.svg` files are automatically downloaded, validated, and kept in sync alongside your JSON files. See [`packs/example-extension/icons/kayak.svg`](example-extension/icons/kayak.svg) for a minimal working example.
+- **GitHub Sync**: When outbound pack sync is enabled (`WC_ALLOW_PACK_SYNC=1`) and a pack is installed or synced from GitHub (**Team → Curriculum & Packs**), `icons/*.svg` files are automatically downloaded, validated, and kept in sync alongside your JSON files. See [`packs/example-extension/icons/kayak.svg`](example-extension/icons/kayak.svg) for a minimal working example.
 
 ---
 
@@ -207,6 +212,6 @@ python3 scripts/validate_packs.py
 python3 scripts/validate_packs.py --strict-v2
 ```
 
-When syncing upstream packs from GitHub (`Admin -> Curriculum & Sync`), LifeCurriculum performs a 3-way hash merge against `curriculum_overrides` and `pack_sources.file_hashes_json`:
+When outbound pack sync is enabled (`WC_ALLOW_PACK_SYNC=1`; disabled by default in hardened Docker deployments), syncing upstream packs from GitHub (**Team → Curriculum & Packs**) performs a 3-way hash merge against `curriculum_overrides` and `pack_sources.file_hashes_json`:
 - Unmodified upstream updates apply cleanly.
 - Locally edited or disabled items never get silently overwritten — conflicts surface side-by-side (`keep_mine` / `take_upstream` / `keep_disabled` / `enable_update`).

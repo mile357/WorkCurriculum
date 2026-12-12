@@ -1,6 +1,6 @@
 # Solutions & Institutional Memory (`docs/solutions/`)
 
-Short, high-signal notes capturing solved gotchas, invariants, and architectural lessons in **LifeCurriculum**.
+Short, high-signal notes capturing solved gotchas, invariants, and architectural lessons in **WorkCurriculum**.
 Consult relevant notes before making cross-cutting changes, and add a new note whenever a non-obvious bug or subtle contract is resolved.
 
 ## Index

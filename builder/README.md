@@ -1,20 +1,45 @@
 # WorkCurriculum Builder Kit (`WorkCurriculumBuilder`)
 
-A **zero-dependency, AI-agent-ready curriculum authoring workspace** for turning job descriptions, task lists, skill matrices, and team runbooks into validated, importable **WorkCurriculum** skill packs.
+**Turn messy job descriptions, on-call runbooks, and team skill matrices into validated, ready-to-import [WorkCurriculum](https://github.com/mile357/WorkCurriculum) skill trees — in minutes, with your AI coding agent doing the heavy lifting.**
 
-> **100% Python 3 Standard Library**: Zero `pip install` steps, zero Node/npm toolchain, and zero imports from the WorkCurriculum server. Everything an AI coding agent (such as **Antigravity**, Claude Code, or Cursor) needs to design, validate, lint, and export a pack lives right here.
+`Zero Dependencies (Python 3 Stdlib)` · `AI-Agent-First` · `Strict Pedagogical & Method I Linter` · `Single-File JSON Bundle Export`
+
+---
+
+## Why This Repo Exists (How Builder & WorkCurriculum Fit Together)
+
+**[WorkCurriculum](https://github.com/mile357/WorkCurriculum)** is a self-hosted, encrypted skill-development engine for real teams. It deliberately keeps **zero outbound LLM calls, zero AI API keys, and zero authoring bloat** on the production server.
+
+**`WorkCurriculumBuilder`** is its companion **authoring, linting, and packaging studio**. Instead of forcing managers and subject-matter experts to hand-author dozens of JSON files — or wiring an LLM directly into a private HR/capability database — the two tools divide the job cleanly:
+
+```text
+  1. AUTHOR & ITERATE (Here, in WorkCurriculumBuilder)               2. RUN & GROW (In WorkCurriculum, On-Prem)
+  ────────────────────────────────────────────────────               ──────────────────────────────────────────
+  • Keep internal curricula in a private Git repo                    • Upload the single *-bundle.json in the UI
+  • Feed rough JDs, runbooks, or 1-on-1 goals to an AI agent         • Preview domains, skills & quizzes safely
+  • Validate against Marzano, EPA, & Gordon L.E.T. guardrails        • Store encrypted inside SQLCipher AES-256
+  • Export one clean, immutable *-bundle.json                        • Assign to Org, Team Subtree, or 1 User
+```
+
+### What You Can Build With It
+
+- **Org & Team Capability Trees (`shared_db`)**: Convert engineering ladders, SOC/incident-response runbooks, SRE on-call checklists, or cross-functional onboarding guides into multi-ring skill trees complete with `work_activity` entrustment contexts, curated learning links, and Level-2.0-capped Knowledge Checks.
+- **Private 1-on-1 Individual Growth Tracks (`individual`)**: Collaborate with a teammate to turn their next-quarter goals into a tailored `ind-u<id>-*` track visible only to them and their reporting chain — encrypted in your WorkCurriculum database with peer-mentoring disabled by default.
+- **Shareable Open-Source Community Packs**: Publish reusable industry packs (for example, Kubernetes operations, cloud security, or customer engineering) as clean, schema-validated Git repositories that any WorkCurriculum instance can import.
+
+> **100% Python 3 Standard Library**: Zero `pip install` steps, zero Node/npm toolchain, and zero runtime imports from the WorkCurriculum server. Clone it (or click **Use this template** on GitHub) and everything an AI coding agent — **Antigravity**, Claude Code, Cursor, or a local model — needs to design, validate, lint, and package a curriculum lives right here.
 
 ---
 
 ## Quick Start (AI-Agent-First Workflow)
 
-You don't need to hand-craft pack folders or JSON files — your coding agent creates the full hierarchy, lints every skill against WorkCurriculum's pedagogical & workplace guardrails, and exports a single ready-to-import JSON bundle.
+You don't need to hand-craft pack folders or memorize JSON schemas — your coding agent creates the full hierarchy, lints every skill against WorkCurriculum's pedagogical & workplace guardrails, and exports a single ready-to-import JSON bundle.
 
 ### 1. Create Your Authoring Workspace From This Template
 
-1. Click **Use this template → Create a new repository** on GitHub.
+1. Click **Use this template → Create a new repository** on GitHub (or work inside `builder/` in your `WorkCurriculum` checkout).
    - Choose **Private** for confidential internal company curricula or individual employee growth tracks (or **Public** for shareable community packs).
-2. Clone your new repository and open it in **Antigravity** (or your preferred AI coding agent).
+2. Clone your repository and open it in **Antigravity** (or your preferred AI coding agent).
 
 ### 2. Gather Your Source Materials
 
@@ -41,22 +66,41 @@ Paste a short kickoff prompt pointing the agent at [`AGENT_PROMPT.md`](AGENT_PRO
 
 ### 4. Review & Iterate in Plain English
 
-Ask your agent to refine the generated tree until it matches how your team actually works — for example:
+Treat the first generated tree as a draft and refine it in plain English until it mirrors how your team actually works — for example:
 
 - *"Split skill X into two smaller skills — someone could be 3.0 on the first half and 0.0 on the second."*
 - *"Add two more swappable `work_context[]` examples to the deployment `work_activity` skill."*
 - *"Lower the Ring 2 unlock prerequisites to `2.0` so new hires can start supervised work earlier."*
+- *"Turn this 6-month criterion into a bounded 1–2 week operational vehicle we can actually sign off cleanly."*
 
 After each tweak, the agent re-runs `validate.py --strict` and regenerates `<pack-id>-bundle.json`.
 
 ### 5. Import Into WorkCurriculum
 
-1. **Via the WorkCurriculum UI**: Sign in as an **Org Admin** or a **`can_author_curricula`** author (or a **Line Manager** for a report's `individual` track), open **Team → Curriculum & Packs → Encrypted DB Packs & Bundle Import**, and upload `<pack-id>-bundle.json`.
+1. **Via the WorkCurriculum UI**: Sign in as an **Org Admin** or a **`can_author_curricula`** author (or a **Line Manager** for a direct report's `individual` track), open **Team → Curriculum & Packs → Encrypted DB Packs & Bundle Import**, and upload `<pack-id>-bundle.json`.
 2. Click **Validate & Preview** to inspect the domains, skills, quizzes, and revision number with zero database writes.
-3. For a `shared_db` pack, leave **Assign to entire organization on import** checked (or uncheck to assign later to specific teams/users).
+3. For a `shared_db` pack, leave **Assign to entire organization on import** checked (or uncheck to assign later to specific teams/subtrees/users).
 4. Click **Import Pack** — your new encrypted track is live immediately.
 
-*(Advanced alternatives: `POST /api/curricula/import` over HTTP, or copy the raw `<pack-id>/` folder into WorkCurriculum's `packs/` / `WC_PACKS_LOCAL_DIR` directory for filesystem-backed shared packs.)*
+*(Updating an existing pack later? Edit your pack in Git, bump `"version"` in `pack.json`, re-export `<pack-id>-bundle.json`, and re-upload — WorkCurriculum increments the pack revision cleanly while preserving everyone's endorsement history.)*
+
+*(Advanced alternatives: automate imports via `POST /api/curricula/import` over HTTP, or copy the raw `<pack-id>/` folder into WorkCurriculum's `packs/` / `WC_PACKS_LOCAL_DIR` directory for filesystem-backed shared packs.)*
+
+---
+
+## Try the Built-In Reference Pack First
+
+Before authoring your own tree, inspect and export the included **`examples/incident-response-starter/`** mini-pack (1 domain, 3 skills covering `capability` + `work_activity` + `habit`, a Level-2.0-capped v2 Knowledge Check, and a custom monochrome SVG badge):
+
+```bash
+python3 validate.py examples/incident-response-starter --strict
+python3 export_bundle.py examples/incident-response-starter \
+  --scope shared_db \
+  --strict \
+  -o incident-response-bundle.json
+```
+
+Upload `incident-response-bundle.json` into your WorkCurriculum instance to see the full Builder → WorkCurriculum loop end-to-end in 60 seconds.
 
 ---
 
@@ -65,8 +109,8 @@ After each tweak, the agent re-runs `validate.py --strict` and regenerates `<pac
 ```text
 WorkCurriculumBuilder/
 ├── README.md                          # This guide
-├── AGENT_PROMPT.md                    # Complete authoring instructions for your AI agent
-├── validate.py                        # Standalone CLI validator & Workplace Method I linter
+├── AGENT_PROMPT.md                    # Complete 4-lens authoring instructions for your AI agent
+├── validate.py                        # Standalone CLI validator, DAG checker & Method I linter
 ├── export_bundle.py                   # Packages a pack folder into a single JSON import bundle
 ├── schemas/                           # JSON Schema (Draft 2020-12) definitions
 │   ├── pack.schema.json
@@ -90,7 +134,7 @@ WorkCurriculumBuilder/
 
 ## Core Workplace Curriculum Guardrails
 
-`validate.py --strict` automatically enforces WorkCurriculum's invariants before anything reaches production:
+`validate.py --strict` automatically enforces WorkCurriculum's philosophy and structural invariants *before* a pack ever reaches your team:
 
 1. **Marzano `2.0 / 3.0 / 4.0` Only**: Author only `2.0` (Foundations), `3.0` (Proficient / Entrusted Target), and `4.0` (Advanced — strictly voluntary, `"Complete at least one"`). The engine derives `0.0–4.0` half-steps uniformly.
 2. **EPA `work_activity` Synthesis**:
@@ -106,12 +150,13 @@ WorkCurriculumBuilder/
    - Resource types: `"book"`, `"video"`, `"guide"`, `"interactive"`, `"runbook"`, `"sandbox"`, `"internal"`, tagged with `experience_level` (`"foundational"`, `"practitioner"`, `"senior"`, `"all-levels"`).
    - `url` is optional on `book`, `runbook`, `sandbox`, and `internal`; required `https://` on `video`, `guide`, and `interactive`. Any non-empty URL must be `https://` without embedded credentials or control characters.
    - `quiz.json` v2 is hard-capped at `max_level <= 2.0`, supports optional `"partial_coverage": true`, and requires 3–4 items per covered skill with 100% `2.0` criterion coverage, 1 `"is_unsure": true` option, and 1-sentence explanations.
+   - Custom SVGs under `icons/*.svg` are checked against WorkCurriculum's safe vector subset (no `<script>`, `<style>`, `<use>`, `on*`, or external `href`).
 
 ---
 
 ## CLI Reference (Validation, Export & Tests)
 
-Your agent runs these automatically, or you can invoke them directly in CI / terminal:
+Your agent runs these automatically, or you can wire them into CI / GitHub Actions to gate pull requests on your internal curriculum repository:
 
 ```bash
 # Validate and lint a pack (add --json for CI, or --internal-hosts wiki.corp.local,*.internal.corp)
@@ -133,3 +178,12 @@ python3 export_bundle.py ind-u42-growth-plan \
 # Run the standalone builder unit tests
 python3 -m unittest discover -s tests -v
 ```
+
+---
+
+## Want to Learn More About the Philosophy?
+
+If you're designing curricula for a team for the first time, the main **[WorkCurriculum](https://github.com/mile357/WorkCurriculum)** repository includes:
+- **`docs/PHILOSOPHY.md`** — Plain-English guide to the Marzano `0.0–4.0` scale, the Developmental Firewall, Peer Mentoring, and a 30-day team rollout playbook.
+- **`resources/01`–`04`** — In-depth domain design, proficiency-scale authoring, quiz/resource vetting, and the 4-lens review rubric.
+- **`docs/DEPLOYMENT.md`** — Production deployment guide for running WorkCurriculum with SQLCipher encryption, encrypted backups, and OIDC SSO.

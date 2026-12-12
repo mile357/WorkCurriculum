@@ -300,36 +300,38 @@ Placement quizzes are **objective, criterion-referenced checks of Level `2.0` ON
 
 ---
 
-## 6. Production Curriculum Registry (`packs/life-ring-1..3` — 15 Domains · 151 Skills + Optional Extension Pack)
+## 6. Bundled Starter Pack Registry (`packs/life-ring-1..3` — 17 Domains · 158 Skills + Optional Extension Pack)
 
-> **Live Production Catalog** (`python3 scripts/validate_packs.py --strict-v2` & `python3 -m unittest tests/test_curriculum_quality.py`):
-> - **3 Modular Ring Packs** (`life-ring-1`: 5 Ring 1 domains, `life-ring-2`: 4 Ring 2 domains, `life-ring-3`: 6 Ring 3 domains; `15` domains / `151` skills enabled by default) + **1 Optional First-Party Extension** (`packs/example-extension/`, `id: "backcountry-aquatics"`, Ring 2, `3` skills, `default_disabled: true`) = **16 domains, 154 skills** total on disk.
-> - **100% Phase 4 Compliant**: All 16 domains ship with Schema v2 `quiz.json` (`max_level: 2.0`, 100% skill coverage), explicit `skill_type`, 4-lens rubrics (`2.0` declarative / `3.0` observable target / `4.0` `"Above & Beyond (Complete at least one)"`), and verified real-world `resources`.
-> - **Root Frontier Rule**: Exactly **13 Day-1 unlocked Type-A (`"skill_type": "capability"`) root skills** across the 5 Ring 1 domains (zero Type-B habits on Day 1), with 4 *"15-Minute First Wins"* spotlights (`essential-knots`, `kitchen-safety`, `basic-hand-tools`, `measurement-estimation`).
-> - **T-Shaped Breadth Progression (`ring_breadth`, `core_only: true`)**: Ring 2 entry stays open via direct 1-hop `2.0` prerequisites, while Ring 1 breadth checkpoints (`2+` skills at `2.0` per Ring 1 core domain for Checkpoint A; `1+` skill at `3.0` per Ring 1 core domain for Checkpoint B) gate capstones and adulthood Ring 3 domains.
-> - *(Note: See [`resources/domain-audit-proposal.md`](../resources/domain-audit-proposal.md) for the optional future 17-domain `5 · 7 · 5` split proposal.)*
+> **Bundled Starter Catalog on Disk** (`python3 scripts/validate_packs.py --strict-v2` & `python3 -m unittest tests/test_curriculum_quality.py`):
+> - **3 Modular Ring Packs** (`life-ring-1`: 5 Ring 1 domains / 45 skills; `life-ring-2`: 7 Ring 2 domains / 64 skills; `life-ring-3`: 5 Ring 3 domains / 49 skills; `17` domains / `158` skills enabled by default) + **1 Optional Extension Pack** (`packs/example-extension/`, `id: "backcountry-aquatics"`, Ring 2, `3` skills, `default_disabled: true`) = **18 domains, 161 skills** total on disk.
+> - **100% Schema v2 Compliant**: All 18 domains ship with Schema v2 `quiz.json` (`max_level: 2.0`, 100% skill coverage), explicit `skill_type`, 4-lens rubrics (`2.0` declarative / `3.0` observable target / `4.0` `"Above & Beyond (Complete at least one)"`), and verified real-world `resources`.
+> - **Workplace Packs**: Teams typically import bespoke workplace tracks (`shared_db` or `individual` `ind-u<id>-*`) via [`builder/`](../builder/README.md) (`WorkCurriculumBuilder`) into encrypted `db_packs`, and can toggle off the bundled starter packs in `pack_settings` at any time.
+> - **Root Frontier Rule**: Ring 1 Day-1 unlocked root skills are 100% Type-A (`"skill_type": "capability"`; zero `"habit"` skills on Day 1).
+> - **T-Shaped Breadth Progression (`ring_breadth`, `core_only: true`)**: Ring 2 entry stays open via direct 1-hop `2.0` prerequisites, while Ring 1 breadth checkpoints gate capstones and Ring 3 domains without interfering with optional extension packs or individual DB tracks.
 
-### Ring 1 — Roots & Launchpad (`domain.unlock_rules: null` · 5 Domains · 45 Skills · 13 Day-1 Roots)
-1. **`safety-readiness`** (9 skills) — Day-1 Roots: `kitchen-safety`, `emergency-call-readiness`, `situational-awareness`
-2. **`everyday-craft-home`** (8 skills) — Day-1 Roots: `essential-knots`, `basic-hand-tools`, `hand-sewing-mending`
-3. **`communication-agency`** (11 skills) — Day-1 Roots: `active-listening`, `personal-boundaries`, `clear-explaining`
-4. **`everyday-math-money`** (8 skills) — Day-1 Roots: `measurement-estimation`, `everyday-money-smart`
-5. **`self-leadership-habits`** (9 skills) — Day-1 Roots: `stress-reset-tools`, `mini-mission-planning`
+### Ring 1 — Life Foundations (`life-ring-1` · 5 Domains · 45 Skills)
+1. **`communication-agency`** (11 skills)
+2. **`everyday-craft-home`** (8 skills)
+3. **`everyday-math-money`** (8 skills)
+4. **`safety-readiness`** (9 skills)
+5. **`self-leadership-habits`** (9 skills)
 
-### Ring 2 — Practical Independence (4 Core Domains + 1 Extension · 45 Skills)
-6. **`cooking-nutrition`** (11 skills) — Unlocks via `safety-readiness.kitchen-safety >= 2.0`
-7. **`outdoors-wilderness`** (11 skills) — Unlocks via `everyday-craft-home.essential-knots >= 2.0` AND `safety-readiness.emergency-call-readiness >= 2.0`
-8. **`first-aid-health`** (10 skills) — Unlocks via `safety-readiness.emergency-call-readiness >= 2.0`
-9. **`home-maintenance-trades`** (10 skills) — Unlocks via `everyday-craft-home.basic-hand-tools >= 2.0` AND `everyday-math-money.measurement-estimation >= 2.0`
-- **Drop-In Extension**: **`packs/example-extension/`** (`id: "backcountry-aquatics"`, Ring 2, 3 skills) — Demonstrates zero-core-edit third-party pack extensibility.
+### Ring 2 — Life Craft & Outdoors (`life-ring-2` · 7 Domains · 64 Skills + 1 Extension)
+6. **`cooking-nutrition`** (11 skills)
+7. **`digital-life-tech`** (6 skills)
+8. **`first-aid-response`** (8 skills)
+9. **`home-maintenance-trades`** (10 skills)
+10. **`movement-body-health`** (6 skills)
+11. **`outdoors-wilderness`** (11 skills)
+12. **`relationships-social`** (12 skills)
+- **Drop-In Extension**: **`packs/example-extension/`** (`id: "backcountry-aquatics"`, Ring 2, 3 skills, `default_disabled: true`) — Demonstrates zero-core-edit third-party pack extensibility.
 
-### Ring 3 — Adulthood, Citizenship & Mastery (6 Core Domains · 64 Skills)
-10. **`personal-finance`** (11 skills)
-11. **`rhetoric-philosophy`** (10 skills)
-12. **`science-world`** (11 skills)
-13. **`civics-law-community`** (11 skills)
-14. **`relationships-social`** (11 skills)
-15. **`career-tech-logistics`** (10 skills)
+### Ring 3 — Life Independence (`life-ring-3` · 5 Domains · 49 Skills)
+13. **`career-adult-logistics`** (7 skills)
+14. **`civics-law-community`** (10 skills)
+15. **`personal-finance`** (11 skills)
+16. **`rhetoric-philosophy`** (10 skills)
+17. **`science-world`** (11 skills)
 
 ---
 
