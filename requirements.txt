@@ -1,0 +1,2 @@
+# Sole required third-party runtime dependency (SQLCipher AES-256 encryption at rest)
+sqlcipher3==0.6.5

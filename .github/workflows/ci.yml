@@ -1,0 +1,126 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Tests, Curriculum Validation & Encrypted Restore Smoke Test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install runtime dependencies
+        run: |
+          python3 -m pip install --upgrade pip
+          pip install -r requirements.txt
+          python3 -c "import sqlcipher3; print('sqlcipher3 loaded:', sqlcipher3.__file__)"
+
+      - name: Run full automated test suite
+        run: python3 -m unittest discover -s tests -v
+
+      - name: Validate curriculum packs (strict v2)
+        run: python3 scripts/validate_packs.py --strict-v2
+
+      - name: End-to-end encrypted backup, restore & key rotation smoke test
+        run: |
+          set -euo pipefail
+          WORK_DIR="$(mktemp -d)"
+          trap 'rm -rf "$WORK_DIR"' EXIT
+
+          mkdir -p "$WORK_DIR/keys" "$WORK_DIR/data" "$WORK_DIR/backups" "$WORK_DIR/restored"
+          chmod 700 "$WORK_DIR/keys" "$WORK_DIR/data" "$WORK_DIR/backups" "$WORK_DIR/restored"
+
+          # 1. Generate 4 distinct 256-bit keys outside the DB data directories
+          python3 scripts/rekey.py --generate-key --out "$WORK_DIR/keys/key_a"
+          python3 scripts/rekey.py --generate-key --out "$WORK_DIR/keys/key_b"
+          python3 scripts/rekey.py --generate-key --out "$WORK_DIR/keys/key_c"
+          python3 scripts/rekey.py --generate-key --out "$WORK_DIR/keys/key_d"
+
+          # 2. Initialize encrypted DB under Key A and create a Super Admin
+          WC_REQUIRE_ENCRYPTION=1 \
+          WC_DB_KEY_FILE="$WORK_DIR/keys/key_a" \
+          WC_PBKDF2_ITERATIONS=10000 \
+          python3 scripts/create_admin.py \
+            --username ciadmin \
+            --display-name "CI Admin" \
+            --password "ci super admin passphrase" \
+            --db "$WORK_DIR/data/workcurriculum.db"
+
+          # 3. Export encrypted backup under separate Key B
+          python3 scripts/backup_db.py \
+            --db "$WORK_DIR/data/workcurriculum.db" \
+            --db-key-file "$WORK_DIR/keys/key_a" \
+            --backup-key-file "$WORK_DIR/keys/key_b" \
+            --backup-dir "$WORK_DIR/backups"
+
+          BACKUP_ZIP="$(ls -1 "$WORK_DIR/backups"/workcurriculum-backup-*.zip | head -n 1)"
+          test -f "$BACKUP_ZIP"
+
+          # 4. Restore backup into a fresh DB re-encrypted under Key C
+          python3 scripts/restore_backup.py \
+            --backup "$BACKUP_ZIP" \
+            --backup-key-file "$WORK_DIR/keys/key_b" \
+            --dest-db "$WORK_DIR/restored/workcurriculum.db" \
+            --db-key-file "$WORK_DIR/keys/key_c"
+
+          # 5. Rotate restored DB from Key C -> Key D
+          python3 scripts/rekey.py \
+            --db "$WORK_DIR/restored/workcurriculum.db" \
+            --old-key-file "$WORK_DIR/keys/key_c" \
+            --new-key-file "$WORK_DIR/keys/key_d"
+
+          # 6. Verify ciphertext header, old Key C rejection, Key D unlock, integrity_check, and retained Super Admin
+          WORK_DIR="$WORK_DIR" python3 - <<'PY'
+          import os
+          from pathlib import Path
+          from lc_engine import crypto, db
+
+          work = Path(os.environ["WORK_DIR"])
+          final_db = work / "restored" / "workcurriculum.db"
+          key_c = work / "keys" / "key_c"
+          key_d = work / "keys" / "key_d"
+
+          assert not crypto.is_plaintext_sqlite_file(final_db), "Restored DB must not be plaintext SQLite"
+
+          # Old Key C must fail to unlock
+          os.environ["WC_REQUIRE_ENCRYPTION"] = "1"
+          os.environ["WC_DB_KEY_FILE"] = str(key_c)
+          try:
+              bad_conn = db.get_connection(final_db)
+              bad_conn.close()
+              raise AssertionError("Old Key C unexpectedly unlocked the rotated DB")
+          except Exception:
+              pass
+
+          # New Key D must unlock, pass PRAGMA integrity_check, and retain ciadmin
+          os.environ["WC_DB_KEY_FILE"] = str(key_d)
+          conn = db.get_connection(final_db)
+          try:
+              integrity = conn.execute("PRAGMA integrity_check;").fetchone()[0]
+              assert integrity == "ok", f"Integrity check failed: {integrity!r}"
+              row = conn.execute(
+                  """
+                  SELECT u.display_name, u.is_super_admin, lc.username
+                  FROM users u
+                  JOIN local_credentials lc ON lc.user_id = u.id
+                  WHERE lc.username = 'ciadmin'
+                  """
+              ).fetchone()
+              assert row is not None, "Super Admin 'ciadmin' missing after restore + rekey"
+              assert row["display_name"] == "CI Admin"
+              assert int(row["is_super_admin"]) == 1
+          finally:
+              conn.close()
+          print("CI encrypted backup -> restore -> rekey verification PASSED.")
+          PY

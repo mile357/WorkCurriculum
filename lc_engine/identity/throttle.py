@@ -35,13 +35,18 @@ def trust_proxy_enabled() -> bool:
 
 
 def extract_client_ip(headers: Optional[Dict[str, str]] = None, remote_addr: Optional[str] = None) -> str:
-    """Resolve client IP, trusting X-Forwarded-For only when TRUST_PROXY=1."""
+    """Resolve client IP, trusting X-Forwarded-For only when TRUST_PROXY=1.
+
+    Reads the rightmost X-Forwarded-For entry appended by the trusted reverse proxy
+    so an attacker cannot spoof an arbitrary leftmost IP to bypass throttling or
+    trigger targeted IP lockouts.
+    """
     if trust_proxy_enabled() and headers:
         for k, v in headers.items():
             if k.lower() == "x-forwarded-for" and v:
-                first = v.split(",", 1)[0].strip()
-                if first:
-                    return first[:64]
+                rightmost = v.rsplit(",", 1)[-1].strip()
+                if rightmost:
+                    return rightmost[:64]
     if remote_addr:
         return str(remote_addr).strip()[:64]
     return ""

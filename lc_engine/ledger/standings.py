@@ -14,7 +14,7 @@ import sqlite3
 from collections import defaultdict
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Set, Tuple
 
-from lc_engine.db import DB_LOCK, utc_now_iso
+from lc_engine.db import DB_LOCK, DB_OPERATIONAL_ERRORS, utc_now_iso
 from lc_engine.errors import NotFoundError, ValidationError
 from lc_engine.org import get_user_by_id
 
@@ -197,7 +197,7 @@ def get_user_tree_preferences(conn: sqlite3.Connection, user_id: int) -> Dict[st
                 "SELECT tree_id, visible FROM user_tree_preferences WHERE user_id = ?",
                 (user_id,),
             ).fetchall()
-    except sqlite3.OperationalError:
+    except DB_OPERATIONAL_ERRORS:
         return {}
     return {str(r["tree_id"]): bool(r["visible"]) for r in rows}
 

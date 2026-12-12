@@ -54,9 +54,9 @@
 - [x] New Login, Sign-Off, and subtree Team UI views + Account/Security Settings + `?v=43` bump + full adversarial security verification (0 P1, 0 P2)
 
 ### Milestone 3 — Phase 3: Encryption at Rest & Ops Hardening
-- [ ] `sqlcipher3` integration (`WC_REQUIRE_ENCRYPTION=1`, `temp_store=MEMORY`, raw 256-bit key via secret file)
-- [ ] Scheduled daily encrypted backups with separate backup key (`sqlcipher_export`), `scripts/restore_backup.py`, `scripts/rekey.py`, CI restore test
-- [ ] Hardened `Dockerfile` (pinned base) & `docker-compose.yml` (`read_only`, `tmpfs:/tmp`, `cap_drop:[ALL]`, `127.0.0.1:8080`, `WC_ALLOW_PACK_SYNC=0`) + `WC_PUBLIC_ORIGIN`, `TRUST_PROXY`, HSTS/COOP/`frame-ancestors 'none'`
+- [x] `sqlcipher3` integration (`WC_REQUIRE_ENCRYPTION=1`, `temp_store=MEMORY`, raw 256-bit key via secret file)
+- [x] Scheduled daily encrypted backups with separate backup key (`sqlcipher_export`), `scripts/restore_backup.py`, `scripts/rekey.py`, CI restore test
+- [x] Hardened `Dockerfile` (pinned base) & `docker-compose.yml` (`read_only`, `tmpfs:/tmp`, `cap_drop:[ALL]`, `127.0.0.1:8080`, `WC_ALLOW_PACK_SYNC=0`) + `WC_PUBLIC_ORIGIN`, `TRUST_PROXY`, HSTS/COOP/`frame-ancestors 'none'`
 
 ### Milestone 4 — Phases 4 + 5: Scoped Curricula, `work_activity` EPAs, Builder Kit & Scale
 - [ ] Per-subject `catalog_for(subject)`, encrypted DB-stored `individual` & `shared_db` packs (optimistic `409`), `POST /api/curricula/import` validate+preview
@@ -73,6 +73,11 @@
 ---
 
 ## 5. Execution Log (Append-Only)
+
+### 2026-12-12 — Milestone 3 (Phase 3) Complete
+- **Completed**: Shipped SQLCipher AES-256 encryption at rest (`lc_engine/crypto.py`, `lc_engine/db.py`, `lc_engine/migrations.py` encrypted snapshots, `DB_*_ERRORS` tuples across `lc_engine/`), separate-key encrypted backups + background daily scheduler + retention pruning (`lc_engine/backups.py`, `scripts/backup_db.py`, `scripts/restore_backup.py`, `scripts/rekey.py`, wired into `server.py` `GET /api/admin/backup` and `run_server()`), HTTP/reverse-proxy hardening (`frame-ancestors 'none'`, `form-action 'self'`, `X-Frame-Options: DENY`, COOP, `Permissions-Policy`, conditional HSTS, `TRUST_PROXY` rightmost `X-Forwarded-For`, normalized `WC_PUBLIC_ORIGIN`, `WC_ALLOW_PACK_SYNC=0` route gate, JSON `send_error()`), hardened `Dockerfile` (pinned `python:3.12.8-slim-bookworm`, UID/GID `10001`), `docker-compose.yml` (`read_only`, `tmpfs:/tmp`, `cap_drop:[ALL]`, `127.0.0.1:8080`, Docker `secrets`), `.github/workflows/ci.yml` end-to-end backup/restore/rekey workflow, `docs/DEPLOYMENT.md`, and resolved all 3 P1 + 6 P2 + 3 P3 + 1 follow-up regression findings from fresh `m3-security-verifier` audit.
+- **Next Action**: User review/commit of Milestone 3, then begin Milestone 4 (Phases 4 + 5: scoped DB-stored curricula, EPA `work_activity`, `builder/` kit → `WorkCurriculumBuilder`, 300-user latency benchmark).
+- **Blockers / Notes**: Working tree intentionally left uncommitted per SoftwarePrinter Git discipline.
 
 ### 2026-12-11 — Milestone 2 (Phases 1 + 2) Complete
 - **Completed**: Shipped Migration v3 (12-step `users`/`endorsements`/`sessions` rebuild), central deny-by-default `lc_engine/authz.py`, `lc_engine/org.py` (cycle-safe `manager_id`, recursive-CTE subtree, expiring `visibility_grants`, CSV import, post-archival purge with `"Former member"` anonymization), `lc_engine/identity/*` (Entra OIDC Code+PKCE, NIST password + PBKDF2-600k + RFC 6238 TOTP + recovery codes, atomic throttle, idle/absolute sessions, setup token, `scripts/create_admin.py`), text-free `signoff_requests`, lightweight `GET /api/team?root=` & `GET /api/people/search`, PIN-free Login/Sign-Off/subtree Team/Directory/Account-Security UI (`?v=43`), and resolved all 2 P1 + 7 P2 + P3 findings from fresh `m2-security-verifier` pen-test (**PASS — 0 P1/P2**, **74/74 tests passing**).

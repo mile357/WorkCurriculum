@@ -7,7 +7,20 @@ import sqlite3
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional, Union
+from typing import Any, Optional, Union
+
+from lc_engine.crypto import (
+    DB_DATABASE_ERRORS,
+    DB_ERRORS,
+    DB_INTEGRITY_ERRORS,
+    DB_OPERATIONAL_ERRORS,
+    DEFAULT_DB_KEY_FILE,
+    is_connection_encrypted,
+    is_encryption_required,
+    load_raw_key_hex,
+    open_sqlcipher_connection,
+    refuse_env_keys,
+)
 
 DB_LOCK = threading.RLock()
 
@@ -263,24 +276,49 @@ def get_db_path() -> Path:
     return DEFAULT_DB_PATH
 
 
-def _main_db_file(conn: sqlite3.Connection) -> Optional[str]:
+def _main_db_file(conn: Any) -> Optional[str]:
     """Return the on-disk path of the connection's main database ('' / None for memory)."""
     try:
         for row in conn.execute("PRAGMA database_list").fetchall():
             if row[1] == "main":
                 return row[2] or None
-    except sqlite3.Error:
+    except DB_ERRORS:
         return None
     return None
 
 
-def get_connection(db_path: Optional[Union[str, Path]] = None) -> sqlite3.Connection:
-    """Open a SQLite connection configured with WAL mode and foreign keys."""
+def get_connection(
+    db_path: Optional[Union[str, Path]] = None,
+    *,
+    key_file: Optional[Union[str, Path]] = None,
+    require_encryption: Optional[bool] = None,
+) -> Any:
+    """Open a SQLite or SQLCipher connection configured with WAL mode, temp_store=MEMORY, and FKs."""
+    refuse_env_keys()
     path_str = str(db_path) if db_path is not None else str(get_db_path())
+    req_enc = is_encryption_required() if require_encryption is None else bool(require_encryption)
+
+    resolved_key_file: Optional[Path] = None
+    if key_file is not None and str(key_file).strip():
+        resolved_key_file = Path(str(key_file).strip())
+    else:
+        env_key_file = os.environ.get("WC_DB_KEY_FILE", "").strip()
+        if env_key_file:
+            resolved_key_file = Path(env_key_file)
+        elif req_enc:
+            resolved_key_file = DEFAULT_DB_KEY_FILE
+
+    if req_enc or resolved_key_file is not None:
+        if resolved_key_file is None:
+            resolved_key_file = DEFAULT_DB_KEY_FILE
+        key_hex = load_raw_key_hex(resolved_key_file, db_path=path_str, label="DB key")
+        return open_sqlcipher_connection(path_str, key_hex, key_file=resolved_key_file)
+
     if path_str != ":memory:" and not path_str.startswith("file:"):
         Path(path_str).parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(path_str, check_same_thread=False, timeout=30.0)
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA temp_store = MEMORY;")
     conn.execute("PRAGMA foreign_keys = ON;")
     conn.execute("PRAGMA journal_mode = WAL;")
     conn.execute("PRAGMA synchronous = NORMAL;")
@@ -289,13 +327,20 @@ def get_connection(db_path: Optional[Union[str, Path]] = None) -> sqlite3.Connec
 
 
 def init_db(
-    conn: Optional[sqlite3.Connection] = None,
+    conn: Optional[Any] = None,
     db_path: Optional[Union[str, Path]] = None,
-) -> sqlite3.Connection:
+    *,
+    key_file: Optional[Union[str, Path]] = None,
+    require_encryption: Optional[bool] = None,
+) -> Any:
     """Create base v3 schema on fresh DBs, or apply ordered migrations on existing DBs."""
     from lc_engine.migrations import LATEST_VERSION, maybe_snapshot_before_migration, run_migrations
 
-    target = conn if conn is not None else get_connection(db_path)
+    target = (
+        conn
+        if conn is not None
+        else get_connection(db_path, key_file=key_file, require_encryption=require_encryption)
+    )
     with DB_LOCK:
         file_path = _main_db_file(target)
         users_existed = (

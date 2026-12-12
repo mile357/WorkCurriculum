@@ -8,21 +8,17 @@ runs, with subject-scoped checks delegated to `lc_engine/authz.py`.
 
 from __future__ import annotations
 
-import io
 import json
 import mimetypes
 import os
 import re
-import shutil
 import signal
 import sqlite3
 import sys
-import tempfile
 import threading
 import time
 import urllib.error
 import urllib.parse
-import zipfile
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from http.cookies import SimpleCookie
@@ -32,7 +28,8 @@ from typing import Any, Callable, Dict, List, Optional, Pattern, Tuple
 
 from lc_engine import authz
 from lc_engine.audit_log import list_security_events, record_security_event
-from lc_engine.db import DB_LOCK, get_connection, init_db, utc_now_iso
+from lc_engine.backups import BackupScheduler, create_backup_archive
+from lc_engine.db import DB_ERRORS, DB_LOCK, get_connection, init_db, is_connection_encrypted, utc_now_iso
 from lc_engine.errors import (
     AppError,
     AuthError,
@@ -128,8 +125,107 @@ CSP_HEADER = (
     "font-src 'self' data:; "
     "object-src 'none'; "
     "base-uri 'self'; "
-    "frame-ancestors 'self'"
+    "form-action 'self'; "
+    "frame-ancestors 'none'"
 )
+
+_CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]")
+
+
+def is_trust_proxy_enabled() -> bool:
+    """Return True only when TRUST_PROXY is explicitly enabled (1/true/yes/on)."""
+    return os.environ.get("TRUST_PROXY", "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _normalize_origin_parts(scheme: str, parsed: urllib.parse.ParseResult) -> str:
+    """Normalize an HTTP(S) origin to `scheme://host[:non-default-port]`."""
+    sch = scheme.lower()
+    host = (parsed.hostname or "").lower()
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    port = parsed.port
+    default_port = 443 if sch == "https" else 80
+    if port is None or port == default_port:
+        return f"{sch}://{host}"
+    return f"{sch}://{host}:{port}"
+
+
+def get_public_origin() -> str:
+    """Return normalized WC_PUBLIC_ORIGIN (`scheme://host[:port]`) or '' when unset.
+
+    Raises RuntimeError if WC_PUBLIC_ORIGIN is set to a malformed origin (bad scheme,
+    missing host, userinfo, path, query, fragment, or control characters).
+    """
+    raw = os.environ.get("WC_PUBLIC_ORIGIN", "")
+    if not raw or not raw.strip():
+        return ""
+    if _CONTROL_CHARS_RE.search(raw):
+        raise RuntimeError("Invalid WC_PUBLIC_ORIGIN: control characters are not allowed.")
+    trimmed = raw.strip().rstrip("/")
+    if any(ch.isspace() for ch in trimmed):
+        raise RuntimeError("Invalid WC_PUBLIC_ORIGIN: whitespace is not allowed.")
+    parsed = urllib.parse.urlparse(trimmed)
+    scheme = (parsed.scheme or "").lower()
+    if scheme not in ("http", "https"):
+        raise RuntimeError("Invalid WC_PUBLIC_ORIGIN: scheme must be http or https.")
+    if not parsed.netloc or not parsed.hostname:
+        raise RuntimeError("Invalid WC_PUBLIC_ORIGIN: host is required.")
+    if parsed.username is not None or parsed.password is not None:
+        raise RuntimeError("Invalid WC_PUBLIC_ORIGIN: userinfo is not allowed.")
+    if parsed.path not in ("", "/") or parsed.params or parsed.query or parsed.fragment:
+        raise RuntimeError("Invalid WC_PUBLIC_ORIGIN: path, query, and fragment are not allowed.")
+    try:
+        return _normalize_origin_parts(scheme, parsed)
+    except ValueError as exc:
+        raise RuntimeError("Invalid WC_PUBLIC_ORIGIN: invalid port.") from exc
+
+
+def is_pack_sync_allowed() -> bool:
+    """Return False when WC_ALLOW_PACK_SYNC is explicitly disabled (0/false/no/off).
+
+    Defaults to True when unset/empty so local development and existing sync tests
+    continue working; hardened container deployments explicitly set WC_ALLOW_PACK_SYNC=0.
+    """
+    raw = os.environ.get("WC_ALLOW_PACK_SYNC", "").strip().lower()
+    if not raw:
+        return True
+    return raw not in ("0", "false", "no", "off")
+
+
+def validate_runtime_security_config() -> Dict[str, Any]:
+    """Validate runtime HTTP security configuration (fails fast on bad WC_PUBLIC_ORIGIN)."""
+    return {
+        "public_origin": get_public_origin(),
+        "trust_proxy": is_trust_proxy_enabled(),
+        "pack_sync_allowed": is_pack_sync_allowed(),
+    }
+
+
+def _sanitize_host_header(raw: Optional[str]) -> str:
+    """Extract a clean single host[:port] value, returning '' if malformed."""
+    if not raw or _CONTROL_CHARS_RE.search(raw):
+        return ""
+    val = raw.split(",", 1)[0].strip()
+    if not val or any(ch.isspace() for ch in val):
+        return ""
+    if any(ch in val for ch in ("/", "\\", "@", "?", "#", '"', "'", "<", ">")):
+        return ""
+    try:
+        parsed = urllib.parse.urlparse(f"http://{val}")
+        _ = parsed.port
+    except ValueError:
+        return ""
+    if (
+        not parsed.hostname
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.path
+        or parsed.params
+        or parsed.query
+        or parsed.fragment
+    ):
+        return ""
+    return val
 
 MAX_JSON_BODY_BYTES = 2 * 1024 * 1024
 DEFAULT_MAX_CONCURRENT_REQUESTS = 64
@@ -278,6 +374,10 @@ class Route:
     def auth(self) -> str:
         return str(self.policy.get("auth", AUTH_ADMIN))
 
+    @property
+    def require_pack_sync(self) -> bool:
+        return bool(self.policy.get("require_pack_sync", False))
+
     def match(self, path: str) -> Optional[Dict[str, Any]]:
         m = self.regex.match(path)
         if m is None:
@@ -354,14 +454,14 @@ ROUTES: Tuple[Route, ...] = (
     _r("PUT", "/api/admin/curriculum/override", "h_curriculum_override", AUTH_CURRICULUM),
     _r("POST", "/api/admin/curriculum/custom-skill", "h_custom_skill", AUTH_CURRICULUM),
     _r("GET", "/api/admin/sync/sources", "h_sync_sources_list", AUTH_CURRICULUM),
-    _r("POST", "/api/admin/sync/sources", "h_sync_sources_save", AUTH_CURRICULUM),
-    _r("POST", "/api/admin/sync/check-all", "h_sync_check_all", AUTH_CURRICULUM),
-    _r("POST", "/api/admin/sync/check", "h_sync_check", AUTH_CURRICULUM),
-    _r("POST", "/api/admin/sync/apply", "h_sync_apply", AUTH_CURRICULUM),
+    _r("POST", "/api/admin/sync/sources", "h_sync_sources_save", AUTH_CURRICULUM, require_pack_sync=True),
+    _r("POST", "/api/admin/sync/check-all", "h_sync_check_all", AUTH_CURRICULUM, require_pack_sync=True),
+    _r("POST", "/api/admin/sync/check", "h_sync_check", AUTH_CURRICULUM, require_pack_sync=True),
+    _r("POST", "/api/admin/sync/apply", "h_sync_apply", AUTH_CURRICULUM, require_pack_sync=True),
     _r("POST", "/api/admin/packs/toggle", "h_packs_toggle", AUTH_CURRICULUM),
     _r("POST", "/api/admin/packs/remove", "h_packs_remove", AUTH_CURRICULUM),
-    _r("POST", "/api/admin/sync/inspect-repo", "h_sync_inspect_repo", AUTH_CURRICULUM),
-    _r("POST", "/api/admin/sync/install-packs", "h_sync_install_packs", AUTH_CURRICULUM),
+    _r("POST", "/api/admin/sync/inspect-repo", "h_sync_inspect_repo", AUTH_CURRICULUM, require_pack_sync=True),
+    _r("POST", "/api/admin/sync/install-packs", "h_sync_install_packs", AUTH_CURRICULUM, require_pack_sync=True),
 )
 
 
@@ -447,6 +547,10 @@ class WorkCurriculumServer(ThreadingHTTPServer):
                 b"HTTP/1.1 503 Service Unavailable\r\n"
                 b"Content-Type: application/json; charset=utf-8\r\n"
                 b"Cache-Control: no-store\r\n"
+                b"X-Content-Type-Options: nosniff\r\n"
+                b"X-Frame-Options: DENY\r\n"
+                b"Referrer-Policy: same-origin\r\n"
+                b"Cross-Origin-Opener-Policy: same-origin\r\n"
                 b"Retry-After: 1\r\n"
                 b"Connection: close\r\n"
                 b"Content-Length: 30\r\n\r\n"
@@ -497,12 +601,38 @@ class WorkCurriculumHandler(BaseHTTPRequestHandler):
             req_id=self._req_id,
         )
 
+    def version_string(self) -> str:
+        return "WorkCurriculum"
+
     def send_response(self, code: int, message: Optional[str] = None) -> None:
         self._req_status = int(code)
         super().send_response(code, message)
         req_id = getattr(self, "_req_id", None)
         if req_id:
             self.send_header("X-Request-Id", req_id)
+
+    def send_error(
+        self, code: int, message: Optional[str] = None, explain: Optional[str] = None
+    ) -> None:
+        """Emit JSON error responses with full security headers (never default BaseHTTP HTML)."""
+        try:
+            shortmsg = message or self.responses.get(code, ("Error", ""))[0]
+        except Exception:
+            shortmsg = "Error"
+        self.log_error("code %d, message %s", code, shortmsg)
+        body = json.dumps({"error": str(shortmsg)}, ensure_ascii=False).encode("utf-8")
+        self.send_response(code, shortmsg)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self._send_security_headers()
+        self.send_header("Connection", "close")
+        self.end_headers()
+        if getattr(self, "command", None) != "HEAD" and code >= 200 and code not in (204, 205, 304):
+            try:
+                self.wfile.write(body)
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                pass
 
     def log_request(self, code: Any = "-", size: Any = "-") -> None:
         return
@@ -570,35 +700,70 @@ class WorkCurriculumHandler(BaseHTTPRequestHandler):
         return user
 
     def _enforce_policy(self, route: Route) -> Optional[Dict[str, Any]]:
-        """Central auth gate driven by route policy metadata (deny-by-default: unknown => admin)."""
+        """Central auth & runtime policy gate (deny-by-default: unknown => admin)."""
         auth_mode = route.auth
         if auth_mode == AUTH_PUBLIC:
-            return None
-        if auth_mode == AUTH_SESSION:
-            return self._require_auth()
-        if auth_mode == AUTH_CURRICULUM:
-            return self._require_curriculum_author()
-        return self._require_admin()
+            user: Optional[Dict[str, Any]] = None
+        elif auth_mode == AUTH_SESSION:
+            user = self._require_auth()
+        elif auth_mode == AUTH_CURRICULUM:
+            user = self._require_curriculum_author()
+        else:
+            user = self._require_admin()
+        if route.require_pack_sync and not is_pack_sync_allowed():
+            raise ForbiddenError("External GitHub pack sync is disabled (WC_ALLOW_PACK_SYNC=0).")
+        return user
 
     def _verify_same_origin(self) -> None:
         """Reject cross-origin browser mutations via Origin / Sec-Fetch-Site checks."""
-        origin = (self.headers.get("Origin") or "").strip()
-        public_origin = os.environ.get("WC_PUBLIC_ORIGIN", "").strip().rstrip("/").lower()
+        raw_origin = self.headers.get("Origin") or ""
+        if _CONTROL_CHARS_RE.search(raw_origin):
+            raise ForbiddenError("Invalid request Origin.")
+        origin = raw_origin.strip()
+        public_origin = get_public_origin()
         if origin:
             if origin.lower() == "null":
                 raise ForbiddenError("Invalid request Origin.")
             parsed = urllib.parse.urlparse(origin)
-            if parsed.scheme not in ("http", "https") or not parsed.netloc:
+            if (
+                parsed.scheme not in ("http", "https")
+                or not parsed.netloc
+                or parsed.username is not None
+                or parsed.password is not None
+                or parsed.path not in ("", "/")
+                or parsed.params
+                or parsed.query
+                or parsed.fragment
+            ):
                 raise ForbiddenError("Invalid request Origin.")
+            try:
+                normalized_origin = _normalize_origin_parts(parsed.scheme, parsed)
+            except ValueError as exc:
+                raise ForbiddenError("Invalid request Origin.") from exc
             if public_origin:
-                if f"{parsed.scheme}://{parsed.netloc}".lower() != public_origin:
+                if normalized_origin != public_origin:
                     raise ForbiddenError("Cross-origin requests are not allowed.")
                 return
-            host = (self.headers.get("Host") or "").strip().lower()
-            if host and parsed.netloc.lower() != host:
+            raw_host = (
+                self.headers.get("X-Forwarded-Host") if is_trust_proxy_enabled() else None
+            ) or self.headers.get("Host") or ""
+            expected_host = _sanitize_host_header(raw_host)
+            if not expected_host:
+                raise ForbiddenError("Cross-origin requests are not allowed.")
+            expected_scheme = "https" if self._is_https_request() else "http"
+            try:
+                expected_origin = _normalize_origin_parts(
+                    expected_scheme, urllib.parse.urlparse(f"{expected_scheme}://{expected_host}")
+                )
+            except ValueError as exc:
+                raise ForbiddenError("Cross-origin requests are not allowed.") from exc
+            if normalized_origin != expected_origin:
                 raise ForbiddenError("Cross-origin requests are not allowed.")
             return
-        sec_fetch = (self.headers.get("Sec-Fetch-Site") or "").strip().lower()
+        raw_sec_fetch = self.headers.get("Sec-Fetch-Site") or ""
+        if _CONTROL_CHARS_RE.search(raw_sec_fetch):
+            raise ForbiddenError("Cross-site requests are not allowed.")
+        sec_fetch = raw_sec_fetch.strip().lower()
         if sec_fetch and sec_fetch not in ("same-origin", "same-site", "none"):
             raise ForbiddenError("Cross-site requests are not allowed.")
 
@@ -629,8 +794,15 @@ class WorkCurriculumHandler(BaseHTTPRequestHandler):
 
     def _send_security_headers(self) -> None:
         self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("X-Frame-Options", "SAMEORIGIN")
+        self.send_header("X-Frame-Options", "DENY")
         self.send_header("Referrer-Policy", "same-origin")
+        self.send_header("Cross-Origin-Opener-Policy", "same-origin")
+        self.send_header(
+            "Permissions-Policy",
+            "camera=(), microphone=(), geolocation=(), payment=(), usb=()",
+        )
+        if self._is_https_request():
+            self.send_header("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
 
     def _send_json(
         self,
@@ -688,52 +860,31 @@ class WorkCurriculumHandler(BaseHTTPRequestHandler):
                 self.send_header(k, v)
         self.end_headers()
 
-    def _build_admin_backup_zip(self) -> Tuple[bytes, str]:
-        """Create a consistent SQLite backup + local custom packs (`local-custom/`) zip archive."""
-        conn = self._conn()
-        packs_root = get_packs_dir(self._packs_dir())
-        tmp_dir = Path(tempfile.mkdtemp(prefix="wc_backup_"))
-        try:
-            backup_db_path = tmp_dir / BACKUP_DB_ARCNAME
-            with DB_LOCK:
-                dest_conn = sqlite3.connect(str(backup_db_path))
-                try:
-                    conn.backup(dest_conn)
-                finally:
-                    dest_conn.close()
+    def _build_admin_backup_zip(self) -> Tuple[bytes, str, Dict[str, Any]]:
+        """Create a consistent (separate-key encrypted when DB is encrypted) backup zip archive."""
+        zip_bytes, filename, manifest = create_backup_archive(
+            self._conn(),
+            packs_dir=self._packs_dir(),
+        )
+        assert zip_bytes is not None
+        return zip_bytes, filename, manifest
 
-            buf = io.BytesIO()
-            with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-                zf.write(backup_db_path, arcname=BACKUP_DB_ARCNAME)
-                local_custom = packs_root / "local-custom"
-                if local_custom.is_dir():
-                    local_custom_resolved = local_custom.resolve()
-                    for item in sorted(local_custom.rglob("*")):
-                        if not item.is_file() or item.is_symlink():
-                            continue
-                        try:
-                            rel = item.resolve().relative_to(local_custom_resolved)
-                        except ValueError:
-                            continue
-                        zf.write(item, arcname=f"packs/local-custom/{rel.as_posix()}")
-
-            stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
-            filename = f"workcurriculum-backup-{stamp}.zip"
-            return buf.getvalue(), filename
-        finally:
-            shutil.rmtree(tmp_dir, ignore_errors=True)
-
-    def _use_secure_cookie(self) -> bool:
+    def _is_https_request(self) -> bool:
         for env_name in ("WC_SECURE_COOKIES", "LC_SECURE_COOKIES"):
-            if os.environ.get(env_name, "").strip().lower() in ("1", "true", "yes"):
+            if os.environ.get(env_name, "").strip().lower() in ("1", "true", "yes", "on"):
                 return True
-        public_origin = os.environ.get("WC_PUBLIC_ORIGIN", "").strip().lower()
+        public_origin = get_public_origin()
         if public_origin.startswith("https://"):
             return True
-        if os.environ.get("TRUST_PROXY", "").strip().lower() in ("1", "true", "yes", "on"):
-            forwarded_proto = (self.headers.get("X-Forwarded-Proto") or "").split(",")[0].strip().lower()
-            return forwarded_proto == "https"
+        headers = getattr(self, "headers", None)
+        if is_trust_proxy_enabled() and headers is not None:
+            forwarded_proto = (headers.get("X-Forwarded-Proto") or "").split(",", 1)[0].strip().lower()
+            if forwarded_proto == "https":
+                return True
         return False
+
+    def _use_secure_cookie(self) -> bool:
+        return self._is_https_request()
 
     def _session_cookie_header(self, token: str) -> Tuple[str, str]:
         secure = self._use_secure_cookie()
@@ -760,11 +911,17 @@ class WorkCurriculumHandler(BaseHTTPRequestHandler):
         return headers
 
     def _oidc_redirect_uri(self) -> str:
-        cfg = get_oidc_config()
-        if cfg["public_origin"]:
-            return f"{cfg['public_origin']}/api/auth/oidc/callback"
-        scheme = "https" if self._use_secure_cookie() else "http"
-        host = (self.headers.get("Host") or "127.0.0.1:8080").strip()
+        public_origin = get_public_origin()
+        if public_origin:
+            return f"{public_origin}/api/auth/oidc/callback"
+        scheme = "https" if self._is_https_request() else "http"
+        host = ""
+        if is_trust_proxy_enabled():
+            host = _sanitize_host_header(self.headers.get("X-Forwarded-Host"))
+        if not host:
+            host = _sanitize_host_header(self.headers.get("Host"))
+        if not host:
+            host = "127.0.0.1:8080"
         return f"{scheme}://{host}/api/auth/oidc/callback"
 
     def _handle_exception(self, exc: Exception) -> None:
@@ -873,9 +1030,12 @@ class WorkCurriculumHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", mime)
         self.send_header("Content-Length", str(len(data)))
         self._send_security_headers()
-        if ext == ".html":
+        if ext in (".html", ".htm"):
             self.send_header("Content-Security-Policy", CSP_HEADER)
             self.send_header("Cache-Control", "no-store")
+        elif ext == ".svg":
+            self.send_header("Content-Security-Policy", CSP_HEADER)
+            self.send_header("Cache-Control", "public, max-age=3600")
         else:
             self.send_header("Cache-Control", "public, max-age=3600")
         self.end_headers()
@@ -1077,6 +1237,7 @@ class WorkCurriculumHandler(BaseHTTPRequestHandler):
                 "default_view": compute_default_view(
                     enriched, active_count, enriched["incoming_request_count"]
                 ),
+                "pack_sync_allowed": is_pack_sync_allowed(),
             },
         )
 
@@ -1384,8 +1545,13 @@ class WorkCurriculumHandler(BaseHTTPRequestHandler):
     def h_backup(self, ctx: RequestContext) -> None:
         admin = ctx.user
         assert admin is not None
-        zip_bytes, filename = self._build_admin_backup_zip()
-        record_security_event(ctx.conn, "backup_exported", actor_id=admin["id"])
+        zip_bytes, filename, manifest = self._build_admin_backup_zip()
+        record_security_event(
+            ctx.conn,
+            "backup_exported",
+            actor_id=admin["id"],
+            meta={"encrypted": bool(manifest.get("encrypted"))},
+        )
         self._send_binary(
             200,
             zip_bytes,
@@ -1583,7 +1749,13 @@ class WorkCurriculumHandler(BaseHTTPRequestHandler):
         self._send_json(201, {"skill": created})
 
     def h_sync_sources_list(self, ctx: RequestContext) -> None:
-        self._send_json(200, {"sources": list_pack_sources(ctx.conn)})
+        self._send_json(
+            200,
+            {
+                "sources": list_pack_sources(ctx.conn),
+                "pack_sync_allowed": is_pack_sync_allowed(),
+            },
+        )
 
     def h_sync_sources_save(self, ctx: RequestContext) -> None:
         body = self._read_json_body()
@@ -1700,6 +1872,7 @@ def run_server(
     public_dir: Path = PUBLIC_DIR,
     packs_dir: Optional[Path] = None,
 ) -> None:
+    validate_runtime_security_config()
     bind_host = host or os.environ.get("HOST", "0.0.0.0")
     bind_port = port if port is not None else int(os.environ.get("PORT", "8080"))
     conn = init_db(get_connection(db_path))
@@ -1719,11 +1892,18 @@ def run_server(
     if threading.current_thread() is threading.main_thread() and hasattr(signal, "SIGTERM"):
         prev_sigterm = signal.signal(signal.SIGTERM, _handle_sigterm)
 
+    backup_scheduler = BackupScheduler.from_env(conn, packs_dir=packs_dir)
+    if backup_scheduler is not None:
+        backup_scheduler.start()
+
     log_event(
         "server_start",
         host=bind_host,
         port=bind_port,
         max_concurrent_requests=httpd.max_concurrent_requests,
+        encrypted=is_connection_encrypted(conn),
+        backup_scheduler_enabled=backup_scheduler is not None,
+        pack_sync_allowed=is_pack_sync_allowed(),
     )
     print(f"WorkCurriculum listening on http://{bind_host}:{bind_port}", flush=True)
     try:
@@ -1733,13 +1913,18 @@ def run_server(
     finally:
         if prev_sigterm is not None:
             signal.signal(signal.SIGTERM, prev_sigterm)
+        if backup_scheduler is not None:
+            backup_scheduler.stop()
         httpd.server_close()
         with DB_LOCK:
             try:
                 conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
-            except sqlite3.Error:
+            except DB_ERRORS:
                 pass
-            conn.close()
+            try:
+                conn.close()
+            except DB_ERRORS:
+                pass
         log_event("server_stop")
 
 

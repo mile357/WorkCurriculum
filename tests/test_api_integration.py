@@ -19,7 +19,7 @@ from typing import Any, Dict, Optional, Tuple
 from unittest import mock
 
 import server
-from lc_engine import auth, db
+from lc_engine import auth, crypto, db
 from lc_engine.identity import local, throttle
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
@@ -41,17 +41,18 @@ class _HttpSession:
         path: str,
         json_body: Optional[Dict[str, Any]] = None,
         raw_bytes: bool = False,
+        headers: Optional[Dict[str, str]] = None,
     ) -> Tuple[int, Dict[str, str], Any]:
         conn = http.client.HTTPConnection(self.host, self.port, timeout=10)
-        headers: Dict[str, str] = {}
+        req_headers: Dict[str, str] = dict(headers or {})
         if self.cookies:
-            headers["Cookie"] = "; ".join(f"{k}={v}" for k, v in self.cookies.items())
+            req_headers["Cookie"] = "; ".join(f"{k}={v}" for k, v in self.cookies.items())
         body_bytes: Optional[bytes] = None
         if json_body is not None:
-            headers["Content-Type"] = "application/json"
+            req_headers["Content-Type"] = "application/json"
             body_bytes = json.dumps(json_body).encode("utf-8")
 
-        conn.request(method, path, body=body_bytes, headers=headers)
+        conn.request(method, path, body=body_bytes, headers=req_headers)
         resp = conn.getresponse()
         raw = resp.read()
         resp_headers = {k.lower(): v for k, v in resp.getheaders()}
@@ -539,6 +540,120 @@ class TestApiIntegration(unittest.TestCase):
             self.assertEqual(user_names, {"Mom", "Sam"})
         finally:
             check_conn.close()
+
+    @unittest.skipUnless(crypto.has_sqlcipher(), "sqlcipher3 required for encrypted HTTP test")
+    def test_encrypted_http_backup_headers_and_pack_sync_gate(self) -> None:
+        enc_root = Path(self.tmpdir.name) / "enc_http"
+        data_dir = enc_root / "data"
+        secrets_dir = enc_root / "secrets"
+        data_dir.mkdir(parents=True)
+        secrets_dir.mkdir(parents=True)
+
+        db_key = crypto.generate_raw_key_file(secrets_dir / "wc_db_key")
+        backup_key = crypto.generate_raw_key_file(secrets_dir / "wc_backup_key")
+        enc_db_path = data_dir / "workcurriculum.db"
+
+        env_base = {
+            "WC_REQUIRE_ENCRYPTION": "1",
+            "WC_DB_KEY_FILE": str(db_key),
+            "WC_BACKUP_KEY_FILE": "",
+            "WC_ALLOW_PACK_SYNC": "0",
+            "TRUST_PROXY": "0",
+            "WC_PUBLIC_ORIGIN": "",
+            "WC_SETUP_TOKEN": "enc-setup-token-999",
+        }
+        with mock.patch.dict(os.environ, env_base, clear=False):
+            enc_conn = db.init_db(db.get_connection(enc_db_path))
+            local.ensure_setup_token(enc_conn, print_banner=False)
+            enc_httpd = server.WorkCurriculumServer(
+                ("127.0.0.1", 0),
+                server.WorkCurriculumHandler,
+                conn=enc_conn,
+                public_dir=PUBLIC_DIR,
+                packs_dir=REAL_PACKS_DIR,
+            )
+            enc_port = enc_httpd.server_address[1]
+            t = threading.Thread(target=enc_httpd.serve_forever, daemon=True)
+            t.start()
+            try:
+                cli = _HttpSession("127.0.0.1", enc_port)
+                # Verify tightened CSP & baseline headers, and NO HSTS over plain HTTP even with spoofed proxy header.
+                st_idx, hdrs_idx, _ = cli.request(
+                    "GET", "/", headers={"X-Forwarded-Proto": "https"}, raw_bytes=True
+                )
+                self.assertEqual(st_idx, 200)
+                self.assertIn("frame-ancestors 'none'", hdrs_idx.get("content-security-policy", ""))
+                self.assertEqual(hdrs_idx.get("x-frame-options"), "DENY")
+                self.assertEqual(hdrs_idx.get("cross-origin-opener-policy"), "same-origin")
+                self.assertIn("camera=()", hdrs_idx.get("permissions-policy", ""))
+                self.assertNotIn("strict-transport-security", hdrs_idx)
+
+                # Bootstrap admin on encrypted DB.
+                st, _, _ = cli.request(
+                    "POST",
+                    "/api/auth/bootstrap",
+                    {
+                        "setup_token": "enc-setup-token-999",
+                        "display_name": "Encrypted Admin",
+                        "username": "encadmin",
+                        "password": "encrypted admin passphrase",
+                    },
+                )
+                self.assertEqual(st, 201)
+
+                # WC_ALLOW_PACK_SYNC=0 blocks external sync over HTTP with 403.
+                st_sync, _, body_sync = cli.request("POST", "/api/admin/sync/check-all", {})
+                self.assertEqual(st_sync, 403)
+                self.assertIn("disabled", body_sync["error"].lower())
+
+                # Without WC_BACKUP_KEY_FILE, encrypted backup fails closed with 503.
+                st_503, _, body_503 = cli.request("GET", "/api/admin/backup")
+                self.assertEqual(st_503, 503)
+                self.assertIn("backup key", body_503["error"].lower())
+
+                # With distinct WC_BACKUP_KEY_FILE + TRUST_PROXY=1 + X-Forwarded-Proto: https -> 200 encrypted zip + HSTS!
+                with mock.patch.dict(
+                    os.environ,
+                    {"WC_BACKUP_KEY_FILE": str(backup_key), "TRUST_PROXY": "1"},
+                    clear=False,
+                ):
+                    st_200, hdrs_200, raw_zip = cli.request(
+                        "GET",
+                        "/api/admin/backup",
+                        headers={"X-Forwarded-Proto": "https"},
+                        raw_bytes=True,
+                    )
+                self.assertEqual(st_200, 200)
+                self.assertEqual(
+                    hdrs_200.get("strict-transport-security"),
+                    "max-age=31536000; includeSubDomains",
+                )
+
+                with zipfile.ZipFile(io.BytesIO(raw_zip), "r") as zf:
+                    self.assertIn("workcurriculum.db", zf.namelist())
+                    self.assertIn("backup-manifest.json", zf.namelist())
+                    manifest = json.loads(zf.read("backup-manifest.json").decode("utf-8"))
+                    self.assertTrue(manifest["encrypted"])
+                    self.assertEqual(manifest["schema_version"], 3)
+                    out_db = enc_root / "downloaded_backup.db"
+                    out_db.write_bytes(zf.read("workcurriculum.db"))
+
+                self.assertFalse(crypto.is_plaintext_sqlite_file(out_db))
+                # Fails with primary DB key
+                with self.assertRaises(RuntimeError):
+                    crypto.open_sqlcipher_connection(out_db, crypto.load_raw_key_hex(db_key))
+                # Opens cleanly with backup key
+                bconn = crypto.open_sqlcipher_connection(out_db, crypto.load_raw_key_hex(backup_key))
+                try:
+                    self.assertEqual(bconn.execute("PRAGMA user_version").fetchone()[0], 3)
+                    names = {r[0] for r in bconn.execute("SELECT display_name FROM users").fetchall()}
+                    self.assertEqual(names, {"Encrypted Admin"})
+                finally:
+                    bconn.close()
+            finally:
+                enc_httpd.shutdown()
+                enc_httpd.server_close()
+                enc_conn.close()
 
 
 if __name__ == "__main__":

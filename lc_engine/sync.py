@@ -34,9 +34,10 @@ from lc_engine.packs import (
 )
 
 try:
-    from lc_engine.db import DB_LOCK
+    from lc_engine.db import DB_LOCK, DB_OPERATIONAL_ERRORS
 except ImportError:
     DB_LOCK = threading.RLock()
+    DB_OPERATIONAL_ERRORS = (sqlite3.OperationalError,)
 
 _SYNC_LOCK = threading.Lock()
 _SYNC_SESSIONS: dict[str, dict[str, Any]] = {}
@@ -502,7 +503,7 @@ def _load_pack_overrides(conn: Optional[sqlite3.Connection]) -> dict[tuple[str, 
                 FROM curriculum_overrides
                 """
             ).fetchall()
-    except sqlite3.OperationalError:
+    except DB_OPERATIONAL_ERRORS:
         return {}
 
     out: dict[tuple[str, str], dict[str, Any]] = {}

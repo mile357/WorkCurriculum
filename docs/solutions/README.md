@@ -7,6 +7,7 @@ Consult relevant notes before making cross-cutting changes, and add a new note w
 
 - [`ledger-lockout-and-override-contracts.md`](ledger-lockout-and-override-contracts.md) — Fixed-point conditional lockout & derived XP, `override_data: null` vs omitted key clearing semantics, and strict CSP / `?v=1` / `DB_LOCK` invariants.
 - [`svg-viewport-flex-collapse.md`](svg-viewport-flex-collapse.md) — Preventing Chrome's 150px intrinsic `<svg>` height collapse inside flex layouts and keeping radial skill-tree spacing compact and readable on initial load.
+- [`sqlcipher-export-and-proxy-hardening.md`](sqlcipher-export-and-proxy-hardening.md) — Preserving `PRAGMA user_version` across `sqlcipher_export`, unified `DB_*_ERRORS` tuples for `sqlcipher3`, container UID/tmpfs staging invariants, rightmost `X-Forwarded-For`, and early `send_error()` header guards.
 
 ---
 

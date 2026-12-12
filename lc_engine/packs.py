@@ -25,9 +25,10 @@ from lc_engine.icons import (
 )
 
 try:
-    from lc_engine.db import DB_LOCK
+    from lc_engine.db import DB_LOCK, DB_OPERATIONAL_ERRORS
 except ImportError:
     DB_LOCK = threading.RLock()
+    DB_OPERATIONAL_ERRORS = (sqlite3.OperationalError,)
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 _DEFAULT_PACKS_DIR = ROOT_DIR / "packs"
@@ -153,7 +154,7 @@ def _load_overrides_map(conn: Optional[sqlite3.Connection]) -> dict[tuple[str, s
                 FROM curriculum_overrides
                 """
             ).fetchall()
-    except sqlite3.OperationalError:
+    except DB_OPERATIONAL_ERRORS:
         return {}
 
     overrides: dict[tuple[str, str], dict[str, Any]] = {}
@@ -193,7 +194,7 @@ def _load_pack_settings_map(conn: Optional[sqlite3.Connection]) -> dict[str, boo
             rows = conn.execute(
                 "SELECT pack_id, disabled FROM pack_settings"
             ).fetchall()
-    except sqlite3.OperationalError:
+    except DB_OPERATIONAL_ERRORS:
         return {}
     return {str(row[0]): bool(row[1]) for row in rows}
 

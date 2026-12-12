@@ -14,11 +14,22 @@ to the WorkCurriculum v3 workplace schema.
 
 from __future__ import annotations
 
+import hmac
 import json
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, List, Optional, Tuple, Union
+
+from lc_engine.crypto import (
+    export_encrypted_db,
+    export_plaintext_db,
+    get_connection_key_file,
+    is_connection_encrypted,
+    load_raw_key_hex,
+    resolve_backup_key_file,
+    resolve_db_key_file,
+)
 
 LATEST_VERSION = 3
 
@@ -491,7 +502,12 @@ def _is_file_db(db_path: Optional[Union[str, Path]]) -> bool:
 def create_pre_migration_snapshot(
     conn: sqlite3.Connection, db_path: Union[str, Path], target_version: int
 ) -> Path:
-    """Write a consistent online `.backup()` copy of the DB alongside the DB file."""
+    """Write a consistent pre-migration snapshot alongside the DB file.
+
+    Encrypted SQLCipher connections NEVER write plaintext snapshots: they export via
+    `sqlcipher_export` using the backup key (when configured and distinct) or the
+    primary DB key, with `0o600` permissions and ciphertext header verification.
+    """
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
     base = Path(str(db_path))
     snap = base.with_name(f"{base.name}.pre-v{int(target_version)}-{stamp}.bak")
@@ -499,11 +515,33 @@ def create_pre_migration_snapshot(
     while snap.exists():
         snap = base.with_name(f"{base.name}.pre-v{int(target_version)}-{stamp}-{counter}.bak")
         counter += 1
-    dest = sqlite3.connect(str(snap))
-    try:
-        conn.backup(dest)
-    finally:
-        dest.close()
+
+    if is_connection_encrypted(conn):
+        primary_key_file = get_connection_key_file(conn) or resolve_db_key_file()
+        primary_key_hex = (
+            load_raw_key_hex(primary_key_file, db_path=base, label="DB key")
+            if primary_key_file is not None
+            else None
+        )
+        snap_key_hex: Optional[str] = None
+        backup_key_file = resolve_backup_key_file()
+        if backup_key_file is not None and backup_key_file.is_file():
+            try:
+                candidate = load_raw_key_hex(backup_key_file, db_path=base, label="backup key")
+                if primary_key_hex is None or not hmac.compare_digest(primary_key_hex, candidate):
+                    snap_key_hex = candidate
+            except RuntimeError:
+                snap_key_hex = None
+        if snap_key_hex is None:
+            if primary_key_hex is None:
+                raise RuntimeError(
+                    "Cannot create encrypted pre-migration snapshot: no DB or backup key file available."
+                )
+            snap_key_hex = primary_key_hex
+        export_encrypted_db(conn, snap, snap_key_hex, preserve_user_version=True, verify=True)
+        return snap
+
+    export_plaintext_db(conn, snap)
     return snap
 
 

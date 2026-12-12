@@ -11,7 +11,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from lc_engine.audit_log import record_security_event
-from lc_engine.db import DB_LOCK, utc_now_iso
+from lc_engine.db import DB_INTEGRITY_ERRORS, DB_LOCK, utc_now_iso
 from lc_engine.errors import ConflictError, ForbiddenError, NotFoundError, ValidationError
 
 HEX_COLOR_RE = re.compile(r"^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$")
@@ -427,7 +427,7 @@ def create_user(
                     subject_id=uid,
                     meta={"is_super_admin": flag_admin, "can_author_curricula": flag_author},
                 )
-        except sqlite3.IntegrityError as exc:
+        except DB_INTEGRITY_ERRORS as exc:
             raise ConflictError("User creation conflicted with an existing email or username.") from exc
     return get_user_by_id(conn, uid)
 
@@ -587,7 +587,7 @@ def update_user(
                         "manager_changed": mgr_changed,
                     },
                 )
-        except sqlite3.IntegrityError as exc:
+        except DB_INTEGRITY_ERRORS as exc:
             raise ConflictError("Update conflicted with an existing email or username.") from exc
 
     return get_user_by_id(conn, uid)

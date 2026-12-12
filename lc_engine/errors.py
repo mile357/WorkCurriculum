@@ -39,3 +39,8 @@ class RateLimitError(AppError):
     def __init__(self, message: str, retry_after: int = 60) -> None:
         super().__init__(message)
         self.retry_after = max(1, int(retry_after))
+
+
+class ServiceUnavailableError(AppError):
+    status_code = 503
+

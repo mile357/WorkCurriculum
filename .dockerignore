@@ -1,6 +1,8 @@
 .git
 .gitignore
+.github
 .DS_Store
+.venv
 __pycache__
 **/__pycache__
 *.pyc
@@ -8,7 +10,10 @@ __pycache__
 *.db
 *.db-shm
 *.db-wal
+*.bak
 data/
+backups/
+secrets/
 tests/
 docs/
 resources/

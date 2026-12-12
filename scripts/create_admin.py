@@ -31,6 +31,7 @@ def create_or_reset_admin_cli(
     email: Optional[str] = None,
     reset_totp: bool = False,
     db_path: Optional[Path] = None,
+    key_file: Optional[Path] = None,
 ) -> str:
     """Create a new Super Admin or reset an existing user's password/Super Admin status."""
     clean_username = local.validate_username(username)
@@ -39,7 +40,7 @@ def create_or_reset_admin_cli(
     pw_hash = local.hash_password(clean_password)  # Strictly outside DB_LOCK
 
     target_db = Path(db_path) if db_path is not None else db.get_db_path()
-    conn = db.init_db(db.get_connection(target_db))
+    conn = db.init_db(db.get_connection(target_db, key_file=key_file))
     try:
         now = db.utc_now_iso()
         with db.DB_LOCK:
@@ -155,11 +156,19 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         default=None,
         help=f"Path to SQLite database (default: WC_DB_PATH or {db.DEFAULT_DB_PATH}).",
     )
+    parser.add_argument(
+        "--key-file",
+        "--db-key-file",
+        dest="key_file",
+        default=None,
+        help="Path to 256-bit SQLCipher DB key file (default: WC_DB_KEY_FILE).",
+    )
     args = parser.parse_args(argv)
 
     try:
         pw_val = args.password if args.password is not None else _prompt_password()
         target_db = Path(args.db) if args.db else None
+        target_key = Path(args.key_file) if args.key_file else None
         msg = create_or_reset_admin_cli(
             username=args.username,
             password=pw_val,
@@ -167,8 +176,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             email=args.email,
             reset_totp=bool(args.reset_totp),
             db_path=target_db,
+            key_file=target_key,
         )
-    except (AppError, FileNotFoundError, KeyboardInterrupt, EOFError) as exc:
+    except (AppError, RuntimeError, FileNotFoundError, KeyboardInterrupt, EOFError) as exc:
         err = str(exc) or "Cancelled."
         print(f"Error: {err}", file=sys.stderr)
         return 1

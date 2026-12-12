@@ -1,18 +1,58 @@
+# Hardened on-prem Docker Compose stack for WorkCurriculum.
+#
+# Before first start, generate TWO distinct 256-bit raw keys outside the data volume
+# and assign ownership to the container's pinned non-root UID/GID (10001:10001):
+#   mkdir -p secrets && chmod 700 secrets
+#   python3 scripts/rekey.py --generate-key --out secrets/wc_db_key
+#   python3 scripts/rekey.py --generate-key --out secrets/wc_backup_key
+#   sudo chown 10001:10001 secrets/wc_db_key secrets/wc_backup_key
+#   chmod 400 secrets/wc_db_key secrets/wc_backup_key
+#
+# See docs/DEPLOYMENT.md for TLS reverse proxy configs (Caddy / Nginx),
+# backup/restore verification, and key rotation runbooks.
+
 services:
   workcurriculum:
     build: .
     container_name: workcurriculum
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    # Loopback-only binding: terminate TLS at an internal reverse proxy (Caddy / Nginx).
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
+    secrets:
+      - wc_db_key
+      - wc_backup_key
     environment:
       HOST: "0.0.0.0"
       PORT: "8080"
       WC_DB_PATH: "/app/data/workcurriculum.db"
       WC_PACKS_CORE_DIR: "/app/packs-core"
       WC_PACKS_LOCAL_DIR: "/app/packs-local"
+      WC_BACKUP_DIR: "/app/backups"
+      WC_BACKUP_INTERVAL_HOURS: "24"
+      WC_BACKUP_RETENTION_DAYS: "30"
+      WC_REQUIRE_ENCRYPTION: "1"
+      WC_DB_KEY_FILE: "/run/secrets/wc_db_key"
+      WC_BACKUP_KEY_FILE: "/run/secrets/wc_backup_key"
+      WC_ALLOW_PACK_SYNC: "0"
+      TRUST_PROXY: "1"
+      WC_PUBLIC_ORIGIN: "${WC_PUBLIC_ORIGIN:-https://workcurriculum.internal}"
+      # Optional: Microsoft Entra ID OIDC SSO (single-tenant Authorization Code + PKCE)
+      # WC_OIDC_TENANT_ID: "<entra-tenant-uuid>"
+      # WC_OIDC_CLIENT_ID: "<entra-app-client-uuid>"
+      # WC_OIDC_CLIENT_SECRET_FILE: "/run/secrets/wc_oidc_client_secret"
+      # WC_OIDC_CLIENT_SECRET: ""
+      # WC_LOCAL_AUTH: "admins-only" # enabled | admins-only | disabled (break-glass Super Admin always allowed)
     volumes:
       - workcurriculum_data:/app/data
       - workcurriculum_packs_local:/app/packs-local
+      - workcurriculum_backups:/app/backups
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/api/health', timeout=3)"]
@@ -21,6 +61,13 @@ services:
       retries: 3
       start_period: 10s
 
+secrets:
+  wc_db_key:
+    file: ./secrets/wc_db_key
+  wc_backup_key:
+    file: ./secrets/wc_backup_key
+
 volumes:
   workcurriculum_data:
   workcurriculum_packs_local:
+  workcurriculum_backups:
