@@ -2,8 +2,16 @@
  * WorkCurriculum — Team: Unified Installed Packs, Inline Domain/Skill Editor & GitHub Sync
  */
 
-import { apiFetch } from "../api.js?v=43";
-import { clear, confirmActionDialog, el, openDialogModal, showToast } from "../ui-kit.js?v=43";
+import { apiFetch, importCurriculumBundle } from "../api.js?v=44";
+import { formatDate } from "../constants.js?v=44";
+import {
+  buildPrivateTrackChip,
+  clear,
+  confirmActionDialog,
+  el,
+  openDialogModal,
+  showToast,
+} from "../ui-kit.js?v=44";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
@@ -1025,6 +1033,9 @@ function buildSkillInlineEditor(skill, onRefresh) {
           ["video", "Video"],
           ["book", "Book"],
           ["interactive", "Interactive"],
+          ["runbook", "Runbook"],
+          ["sandbox", "Sandbox"],
+          ["internal", "Internal"],
         ].map(([val, label]) => {
           const opt = el("option", { value: val, text: label });
           if (res.type === val) opt.selected = true;
@@ -1108,7 +1119,9 @@ function buildSkillInlineEditor(skill, onRefresh) {
               type: "url",
               class: "metro-input",
               value: res.url,
-              placeholder: res.type === "book" ? "Optional https:// link" : "https://...",
+              placeholder: ["book", "runbook", "sandbox", "internal"].includes(res.type)
+                ? "Optional https:// link"
+                : "https://...",
               onInput: (e) => {
                 res.url = e.target.value;
               },
@@ -1843,6 +1856,627 @@ export function renderInstalledPacksSection({
           class: "metro-btn accent sm",
           text: "+ Install from GitHub",
           onClick: () => openInstallFromGitHubDialog(onRefresh),
+        }),
+      ]),
+    ]),
+    listBody,
+  ]);
+}
+
+// ============================================================================
+// Encrypted DB Packs & JSON Bundle Import (M4)
+// ============================================================================
+
+function normalizeImportedBundle(parsed) {
+  if (
+    parsed &&
+    typeof parsed === "object" &&
+    !Array.isArray(parsed) &&
+    parsed.bundle &&
+    typeof parsed.bundle === "object" &&
+    !Array.isArray(parsed.bundle) &&
+    !parsed.pack
+  ) {
+    const scopeHint =
+      parsed.scope === "shared_db" || parsed.scope === "individual"
+        ? parsed.scope
+        : null;
+    const ownerHint =
+      parsed.owner_user_id != null && parsed.owner_user_id !== ""
+        ? parsed.owner_user_id
+        : null;
+    const rawAssignTo =
+      typeof parsed.assign_to === "string"
+        ? parsed.assign_to.trim().toLowerCase()
+        : "";
+    const assignToHint =
+      rawAssignTo === "org" || rawAssignTo === "owner" || rawAssignTo === "none"
+        ? rawAssignTo
+        : null;
+    const expectedRevisionHint =
+      parsed.expected_revision != null && parsed.expected_revision !== ""
+        ? parsed.expected_revision
+        : null;
+    return {
+      bundle: parsed.bundle,
+      scope: scopeHint,
+      owner_user_id: ownerHint,
+      assign_to: assignToHint,
+      expected_revision: expectedRevisionHint,
+      isEnvelope: true,
+    };
+  }
+  return {
+    bundle: parsed,
+    scope: null,
+    owner_user_id: null,
+    assign_to: null,
+    expected_revision: null,
+    isEnvelope: false,
+  };
+}
+
+function formatBundlePreviewLines(res) {
+  const preview = (res && res.preview) || {};
+  const lines = [];
+  const packId = preview.pack_id || (res && res.pack && res.pack.id) || "";
+  const packName = preview.pack_name || preview.name || (res && res.pack && res.pack.name) || "";
+  if (packName || packId) {
+    lines.push(`Pack: ${packName || packId}${packName && packId ? ` (${packId})` : ""}`);
+  }
+  const action = preview.action || (preview.is_update ? "update" : "");
+  if (action) {
+    lines.push(`Operation: ${action}`);
+  }
+  const domainCount =
+    preview.domains_count ??
+    preview.domain_count ??
+    (Array.isArray(preview.domains) ? preview.domains.length : null);
+  const skillCount =
+    preview.skills_count ??
+    preview.skill_count ??
+    (Array.isArray(preview.skills) ? preview.skills.length : null);
+  const quizCount =
+    preview.quizzes_count ??
+    preview.quiz_count ??
+    (Array.isArray(preview.quizzes) ? preview.quizzes.length : null);
+  const entityBits = [];
+  if (domainCount != null) entityBits.push(`${domainCount} domain${domainCount === 1 ? "" : "s"}`);
+  if (skillCount != null) entityBits.push(`${skillCount} skill${skillCount === 1 ? "" : "s"}`);
+  if (quizCount != null) entityBits.push(`${quizCount} quiz${quizCount === 1 ? "" : "zes"}`);
+  if (entityBits.length > 0) {
+    lines.push(`Entities: ${entityBits.join(" · ")}`);
+  }
+  const currentRevision = preview.current_revision ?? preview.existing_revision;
+  if (currentRevision != null || preview.next_revision != null) {
+    const revText =
+      currentRevision != null && preview.next_revision != null
+        ? `Rev ${currentRevision} → Rev ${preview.next_revision}`
+        : preview.next_revision != null
+          ? `Next revision: ${preview.next_revision}`
+          : `Current revision: ${currentRevision}`;
+    lines.push(revText);
+  }
+  return lines;
+}
+
+function openBundleImportDialog({ dbPacks = [], initialPack = null, onImported } = {}) {
+  const existingById = new Map((dbPacks || []).map((p) => [String(p.id || ""), p]));
+
+  const scopeSelect = el(
+    "select",
+    { class: "metro-select", value: (initialPack && initialPack.scope) || "shared_db" },
+    [
+      el("option", { value: "shared_db", text: "Shared org pack (encrypted DB)" }),
+      el("option", { value: "individual", text: "Individual private track (single member)" }),
+    ]
+  );
+
+  const ownerInput = el("input", {
+    type: "number",
+    class: "metro-input",
+    min: "1",
+    step: "1",
+    placeholder: "Owner user ID (required for individual scope)",
+    value:
+      initialPack && initialPack.owner_user_id != null ? String(initialPack.owner_user_id) : "",
+  });
+  const ownerFieldGroup = el("div", { class: "field-group" }, [
+    el("label", { class: "field-label", text: "Owner User ID" }),
+    ownerInput,
+  ]);
+
+  const assignOrgCheckbox = el("input", {
+    type: "checkbox",
+    checked: true,
+  });
+  assignOrgCheckbox.checked = true;
+  const assignOrgFieldGroup = el("div", { class: "field-group" }, [
+    el("label", { class: "checkbox-row" }, [
+      assignOrgCheckbox,
+      el("span", { text: "Assign to entire organization on import" }),
+    ]),
+  ]);
+
+  const revisionInput = el("input", {
+    type: "number",
+    class: "metro-input",
+    min: "0",
+    step: "1",
+    placeholder: "Auto-filled when updating an existing DB pack",
+    value: initialPack && initialPack.revision != null ? String(initialPack.revision) : "",
+  });
+
+  const fileInput = el("input", {
+    type: "file",
+    class: "metro-input",
+    accept: ".json,application/json",
+  });
+
+  const jsonTextarea = el("textarea", {
+    class: "metro-textarea bundle-import-textarea",
+    rows: "8",
+    placeholder:
+      'Paste JSON bundle exported by builder/export_bundle.py (envelope or raw {"pack": {...}, "domains": [...], "skills": [...]})',
+  });
+
+  const previewWrap = el("div", { class: "slot-body", style: { padding: "8px 0 0" } });
+
+  const syncScopeFields = () => {
+    const isIndiv = scopeSelect.value === "individual";
+    ownerFieldGroup.hidden = !isIndiv;
+    assignOrgFieldGroup.hidden = isIndiv;
+    assignOrgCheckbox.disabled = isIndiv;
+  };
+  syncScopeFields();
+
+  openDialogModal({
+    eyebrow: "Encrypted Database Storage",
+    title: initialPack
+      ? `Update DB Pack: ${initialPack.name || initialPack.id}`
+      : "Import Curriculum Bundle",
+    renderBody: (body, close) => {
+      let validatedSignature = null;
+      let validatedBundle = null;
+      let scopeTouched = Boolean(initialPack);
+      let ownerTouched = Boolean(initialPack && initialPack.owner_user_id != null);
+      let assignOrgTouched = false;
+
+      const computeSignature = () =>
+        `${scopeSelect.value}|${ownerInput.value.trim()}|${revisionInput.value.trim()}|${jsonTextarea.value}`;
+
+      const importBtn = el("button", {
+        type: "button",
+        class: "metro-btn accent",
+        text: "Import Pack",
+        disabled: true,
+      });
+
+      const invalidatePreview = () => {
+        if (validatedSignature !== computeSignature()) {
+          importBtn.disabled = true;
+        }
+      };
+
+      const applyEnvelopeHints = (normalized, { force = false } = {}) => {
+        if (!normalized) return;
+        if (normalized.scope && (force || !scopeTouched)) {
+          scopeSelect.value = normalized.scope;
+          syncScopeFields();
+        }
+        if (
+          normalized.owner_user_id != null &&
+          (force || !ownerTouched || !ownerInput.value.trim())
+        ) {
+          ownerInput.value = String(normalized.owner_user_id);
+        }
+        if (
+          (normalized.assign_to === "org" || normalized.assign_to === "none") &&
+          (force || !assignOrgTouched)
+        ) {
+          assignOrgCheckbox.checked = normalized.assign_to === "org";
+        }
+        if (normalized.expected_revision != null && !revisionInput.value.trim()) {
+          revisionInput.value = String(normalized.expected_revision);
+        }
+        const pid =
+          normalized.bundle &&
+          normalized.bundle.pack &&
+          normalized.bundle.pack.id;
+        const match = pid ? existingById.get(String(pid)) : null;
+        if (match && match.revision != null && !revisionInput.value.trim()) {
+          revisionInput.value = String(match.revision);
+        }
+      };
+
+      scopeSelect.addEventListener("change", () => {
+        scopeTouched = true;
+        syncScopeFields();
+        invalidatePreview();
+      });
+      ownerInput.addEventListener("input", () => {
+        ownerTouched = true;
+        invalidatePreview();
+      });
+      assignOrgCheckbox.addEventListener("change", () => {
+        assignOrgTouched = true;
+      });
+      revisionInput.addEventListener("input", invalidatePreview);
+      jsonTextarea.addEventListener("input", () => {
+        const raw = jsonTextarea.value.trim();
+        if (raw) {
+          try {
+            const parsed = JSON.parse(raw);
+            const normalized = normalizeImportedBundle(parsed);
+            if (normalized.isEnvelope) {
+              applyEnvelopeHints(normalized, { force: false });
+            }
+          } catch {
+            // Leave JSON parse validation for Validate & Preview
+          }
+        }
+        invalidatePreview();
+      });
+
+      fileInput.addEventListener("change", async () => {
+        const file = fileInput.files && fileInput.files[0];
+        if (!file) return;
+        try {
+          const text = await file.text();
+          jsonTextarea.value = text;
+          validatedSignature = null;
+          validatedBundle = null;
+          importBtn.disabled = true;
+          clear(previewWrap);
+          // Apply envelope hints (scope, owner, assign_to, expected_revision) & match existing DB pack
+          try {
+            const parsed = JSON.parse(text);
+            const normalized = normalizeImportedBundle(parsed);
+            applyEnvelopeHints(normalized, { force: !initialPack });
+          } catch {
+            // Leave JSON parse validation for Validate & Preview
+          }
+          showToast(`Loaded "${file.name}". Click Validate & Preview to inspect.`);
+        } catch (err) {
+          showToast((err && err.message) || "Could not read selected file.", "error");
+        }
+      });
+
+      const renderPreviewResult = (res, conflictErr = null) => {
+        clear(previewWrap);
+        if (conflictErr) {
+          previewWrap.appendChild(
+            el("div", { class: "callout-banner warning" }, [
+              el("strong", {
+                text:
+                  conflictErr.status === 409
+                    ? "Revision conflict (409)"
+                    : "Import failed",
+              }),
+              el("span", {
+                class: "muted-copy",
+                text:
+                  conflictErr.status === 409
+                    ? `${conflictErr.message || "This pack was modified by another session."} Refresh DB packs and re-validate before importing.`
+                    : conflictErr.message || "Could not import curriculum bundle.",
+              }),
+            ])
+          );
+          return;
+        }
+        if (!res) return;
+
+        const isValid = Boolean(res.valid);
+        const errors = Array.isArray(res.errors) ? res.errors.filter(Boolean) : [];
+        const warnings = Array.isArray(res.warnings) ? res.warnings.filter(Boolean) : [];
+        const summaryLines = formatBundlePreviewLines(res);
+
+        previewWrap.appendChild(
+          el("div", { class: `callout-banner ${isValid ? "info" : "warning"}` }, [
+            el("strong", {
+              text: isValid
+                ? "Bundle validated — ready to import"
+                : `Validation found ${errors.length || 1} issue${errors.length === 1 ? "" : "s"}`,
+            }),
+            ...summaryLines.map((line) => el("div", { class: "muted-copy", text: line })),
+          ])
+        );
+
+        if (errors.length > 0) {
+          previewWrap.appendChild(
+            el("div", { class: "field-group" }, [
+              el("span", { class: "section-label", text: `Errors (${errors.length})` }),
+              el(
+                "ul",
+                { class: "criteria-ul form-error" },
+                errors.map((e) =>
+                  el("li", { text: typeof e === "string" ? e : e.message || JSON.stringify(e) })
+                )
+              ),
+            ])
+          );
+        }
+
+        if (warnings.length > 0) {
+          previewWrap.appendChild(
+            el("div", { class: "callout-banner warning" }, [
+              el("strong", { text: `Warnings (${warnings.length})` }),
+              el(
+                "ul",
+                { class: "criteria-ul" },
+                warnings.map((w) =>
+                  el("li", { text: typeof w === "string" ? w : w.message || JSON.stringify(w) })
+                )
+              ),
+            ])
+          );
+        }
+      };
+
+      const validateBtn = el("button", {
+        type: "button",
+        class: "metro-btn subtle",
+        text: "Validate & Preview",
+      });
+
+      validateBtn.addEventListener("click", async () => {
+        const raw = jsonTextarea.value.trim();
+        if (!raw) {
+          showToast("Paste or upload a curriculum bundle JSON first.", "error");
+          return;
+        }
+        let parsed = null;
+        try {
+          parsed = JSON.parse(raw);
+        } catch (parseErr) {
+          renderPreviewResult({
+            valid: false,
+            errors: [`Invalid JSON: ${parseErr.message}`],
+            warnings: [],
+          });
+          importBtn.disabled = true;
+          return;
+        }
+
+        const normalized = normalizeImportedBundle(parsed);
+        applyEnvelopeHints(normalized, { force: false });
+
+        const scope = scopeSelect.value;
+        const ownerRaw = ownerInput.value.trim();
+        if (scope === "individual" && !ownerRaw) {
+          showToast("Provide an Owner User ID for an individual private track.", "error");
+          return;
+        }
+
+        const assignTo =
+          scope === "shared_db"
+            ? assignOrgCheckbox.checked
+              ? "org"
+              : "none"
+            : "owner";
+
+        const revRaw = revisionInput.value.trim();
+        validateBtn.disabled = true;
+        validateBtn.textContent = "Validating…";
+        importBtn.disabled = true;
+        try {
+          const res = await importCurriculumBundle({
+            bundle: normalized.bundle,
+            scope,
+            ownerUserId: scope === "individual" ? Number(ownerRaw) : null,
+            assignTo,
+            commit: false,
+            expectedRevision: revRaw !== "" ? Number(revRaw) : null,
+          });
+          const previewCurrentRev =
+            res && res.preview
+              ? (res.preview.current_revision ?? res.preview.existing_revision)
+              : null;
+          if (previewCurrentRev != null && !revisionInput.value.trim()) {
+            revisionInput.value = String(previewCurrentRev);
+          }
+          renderPreviewResult(res);
+          if (res && res.valid) {
+            validatedBundle = normalized.bundle;
+            validatedSignature = computeSignature();
+            importBtn.disabled = false;
+          } else {
+            validatedBundle = null;
+            validatedSignature = null;
+            importBtn.disabled = true;
+          }
+        } catch (err) {
+          renderPreviewResult(null, err);
+          showToast((err && err.message) || "Validation failed.", "error");
+        } finally {
+          validateBtn.disabled = false;
+          validateBtn.textContent = "Validate & Preview";
+        }
+      });
+
+      importBtn.addEventListener("click", async () => {
+        if (importBtn.disabled || !validatedBundle || validatedSignature !== computeSignature()) {
+          showToast("Run Validate & Preview on the current bundle first.", "error");
+          return;
+        }
+        const scope = scopeSelect.value;
+        const ownerRaw = ownerInput.value.trim();
+        const revRaw = revisionInput.value.trim();
+        const assignTo =
+          scope === "shared_db"
+            ? assignOrgCheckbox.checked
+              ? "org"
+              : "none"
+            : "owner";
+        importBtn.disabled = true;
+        importBtn.textContent = "Importing…";
+        try {
+          const res = await importCurriculumBundle({
+            bundle: validatedBundle,
+            scope,
+            ownerUserId: scope === "individual" ? Number(ownerRaw) : null,
+            assignTo,
+            commit: true,
+            expectedRevision: revRaw !== "" ? Number(revRaw) : null,
+          });
+          if (res && res.committed === false) {
+            renderPreviewResult(res);
+            showToast("Bundle could not be committed; review validation errors.", "error");
+            return;
+          }
+          const packLabel =
+            (res && res.pack && (res.pack.name || res.pack.id)) ||
+            (validatedBundle && validatedBundle.pack && validatedBundle.pack.id) ||
+            "pack";
+          const revSuffix = res && res.revision != null ? ` (rev ${res.revision})` : "";
+          showToast(`Imported "${packLabel}"${revSuffix}.`);
+          close();
+          if (typeof onImported === "function") await onImported();
+        } catch (err) {
+          renderPreviewResult(null, err);
+          showToast(
+            err && err.status === 409
+              ? "Revision conflict (409): pack was updated elsewhere."
+              : (err && err.message) || "Could not import pack.",
+            "error"
+          );
+          importBtn.textContent = "Import Pack";
+          importBtn.disabled = false;
+        }
+      });
+
+      body.appendChild(
+        el("div", { class: "form-grid" }, [
+          el("div", { class: "field-group" }, [
+            el("label", { class: "field-label", text: "Pack Scope" }),
+            scopeSelect,
+          ]),
+          ownerFieldGroup,
+          el("div", { class: "field-group" }, [
+            el("label", { class: "field-label", text: "Expected Revision (for updates)" }),
+            revisionInput,
+          ]),
+        ])
+      );
+
+      body.appendChild(assignOrgFieldGroup);
+
+      body.appendChild(
+        el("div", { class: "field-group" }, [
+          el("label", { class: "field-label", text: "Upload .json bundle file" }),
+          fileInput,
+        ])
+      );
+
+      body.appendChild(
+        el("div", { class: "field-group" }, [
+          el("label", { class: "field-label", text: "Bundle JSON" }),
+          jsonTextarea,
+        ])
+      );
+
+      body.appendChild(
+        el("div", { class: "card-actions-row" }, [
+          validateBtn,
+          importBtn,
+          el("button", {
+            type: "button",
+            class: "metro-btn subtle",
+            text: "Cancel",
+            onClick: close,
+          }),
+        ])
+      );
+
+      body.appendChild(previewWrap);
+    },
+  });
+}
+
+export function renderDbPacksSection({ dbPacks = [], onRefresh } = {}) {
+  const list = Array.isArray(dbPacks) ? dbPacks : [];
+  const listBody = el("div", { class: "slot-body" });
+
+  if (list.length === 0) {
+    listBody.appendChild(
+      el("p", {
+        class: "muted-copy",
+        text: "No encrypted database packs stored yet. Import a JSON bundle exported by WorkCurriculumBuilder or tailor a skill from a team member’s profile to create a private individual track.",
+      })
+    );
+  } else {
+    for (const pack of list) {
+      const isIndiv = pack.scope === "individual" || Boolean(pack.is_individual);
+      const rev = pack.revision != null ? pack.revision : 1;
+      const metaBits = [pack.id || "db-pack"];
+      if (pack.version) metaBits.push(`v${pack.version}`);
+      if (pack.domain_count != null) {
+        metaBits.push(`${pack.domain_count} domain${pack.domain_count === 1 ? "" : "s"}`);
+      }
+      if (pack.skill_count != null) {
+        metaBits.push(`${pack.skill_count} skill${pack.skill_count === 1 ? "" : "s"}`);
+      }
+      if (isIndiv) {
+        metaBits.push(
+          pack.owner_name
+            ? `Owner: ${pack.owner_name}`
+            : pack.owner_user_id != null
+              ? `Owner #${pack.owner_user_id}`
+              : "Individual track"
+        );
+      }
+      if (pack.updated_at) {
+        metaBits.push(`Updated ${formatDate(pack.updated_at)}`);
+      }
+
+      const updateBtn = el("button", {
+        type: "button",
+        class: "metro-btn subtle sm",
+        text: "Update bundle",
+        onClick: () =>
+          openBundleImportDialog({
+            dbPacks: list,
+            initialPack: pack,
+            onImported: onRefresh,
+          }),
+      });
+
+      listBody.appendChild(
+        el("div", { class: "metro-list-item pack-card-wrap" }, [
+          el("div", { class: "pack-card-header" }, [
+            el("div", { style: { flex: "1 1 260px" } }, [
+              el("div", { class: "chip-list", style: { alignItems: "center" } }, [
+                el("strong", { text: pack.name || pack.id }),
+                isIndiv
+                  ? buildPrivateTrackChip({ label: "Individual" })
+                  : el("span", { class: "badge accent", text: "Shared DB" }),
+                el("span", { class: "badge subtle tabular", text: `Rev ${rev}` }),
+                pack.disabled ? el("span", { class: "badge subtle", text: "Disabled" }) : null,
+              ]),
+              el("div", { class: "muted-copy", text: metaBits.join(" · ") }),
+              pack.description
+                ? el("div", { class: "muted-copy", text: pack.description })
+                : null,
+            ]),
+            el("div", { class: "pack-actions-bar" }, [updateBtn]),
+          ]),
+        ])
+      );
+    }
+  }
+
+  return el("div", { class: "metro-slot" }, [
+    el("div", { class: "slot-header" }, [
+      el("div", { class: "slot-title-group" }, [
+        el("span", { class: "eyebrow", text: "Encrypted Database Storage" }),
+        el("h3", { class: "slot-title", text: "Encrypted DB Packs & Bundle Import" }),
+      ]),
+      el("div", { class: "card-actions-row" }, [
+        el("button", {
+          type: "button",
+          class: "metro-btn accent sm",
+          text: "+ Import Bundle",
+          onClick: () => openBundleImportDialog({ dbPacks: list, onImported: onRefresh }),
         }),
       ]),
     ]),

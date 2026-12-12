@@ -2,23 +2,25 @@
  * WorkCurriculum — Domain, Skill Detail & Capability-Driven Sign-Off Modals
  */
 
-import { createBadgeSvg, formatBadgeTitle } from "../badges.js?v=43";
-import { printProficiencyScale } from "../print.js?v=43";
-import { apiFetch } from "./api.js?v=43";
+import { createBadgeSvg, formatBadgeTitle } from "../badges.js?v=44";
+import { printProficiencyScale } from "../print.js?v=44";
+import { apiFetch, cloneSkillToIndividual } from "./api.js?v=44";
 import {
   LEVELS_ALL,
   SKILL_TYPE_CHIP_LABELS,
   formatAuthorityLabel,
   formatCoversLevels,
   formatDate,
+  formatExperienceLevel,
   formatLevel,
   formatModalityLabel,
   halfStepGuideFor,
+  isIndividualTrack,
   isSafeHttpsUrl,
   tierFallbackLabel,
-} from "./constants.js?v=43";
-import { renderHomeView, showShineToast, toggleActiveSkill } from "./home-view.js?v=43";
-import { openQuizModal } from "./quiz-modal.js?v=43";
+} from "./constants.js?v=44";
+import { renderHomeView, showShineToast, toggleActiveSkill } from "./home-view.js?v=44";
+import { openQuizModal } from "./quiz-modal.js?v=44";
 import {
   appHooks,
   appState,
@@ -27,9 +29,10 @@ import {
   getSkillById,
   isViewingOwnLearnerState,
   userDisplayName,
-} from "./state.js?v=43";
+} from "./state.js?v=44";
 import {
   buildCalmCheckTip,
+  buildPrivateTrackChip,
   clear,
   closeModal,
   el,
@@ -37,7 +40,7 @@ import {
   openDialogModal,
   openModal,
   showToast,
-} from "./ui-kit.js?v=43";
+} from "./ui-kit.js?v=44";
 
 function approverRelationLabel(relation) {
   const rel = String(relation || "").toLowerCase();
@@ -93,6 +96,10 @@ export function openDomainModal(domainId) {
 
       if (domain.description) {
         body.appendChild(el("p", { class: "muted-copy", text: domain.description }));
+      }
+
+      if (isIndividualTrack(domain)) {
+        body.appendChild(el("div", { class: "chip-list" }, [buildPrivateTrackChip()]));
       }
 
       if (!domain.unlocked) {
@@ -275,6 +282,10 @@ export function openSkillModal(skillId) {
         })()
       : null;
 
+  const isWorkActivity = skill.skill_type === "work_activity";
+  const isIndividual = isIndividualTrack(skill);
+  const effLevel = Number(skill.effective_level || 0);
+
   body.appendChild(
     el("div", { class: "skill-card-top" }, [
       el("div", { class: "skill-modal-summary-row" }, [
@@ -284,6 +295,13 @@ export function openSkillModal(skillId) {
           el("div", { class: "chip-list", style: { marginTop: "8px" } }, [
             SKILL_TYPE_CHIP_LABELS[skill.skill_type]
               ? el("span", { class: "badge", text: SKILL_TYPE_CHIP_LABELS[skill.skill_type] })
+              : null,
+            isIndividual ? buildPrivateTrackChip() : null,
+            isWorkActivity && effLevel === 2.5
+              ? el("span", { class: "badge info", text: "With review" })
+              : null,
+            skill.peer_mentorable === false
+              ? el("span", { class: "badge subtle", text: "Manager sign-off only" })
               : null,
             skill.is_overridden ? el("span", { class: "badge info", text: "Customized" }) : null,
           ]),
@@ -393,6 +411,58 @@ export function openSkillModal(skillId) {
 
   body.appendChild(actionRow);
 
+  // Applied Work Contexts (EPA work_context[] surfaced from 2.0 onward)
+  const workContexts = Array.isArray(skill.work_context)
+    ? skill.work_context.map((item) => String(item || "").trim()).filter(Boolean)
+    : [];
+  if (workContexts.length > 0) {
+    const isContextActive = effLevel >= 2.0 || Boolean(skill.work_context_active);
+    if (isContextActive) {
+      let statusPillText = "Cleared for supervised work (2.0+)";
+      let statusPillCls = "badge accent";
+      if (effLevel >= 3.0) {
+        statusPillText = "Entrusted (3.0+)";
+        statusPillCls = "badge success";
+      } else if (effLevel === 2.5) {
+        statusPillText = "With review (2.5)";
+        statusPillCls = "badge info";
+      }
+      body.appendChild(
+        el("div", { class: "work-context-card" }, [
+          el("div", { class: "work-context-card-head" }, [
+            el("span", { class: "section-label", text: "Applied Work Contexts" }),
+            el("span", { class: statusPillCls, text: statusPillText }),
+          ]),
+          el(
+            "ul",
+            { class: "criteria-ul work-context-list" },
+            workContexts.map((ctx) => el("li", { text: ctx }))
+          ),
+        ])
+      );
+    } else {
+      body.appendChild(
+        el("div", { class: "work-context-locked-callout" }, [
+          el("div", {
+            class: "muted-copy work-context-locked-label",
+            text: "Supervised work contexts unlock at 2.0 Foundations",
+          }),
+          el("details", { class: "work-context-preview-details" }, [
+            el("summary", {
+              class: "work-context-preview-summary",
+              text: `Preview applied work contexts (${workContexts.length})`,
+            }),
+            el(
+              "ul",
+              { class: "criteria-ul work-context-list" },
+              workContexts.map((ctx) => el("li", { text: ctx }))
+            ),
+          ]),
+        ])
+      );
+    }
+  }
+
   // Prerequisites & Downstream Unlocks
   const downstream = getDownstreamUnlocks(skill.id);
   const prereqChips = el("div", { class: "chip-list" });
@@ -501,8 +571,16 @@ export function openSkillModal(skillId) {
       if (!res || typeof res !== "object" || !res.title) continue;
       const typeKey = String(res.type || "").toLowerCase();
       const modalityLabel = formatModalityLabel(typeKey);
-      const modalityClass = ["book", "video", "guide", "interactive", "runbook", "sandbox"].includes(typeKey)
-        ? `resource-modality-pill modality-${typeKey}`
+      const modalityClass = [
+        "book",
+        "video",
+        "guide",
+        "interactive",
+        "runbook",
+        "sandbox",
+        "internal",
+      ].includes(typeKey)
+        ? `resource-modality-pill modality-${typeKey} resource-badge-${typeKey}`
         : "resource-modality-pill";
 
       const titleNode = isSafeHttpsUrl(res.url)
@@ -519,6 +597,10 @@ export function openSkillModal(skillId) {
           });
 
       const metaChips = el("div", { class: "resource-meta-chips" });
+      const expLabel = formatExperienceLevel(res.experience_level);
+      if (expLabel) {
+        metaChips.appendChild(el("span", { class: "resource-meta-chip resource-exp-chip", text: expLabel }));
+      }
       if (res.duration_or_scope) {
         metaChips.appendChild(el("span", { class: "resource-meta-chip", text: res.duration_or_scope }));
       }
@@ -602,10 +684,75 @@ export function openSkillModal(skillId) {
 
   body.appendChild(
     el("div", { class: "field-group" }, [
-      el("span", { class: "section-label", text: "Sign-off history" }),
+      el("div", { class: "section-header-inline" }, [
+        el("span", { class: "section-label", text: "Sign-off history" }),
+        skill.rubric_changed === true
+          ? el("span", { class: "badge info", text: "Rubric updated since last endorsement" })
+          : null,
+      ]),
       historyList,
     ])
   );
+
+  // Unobtrusive manager/admin footer action: Tailor a shared skill into a private individual track
+  const isSelf = canPinSelf;
+  const canTailorForMember =
+    !isSelf &&
+    !isIndividual &&
+    Boolean(
+      viewer.is_super_admin ||
+        (skill.approval &&
+          skill.approval.viewer_can_approve &&
+          Number(skill.approval.viewer_max_level) >= 4.0)
+    ) &&
+    state.learner &&
+    state.learner.id != null;
+
+  if (canTailorForMember) {
+    const tailorBtn = el("button", {
+      type: "button",
+      class: "metro-btn subtle sm",
+      text: `Tailor for ${learnerName}`,
+    });
+    tailorBtn.addEventListener("click", async () => {
+      if (tailorBtn.disabled) return;
+      tailorBtn.disabled = true;
+      tailorBtn.textContent = "Creating private track…";
+      try {
+        const res = await cloneSkillToIndividual({
+          owner_user_id: state.learner.id,
+          source_skill_id: skill.id,
+        });
+        await appHooks.refreshLearnerState();
+        if (appState.view === "home") {
+          renderHomeView();
+        } else if (appState.view === "tree" && appState.treeController) {
+          appHooks.renderTreeView();
+        }
+        showToast(`Created a private track skill for ${learnerName}.`);
+        const clonedId = res && res.skill && res.skill.id;
+        if (clonedId && getSkillById(clonedId)) {
+          openSkillModal(clonedId);
+        } else {
+          openSkillModal(skill.id);
+        }
+      } catch (err) {
+        tailorBtn.disabled = false;
+        tailorBtn.textContent = `Tailor for ${learnerName}`;
+        showToast((err && err.message) || "Could not create private skill track.", "error");
+      }
+    });
+
+    body.appendChild(
+      el("div", { class: "skill-modal-footer" }, [
+        el("span", {
+          class: "muted-copy",
+          text: "Need a role-specific version?",
+        }),
+        tailorBtn,
+      ])
+    );
+  }
 
   openModal("skillModalBackdrop");
 }
@@ -788,7 +935,7 @@ export function openSignoffModal(skillId) {
           badge_icon: updatedSkill?.badge_icon,
         },
         `Advanced (4.0): ${skill.name}`,
-        firstPeerMentor
+        firstPeerMentor && skill.peer_mentorable !== false
           ? "Peer Mentor unlocked. You can now sign off peers up to 3.0."
           : "Recorded at 4.0."
       );
@@ -802,7 +949,7 @@ export function openSignoffModal(skillId) {
           domain_icon: updatedDomain?.icon,
           badge_icon: updatedSkill?.badge_icon,
         },
-        `Proficient (3.0): ${skill.name}`,
+        `${isWorkSkill ? "Entrusted" : "Proficient"} (3.0): ${skill.name}`,
         `Recorded at ${formatLevel(newLevel)}.`
       );
     } else if (newlyPreview) {
@@ -816,7 +963,9 @@ export function openSignoffModal(skillId) {
           badge_icon: updatedSkill?.badge_icon,
         },
         `Foundations (2.0): ${skill.name}`,
-        "Next: demonstrate it independently for Proficient (3.0)."
+        isWorkSkill
+          ? "Cleared for supervised work. Next: Entrusted (3.0)."
+          : "Next: demonstrate it independently for Proficient (3.0)."
       );
     } else {
       showToast(`${skill.name} recorded at ${formatLevel(newLevel)}.`);
@@ -907,10 +1056,14 @@ export function openSignoffModal(skillId) {
     const existingPending = freshSkill.approval && freshSkill.approval.pending_request;
 
     // Header context line: Name · currently X.X
+    const currentStatusNote =
+      isWorkSkill && Number(freshSkill.effective_level || 0) === 2.5 ? " · With review" : "";
     body.appendChild(
       el("div", { class: "signoff-subject-meta muted-copy tabular" }, [
         el("strong", { text: learnerName }),
-        document.createTextNode(` · currently ${formatLevel(freshSkill.effective_level)}`),
+        document.createTextNode(
+          ` · currently ${formatLevel(freshSkill.effective_level)}${currentStatusNote}`
+        ),
       ])
     );
 
@@ -1108,7 +1261,12 @@ export function openSignoffModal(skillId) {
     );
     body.appendChild(
       el("div", { class: "field-group" }, [
-        el("span", { class: "field-label", text: "Signing" }),
+        el("div", { class: "section-header-inline" }, [
+          el("span", { class: "field-label", text: "Signing" }),
+          skill.peer_mentorable === false
+            ? el("span", { class: "badge subtle", text: "Manager sign-off only" })
+            : null,
+        ]),
         approverGrid,
       ])
     );

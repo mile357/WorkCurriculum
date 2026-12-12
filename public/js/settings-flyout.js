@@ -9,19 +9,66 @@ import {
   getEffectiveThemeAccent,
   getEffectiveThemeMode,
   getThemeAccents,
-} from "../theme-engine.js?v=43";
-import { apiFetch } from "./api.js?v=43";
+} from "../theme-engine.js?v=44";
+import { apiFetch } from "./api.js?v=44";
 import {
   appHooks,
   appState,
   isSuperAdmin,
   registerSessionResetHook,
   userDisplayName,
-} from "./state.js?v=43";
-import { openHelpModal, openTourModal } from "./tour-and-help.js?v=43";
-import { clear, el, showToast } from "./ui-kit.js?v=43";
+} from "./state.js?v=44";
+import { openHelpModal, openTourModal } from "./tour-and-help.js?v=44";
+import { clear, el, showToast } from "./ui-kit.js?v=44";
 
-let totpSetupState = null; // { secret, otpauth_uri, recovery_codes? } | null
+let totpSetupState = null; // { secret, otpauth_uri, qr_rows?, recovery_codes? } | null
+
+function buildTotpQrSvg(qrRows) {
+  if (!Array.isArray(qrRows) || qrRows.length === 0) return null;
+  const n = qrRows.length;
+  const quiet = 4;
+  const total = n + quiet * 2;
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("viewBox", `0 0 ${total} ${total}`);
+  svg.setAttribute("width", "184");
+  svg.setAttribute("height", "184");
+  svg.setAttribute("shape-rendering", "crispEdges");
+  svg.setAttribute("role", "img");
+  svg.setAttribute("aria-label", "QR code to scan with your authenticator app");
+  svg.setAttribute("class", "totp-qr-svg");
+
+  const bg = document.createElementNS(ns, "rect");
+  bg.setAttribute("x", "0");
+  bg.setAttribute("y", "0");
+  bg.setAttribute("width", String(total));
+  bg.setAttribute("height", String(total));
+  bg.setAttribute("fill", "#ffffff");
+  svg.appendChild(bg);
+
+  const segs = [];
+  for (let r = 0; r < n; r += 1) {
+    const row = String(qrRows[r] || "");
+    let c = 0;
+    while (c < row.length) {
+      if (row[c] === "1") {
+        let run = 1;
+        while (c + run < row.length && row[c + run] === "1") {
+          run += 1;
+        }
+        segs.push(`M${c + quiet} ${r + quiet}h${run}v1h-${run}z`);
+        c += run;
+      } else {
+        c += 1;
+      }
+    }
+  }
+  const path = document.createElementNS(ns, "path");
+  path.setAttribute("d", segs.join(""));
+  path.setAttribute("fill", "#111111");
+  svg.appendChild(path);
+  return svg;
+}
 
 async function copyToClipboard(text, label) {
   try {
@@ -164,6 +211,7 @@ function buildAccountSecuritySection() {
                 totpSetupState = {
                   secret: res.secret || res.base32_secret || "",
                   otpauth_uri: res.otpauth_uri || res.uri || "",
+                  qr_rows: Array.isArray(res.qr_rows) ? res.qr_rows : null,
                   recovery_codes: null,
                 };
                 renderSettingsFlyout();
@@ -256,6 +304,7 @@ function buildAccountSecuritySection() {
               totpSetupState = {
                 secret: "",
                 otpauth_uri: "",
+                qr_rows: null,
                 recovery_codes: Array.isArray(res.recovery_codes) ? res.recovery_codes : [],
               };
               showToast("Two-factor authentication enabled.");
@@ -272,41 +321,58 @@ function buildAccountSecuritySection() {
           el("p", {
             class: "muted-copy",
             style: { fontSize: "12px" },
-            text: "Add this setup key to your authenticator app (Microsoft Authenticator, 1Password, Authy, etc.), then enter the 6-digit code below.",
+            text: "Scan this QR code in Microsoft Authenticator, 1Password, or another authenticator app, then enter the 6-digit code below.",
           }),
-          el("div", { class: "field-group" }, [
-            el("span", { class: "field-label", text: "Setup key (Base32)" }),
-            el("div", { class: "totp-copy-row" }, [
-              el("code", { class: "totp-secret-code tabular", text: totpSetupState.secret }),
-              el("button", {
-                type: "button",
-                class: "metro-btn subtle sm",
-                text: "Copy",
-                onClick: () => copyToClipboard(totpSetupState.secret, "setup key"),
-              }),
-            ]),
-          ]),
-          totpSetupState.otpauth_uri
-            ? el("div", { class: "field-group" }, [
-                el("span", { class: "field-label", text: "otpauth:// URI" }),
-                el("div", { class: "totp-copy-row" }, [
-                  el("input", {
-                    type: "text",
-                    class: "metro-input",
-                    style: { fontSize: "11.5px" },
-                    value: totpSetupState.otpauth_uri,
-                    readonly: true,
-                    "aria-label": "otpauth URI",
-                  }),
-                  el("button", {
-                    type: "button",
-                    class: "metro-btn subtle sm",
-                    text: "Copy",
-                    onClick: () => copyToClipboard(totpSetupState.otpauth_uri, "otpauth URI"),
-                  }),
-                ]),
+          totpSetupState.qr_rows && totpSetupState.qr_rows.length
+            ? el("div", { class: "totp-qr-wrap" }, [
+                el("div", { class: "totp-qr-frame" }, [buildTotpQrSvg(totpSetupState.qr_rows)]),
               ])
             : null,
+          el(
+            "details",
+            {
+              class: "flyout-disclosure",
+              open: !(totpSetupState.qr_rows && totpSetupState.qr_rows.length),
+            },
+            [
+              el("summary", { text: "Can't scan? Enter setup key manually" }),
+              el("div", { class: "totp-manual-body" }, [
+                el("div", { class: "field-group" }, [
+                  el("span", { class: "field-label", text: "Setup key (Base32)" }),
+                  el("div", { class: "totp-copy-row" }, [
+                    el("code", { class: "totp-secret-code tabular", text: totpSetupState.secret }),
+                    el("button", {
+                      type: "button",
+                      class: "metro-btn subtle sm",
+                      text: "Copy",
+                      onClick: () => copyToClipboard(totpSetupState.secret, "setup key"),
+                    }),
+                  ]),
+                ]),
+                totpSetupState.otpauth_uri
+                  ? el("div", { class: "field-group" }, [
+                      el("span", { class: "field-label", text: "otpauth:// URI" }),
+                      el("div", { class: "totp-copy-row" }, [
+                        el("input", {
+                          type: "text",
+                          class: "metro-input",
+                          style: { fontSize: "11.5px" },
+                          value: totpSetupState.otpauth_uri,
+                          readonly: true,
+                          "aria-label": "otpauth URI",
+                        }),
+                        el("button", {
+                          type: "button",
+                          class: "metro-btn subtle sm",
+                          text: "Copy",
+                          onClick: () => copyToClipboard(totpSetupState.otpauth_uri, "otpauth URI"),
+                        }),
+                      ]),
+                    ])
+                  : null,
+              ]),
+            ]
+          ),
           el("div", { class: "field-group" }, [
             el("label", { class: "field-label", for: "totpVerifyCodeInput", text: "Verify 6-digit code" }),
             codeInput,
@@ -683,6 +749,7 @@ export async function openSettingsFlyout({ openTotpSetup = false } = {}) {
       totpSetupState = {
         secret: res.secret || res.base32_secret || "",
         otpauth_uri: res.otpauth_uri || res.uri || "",
+        qr_rows: Array.isArray(res.qr_rows) ? res.qr_rows : null,
         recovery_codes: null,
       };
     } catch (err) {

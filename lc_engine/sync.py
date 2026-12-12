@@ -1114,6 +1114,9 @@ def apply_github_sync(
                     ),
                 )
 
+        from lc_engine import perf_cache
+
+        perf_cache.bump_catalog(conn)
         return {
             "pack_id": pack_id,
             "applied_clean": applied_clean,
@@ -1645,6 +1648,9 @@ def install_packs_from_session(
                 }
             )
 
+        from lc_engine import perf_cache
+
+        perf_cache.bump_catalog(conn)
         return {
             "ok": True,
             "installed": installed_results,
@@ -1726,6 +1732,9 @@ def remove_pack(
                 conn.execute("DELETE FROM pack_sources WHERE pack_id = ?", (tid,))
                 conn.execute("DELETE FROM pack_settings WHERE pack_id = ?", (tid,))
 
+    from lc_engine import perf_cache
+
+    perf_cache.bump_catalog(conn)
     return {
         "ok": True,
         "pack_id": pid,

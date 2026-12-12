@@ -31,7 +31,7 @@ from lc_engine.crypto import (
     resolve_db_key_file,
 )
 
-LATEST_VERSION = 3
+LATEST_VERSION = 4
 
 # Keys that only ever fed the retired XP / Character Level / Rank celebration engine
 # (plus the 24h "Celebrate" replay record, retired with it).
@@ -480,10 +480,74 @@ def _migration_v3(conn: sqlite3.Connection) -> None:
     _ensure_v3_support_tables_and_indexes(conn)
 
 
+def _migration_v4(conn: sqlite3.Connection) -> None:
+    """Milestone 4: endorsements.skill_hash + encrypted DB-stored packs and assignments."""
+    if _table_exists(conn, "endorsements"):
+        end_cols = _column_names(conn, "endorsements")
+        if "skill_hash" not in end_cols:
+            conn.execute("ALTER TABLE endorsements ADD COLUMN skill_hash TEXT DEFAULT NULL")
+
+    statements = [
+        """
+        CREATE TABLE IF NOT EXISTS db_packs (
+          pack_id TEXT PRIMARY KEY,
+          scope TEXT NOT NULL CHECK(scope IN ('shared_db', 'individual')),
+          owner_user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+          name TEXT NOT NULL,
+          version TEXT NOT NULL DEFAULT '1.0.0',
+          description TEXT NOT NULL DEFAULT '',
+          tree_id TEXT NOT NULL,
+          tree_name TEXT NOT NULL,
+          tree_description TEXT NOT NULL DEFAULT '',
+          ring_titles_json TEXT NOT NULL DEFAULT '{}',
+          ring_horizon_label TEXT NOT NULL DEFAULT '',
+          metadata_json TEXT NOT NULL DEFAULT '{}',
+          revision INTEGER NOT NULL DEFAULT 1,
+          disabled INTEGER NOT NULL DEFAULT 0 CHECK(disabled IN (0, 1)),
+          created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+          updated_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS db_pack_entities (
+          pack_id TEXT NOT NULL REFERENCES db_packs(pack_id) ON DELETE CASCADE,
+          entity_type TEXT NOT NULL CHECK(entity_type IN ('domain', 'skill', 'quiz', 'icon')),
+          entity_id TEXT NOT NULL,
+          payload_json TEXT NOT NULL,
+          content_hash TEXT NOT NULL,
+          disabled INTEGER NOT NULL DEFAULT 0 CHECK(disabled IN (0, 1)),
+          updated_at TEXT NOT NULL,
+          PRIMARY KEY (pack_id, entity_type, entity_id)
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS curriculum_assignments (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          pack_id TEXT NOT NULL REFERENCES db_packs(pack_id) ON DELETE CASCADE,
+          target_type TEXT NOT NULL CHECK(target_type IN ('org', 'user', 'subtree')),
+          target_user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+          assigned_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+          created_at TEXT NOT NULL,
+          revoked_at TEXT DEFAULT NULL
+        )
+        """,
+        "CREATE INDEX IF NOT EXISTS idx_db_packs_owner ON db_packs(owner_user_id)",
+        "CREATE INDEX IF NOT EXISTS idx_db_packs_scope ON db_packs(scope)",
+        "CREATE INDEX IF NOT EXISTS idx_db_pack_entities_pack ON db_pack_entities(pack_id)",
+        "CREATE INDEX IF NOT EXISTS idx_curriculum_assignments_pack ON curriculum_assignments(pack_id)",
+        "CREATE INDEX IF NOT EXISTS idx_curriculum_assignments_target_user ON curriculum_assignments(target_user_id)",
+    ]
+    for stmt in statements:
+        conn.execute(stmt)
+
+
 MIGRATIONS: List[Tuple[int, Callable[[sqlite3.Connection], None]]] = [
     (1, _migration_v1),
     (2, _migration_v2),
     (3, _migration_v3),
+    (4, _migration_v4),
 ]
 
 

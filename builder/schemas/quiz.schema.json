@@ -1,0 +1,96 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://workcurriculum.local/schemas/quiz.schema.json",
+  "title": "WorkCurriculum Knowledge Check (quiz.json v2)",
+  "description": "Objective, criterion-referenced Level 2.0 knowledge check strictly capped at max_level <= 2.0.",
+  "type": "object",
+  "required": ["schema_version", "domain_id", "title", "max_level", "skill_checks"],
+  "properties": {
+    "schema_version": {
+      "const": 2
+    },
+    "domain_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "title": {
+      "type": "string",
+      "minLength": 1
+    },
+    "description": {
+      "type": "string"
+    },
+    "max_level": {
+      "type": "number",
+      "enum": [0.5, 1.0, 1.5, 2.0],
+      "description": "Strict Level 2.0 ceiling. Knowledge checks never grant 3.0 or 4.0."
+    },
+    "partial_coverage": {
+      "type": "boolean",
+      "default": false,
+      "description": "When true, quiz may cover a subset of domain skills (>= 1) instead of 100%, while still enforcing full 2.0 criterion coverage per covered skill."
+    },
+    "skill_checks": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["skill_id", "questions"],
+        "properties": {
+          "skill_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "questions": {
+            "type": "array",
+            "minItems": 3,
+            "maxItems": 4,
+            "items": {
+              "type": "object",
+              "required": ["id", "criterion_index", "prompt", "options", "explanation"],
+              "properties": {
+                "id": { "type": "string", "minLength": 1 },
+                "criterion_index": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "description": "0-based index into skill.scale['2.0'].criteria."
+                },
+                "critical_safety": {
+                  "type": "boolean",
+                  "default": false,
+                  "description": "When true, missing this item caps that skill's check result at 1.0 and flags safety/risk review."
+                },
+                "prompt": { "type": "string", "minLength": 1 },
+                "options": {
+                  "type": "array",
+                  "minItems": 4,
+                  "maxItems": 5,
+                  "description": "3-4 non-unsure options (exactly 1 correct: true) plus exactly 1 is_unsure: true option.",
+                  "items": {
+                    "type": "object",
+                    "required": ["id", "label", "correct"],
+                    "properties": {
+                      "id": { "type": "string", "minLength": 1 },
+                      "label": { "type": "string", "minLength": 1 },
+                      "correct": { "type": "boolean" },
+                      "is_unsure": { "type": "boolean" }
+                    },
+                    "additionalProperties": false
+                  }
+                },
+                "explanation": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "Concise 1-sentence formative explanation shown after answering."
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        },
+        "additionalProperties": false
+      }
+    }
+  },
+  "additionalProperties": true
+}

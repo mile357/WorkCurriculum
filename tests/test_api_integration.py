@@ -19,7 +19,7 @@ from typing import Any, Dict, Optional, Tuple
 from unittest import mock
 
 import server
-from lc_engine import auth, crypto, db
+from lc_engine import auth, crypto, db, migrations
 from lc_engine.identity import local, throttle
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
@@ -110,6 +110,20 @@ class TestApiIntegration(unittest.TestCase):
     def _client(self) -> _HttpSession:
         return _HttpSession("127.0.0.1", self.port)
 
+    def _bootstrap(self, client: _HttpSession) -> dict:
+        st, _, res = client.request(
+            "POST",
+            "/api/auth/bootstrap",
+            {
+                "setup_token": "test-setup-token-123",
+                "display_name": "Org Admin",
+                "username": "orgadmin",
+                "password": "org admin passphrase",
+            },
+        )
+        self.assertEqual(st, 201)
+        return res
+
     def test_csp_cache_control_asset_versions_and_themes(self) -> None:
         client = self._client()
 
@@ -131,7 +145,7 @@ class TestApiIntegration(unittest.TestCase):
         m_ver = re.search(r'ASSET_VERSION\s*=\s*"(\d+)"', theme_engine_js)
         self.assertIsNotNone(m_ver)
         ver = m_ver.group(1)
-        self.assertEqual(ver, "43")
+        self.assertEqual(ver, "44")
         self.assertIn(f'/theme-boot.js?v={ver}', html)
         self.assertIn(f'/styles.css?v={ver}', html)
         self.assertIn(f'/tree.css?v={ver}', html)
@@ -634,7 +648,7 @@ class TestApiIntegration(unittest.TestCase):
                     self.assertIn("backup-manifest.json", zf.namelist())
                     manifest = json.loads(zf.read("backup-manifest.json").decode("utf-8"))
                     self.assertTrue(manifest["encrypted"])
-                    self.assertEqual(manifest["schema_version"], 3)
+                    self.assertEqual(manifest["schema_version"], migrations.LATEST_VERSION)
                     out_db = enc_root / "downloaded_backup.db"
                     out_db.write_bytes(zf.read("workcurriculum.db"))
 
@@ -645,7 +659,7 @@ class TestApiIntegration(unittest.TestCase):
                 # Opens cleanly with backup key
                 bconn = crypto.open_sqlcipher_connection(out_db, crypto.load_raw_key_hex(backup_key))
                 try:
-                    self.assertEqual(bconn.execute("PRAGMA user_version").fetchone()[0], 3)
+                    self.assertEqual(bconn.execute("PRAGMA user_version").fetchone()[0], migrations.LATEST_VERSION)
                     names = {r[0] for r in bconn.execute("SELECT display_name FROM users").fetchall()}
                     self.assertEqual(names, {"Encrypted Admin"})
                 finally:
@@ -654,6 +668,153 @@ class TestApiIntegration(unittest.TestCase):
                 enc_httpd.shutdown()
                 enc_httpd.server_close()
                 enc_conn.close()
+
+    def test_m4_db_packs_import_and_clone_http_flow(self) -> None:
+        admin_cli = self._client()
+        self._bootstrap(admin_cli)
+
+        # Create manager + two direct reports
+        st, _, res_mgr = admin_cli.request(
+            "POST",
+            "/api/admin/users",
+            {
+                "display_name": "Line Mgr",
+                "username": "linemgr",
+                "password": "line manager passphrase",
+            },
+        )
+        self.assertEqual(st, 201)
+        mgr_id = res_mgr["user"]["id"]
+
+        st, _, res_a = admin_cli.request(
+            "POST",
+            "/api/admin/users",
+            {
+                "display_name": "Member Alpha",
+                "manager_id": mgr_id,
+                "username": "alpha",
+                "password": "member alpha passphrase",
+            },
+        )
+        self.assertEqual(st, 201)
+        alpha_id = res_a["user"]["id"]
+
+        st, _, res_b = admin_cli.request(
+            "POST",
+            "/api/admin/users",
+            {
+                "display_name": "Member Beta",
+                "manager_id": mgr_id,
+                "username": "beta",
+                "password": "member beta passphrase",
+            },
+        )
+        self.assertEqual(st, 201)
+
+        mgr_cli = self._client()
+        st, _, _ = mgr_cli.request(
+            "POST", "/api/auth/login", {"username": "linemgr", "password": "line manager passphrase"}
+        )
+        self.assertEqual(st, 200)
+
+        alpha_cli = self._client()
+        st, _, _ = alpha_cli.request(
+            "POST", "/api/auth/login", {"username": "alpha", "password": "member alpha passphrase"}
+        )
+        self.assertEqual(st, 200)
+
+        beta_cli = self._client()
+        st, _, _ = beta_cli.request(
+            "POST", "/api/auth/login", {"username": "beta", "password": "member beta passphrase"}
+        )
+        self.assertEqual(st, 200)
+
+        # Clone a real catalog skill into Alpha's individual track via HTTP
+        st, _, cloned = mgr_cli.request(
+            "POST",
+            "/api/curricula/db-packs/clone-skill",
+            {
+                "owner_user_id": alpha_id,
+                "source_skill_id": "safety-readiness.kitchen-safety",
+                "overrides": {
+                    "name": "Alpha Tailored Safety",
+                    "skill_type": "work_activity",
+                    "work_context": ["Run weekly lab safety walkthrough"],
+                },
+            },
+        )
+        self.assertEqual(st, 201)
+        cloned_sid = cloned["skill"]["id"]
+        pack_id = cloned["pack"]["pack_id"]
+        self.assertTrue(cloned_sid.startswith(f"ind-u{alpha_id}-"))
+        self.assertFalse(cloned["skill"]["peer_mentorable"])
+
+        # Optimistic concurrency 409 Conflict with current_revision over HTTP
+        st_409, _, body_409 = mgr_cli.request(
+            "PUT",
+            f"/api/curricula/db-packs/{pack_id}",
+            {"name": "Stale Update", "expected_revision": 99},
+        )
+        self.assertEqual(st_409, 409)
+        self.assertEqual(body_409["current_revision"], cloned["revision"])
+
+        # Alpha sees cloned skill in /api/state; Beta does NOT!
+        st_a, _, state_a = alpha_cli.request("GET", "/api/state")
+        self.assertEqual(st_a, 200)
+        alpha_sids = {s["id"] for s in state_a["skills"]}
+        self.assertIn(cloned_sid, alpha_sids)
+
+        st_b, _, state_b = beta_cli.request("GET", "/api/state")
+        self.assertEqual(st_b, 200)
+        beta_sids = {s["id"] for s in state_b["skills"]}
+        self.assertNotIn(cloned_sid, beta_sids)
+
+        # Validate+preview import (commit=false) returns 200 without creating a pack
+        imp_payload = {
+            "scope": "shared_db",
+            "assign_to": "org",
+            "commit": False,
+            "bundle": {
+                "pack": {"id": "http-sec", "name": "HTTP Sec", "version": "1.0.0"},
+                "domains": [
+                    {
+                        "id": "http-sec-d1",
+                        "name": "AppSec",
+                        "short_name": "AppSec",
+                        "ring": 1,
+                        "order": 1,
+                        "description": "Application security.",
+                    }
+                ],
+                "skills": [
+                    {
+                        "id": "http-sec-d1.threat-model",
+                        "domain_id": "http-sec-d1",
+                        "name": "Threat Modeling",
+                        "summary": "Model threats cleanly.",
+                        "order": 1,
+                        "skill_type": "work_activity",
+                        "work_context": ["Lead threat review for a new endpoint"],
+                        "scale": {
+                            "2.0": {"label": "Foundations", "criteria": ["Lists threat categories."]},
+                            "3.0": {"label": "Entrusted", "criteria": ["Runs solo threat model."]},
+                            "4.0": {"label": "Advanced", "criteria": ["Mentors team threat models."]},
+                        },
+                    }
+                ],
+            },
+        }
+        st_prev, _, prev_body = admin_cli.request("POST", "/api/curricula/import", imp_payload)
+        self.assertEqual(st_prev, 200)
+        self.assertTrue(prev_body["valid"])
+        self.assertFalse(prev_body["committed"])
+
+        st_comm, _, comm_body = admin_cli.request(
+            "POST", "/api/curricula/import", dict(imp_payload, commit=True)
+        )
+        self.assertEqual(st_comm, 201)
+        self.assertTrue(comm_body["committed"])
+        self.assertEqual(comm_body["revision"], 1)
 
 
 if __name__ == "__main__":

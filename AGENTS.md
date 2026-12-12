@@ -17,7 +17,6 @@
 ## 2. Project-Specific Sources of Truth
 
 - **Architecture, DB & API Contracts**: [`docs/CONTRACTS.md`](docs/CONTRACTS.md)
-- **Active Multi-Milestone Plan** *(present while M1–M4 are in flight)*: [`docs/ACTIVE_PLAN.md`](docs/ACTIVE_PLAN.md)
 - **Institutional Memory**: [`docs/solutions/README.md`](docs/solutions/README.md) *(scan before non-trivial changes; add a note after non-obvious fixes)*
 - **Curriculum Design & Review Guide**: [`resources/README.md`](resources/README.md) *(Marzano, Gordon L.E.T., Adult Learning / EPAs, and BJ Fogg authoring guides + review rubric in [`resources/04-review-rubric.md`](resources/04-review-rubric.md))*
 - **Drop-In Pack Schema**: [`packs/README.md`](packs/README.md) *(pack manifests, `unlock_rules`, `quiz.json` v2, and custom SVG badges)*

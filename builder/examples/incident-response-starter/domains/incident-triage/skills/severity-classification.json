@@ -1,0 +1,59 @@
+{
+  "id": "incident-triage.severity-classification",
+  "domain_id": "incident-triage",
+  "name": "Incident Severity Classification & Escalation",
+  "summary": "Assess customer and security impact accurately to declare the right severity tier and engage the right responders early.",
+  "order": 1,
+  "skill_type": "capability",
+  "peer_mentorable": true,
+  "experience_level": "foundational",
+  "unlock_rules": null,
+  "scale": {
+    "2.0": {
+      "label": "Foundational Knowledge",
+      "criteria": [
+        "Distinguishes SEV-1 through SEV-4 definitions by customer blast radius, data-integrity risk, and revenue or safety impact.",
+        "Identifies the escalation triggers that require immediate paging of security, legal, or executive stakeholders (such as suspected unauthorized data access).",
+        "Explains why over-declaring a minor issue and then downgrading safely is preferable to delaying escalation on an ambiguous high-impact signal."
+      ]
+    },
+    "3.0": {
+      "label": "Proficient (Target)",
+      "criteria": [
+        "Classifies at least three contrasting realistic incident scenarios (such as partial regional degradation, suspected credential exposure, and non-urgent batch failure) accurately using the severity matrix.",
+        "Drafts a clear initial incident declaration stating observed symptom, current impact scope, assigned severity, and named escalation path in one working session.",
+        "Applies zero-safety-violation escalation judgment on security-sensitive scenarios, escalating potential unauthorized access or data loss immediately rather than attempting unlogged fixes first."
+      ]
+    },
+    "4.0": {
+      "label": "Advanced (Complete at least one)",
+      "criteria": [
+        "Audits recent ambiguous incidents and updates the team severity matrix with concrete service-specific examples that resolve recurring boundary confusion.",
+        "Facilitates a 30-minute tabletop severity-calibration exercise for newer teammates using open diagnostic questions and non-judgmental criterion feedback."
+      ]
+    }
+  },
+  "resources": [
+    {
+      "title": "Managing Incidents — Incident Response Best Practices",
+      "type": "guide",
+      "author_or_source": "Google SRE Book",
+      "url": "https://sre.google/sre-book/managing-incidents/",
+      "experience_level": "foundational",
+      "covers_levels": ["2.0", "3.0"],
+      "duration_or_scope": "15 min read",
+      "co_review_recommended": false,
+      "notes": "Establishes clear separation of incident roles, severity escalation norms, and calm command practices."
+    },
+    {
+      "title": "Severity Matrix & Escalation Roster",
+      "type": "internal",
+      "author_or_source": "Internal Reliability & Security Operations",
+      "experience_level": "foundational",
+      "covers_levels": ["2.0", "3.0"],
+      "duration_or_scope": "5 min reference card",
+      "co_review_recommended": false,
+      "notes": "Quick-reference table of SEV-1 through SEV-4 criteria and direct escalation channels."
+    }
+  ]
+}

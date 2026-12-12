@@ -1,0 +1,71 @@
+{
+  "id": "my-domain.applied-workflow",
+  "domain_id": "my-domain",
+  "name": "Production Change Rollout & Verification",
+  "summary": "Execute a low-risk production deployment using pre-flight checklists, live health telemetry, and safe rollback criteria.",
+  "order": 2,
+  "skill_type": "work_activity",
+  "work_context": [
+    "Standard staging-to-production service release during business hours",
+    "Configuration or feature-flag rollout using the team deployment pipeline",
+    "Scheduled dependency or security patch release with a peer reviewer"
+  ],
+  "peer_mentorable": true,
+  "experience_level": "foundational",
+  "unlock_rules": {
+    "all_of": [
+      {
+        "type": "skill_min",
+        "skill_id": "my-domain.foundational-concept",
+        "min_level": 2.0
+      }
+    ]
+  },
+  "scale": {
+    "2.0": {
+      "label": "Foundational Knowledge (Cleared for supervised work)",
+      "criteria": [
+        "Explains the required pre-deployment checklist items, change-window rules, and rollback triggers.",
+        "Identifies the primary golden signals (latency, error rate, traffic, saturation) used to verify service health after a release.",
+        "Distinguishes between a recoverable configuration rollback and a stateful schema change that requires forward remediation."
+      ]
+    },
+    "3.0": {
+      "label": "Entrusted (Target)",
+      "criteria": [
+        "Plans and executes one bounded production rollout end-to-end within a single sprint or 1-week release window using the team deployment runbook and checklists.",
+        "Monitors post-deploy telemetry for the full soak window, communicates clear status updates in the release channel, and verifies healthy completion with zero unapproved scope drift.",
+        "Executes or documents a clean rollback drill or safe abort decision when an alert threshold is crossed, leaving no major errors or omissions."
+      ]
+    },
+    "4.0": {
+      "label": "Advanced (Complete at least one)",
+      "criteria": [
+        "Leads a complex multi-service or zero-downtime stateful rollout (such as expand-and-contract schema migration) and hardens the deployment runbook to remove a recurring risk.",
+        "Coaches a teammate through their first supervised production rollout using Active Listening, safe struggle, and criterion-based feedback without taking over the keyboard."
+      ]
+    }
+  },
+  "resources": [
+    {
+      "title": "Team Production Release Runbook",
+      "type": "runbook",
+      "author_or_source": "Internal Platform Operations",
+      "experience_level": "foundational",
+      "covers_levels": ["2.0", "3.0"],
+      "duration_or_scope": "10 min read + pre-flight checklist",
+      "co_review_recommended": false,
+      "notes": "Step-by-step release sequence, health dashboard links, and exact rollback commands."
+    },
+    {
+      "title": "Staging Release Sandbox Environment",
+      "type": "sandbox",
+      "author_or_source": "Internal Platform Operations",
+      "experience_level": "foundational",
+      "covers_levels": ["3.0"],
+      "duration_or_scope": "30 min hands-on practice",
+      "co_review_recommended": false,
+      "notes": "Safe non-production cluster for rehearsing canary verification and rollback drills."
+    }
+  ]
+}

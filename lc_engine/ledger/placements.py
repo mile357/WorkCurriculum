@@ -4,14 +4,15 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from typing import Any, Dict, List, Mapping, Optional, Set, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Set, Tuple
 
-from lc_engine import authz
+from lc_engine import authz, perf_cache
 from lc_engine.audit_log import record_security_event
 from lc_engine.db import DB_LOCK, utc_now_iso
 from lc_engine.errors import ConflictError, ForbiddenError, NotFoundError, ValidationError
 from lc_engine.ledger.standings import get_learner_achieved_levels, level_to_x2, x2_to_level
 from lc_engine.org import get_ancestor_ids, get_user_by_id
+from lc_engine.packs import compute_skill_hash
 
 
 def get_latest_placement_submission(
@@ -145,13 +146,14 @@ def submit_placement_quiz(
                 created_count = 0
                 for sid, clamped_x2 in cleaned_x2:
                     if clamped_x2 > 0:
+                        sk_hash = compute_skill_hash(skills_map[sid])
                         conn.execute(
                             """
                             INSERT INTO endorsements
-                              (learner_id, skill_id, level_x2, approver_id, approver_authority, created_at, revoked_by_batch_id)
-                            VALUES (?, ?, ?, ?, ?, ?, NULL)
+                              (learner_id, skill_id, level_x2, approver_id, approver_authority, created_at, revoked_by_batch_id, skill_hash)
+                            VALUES (?, ?, ?, ?, ?, ?, NULL, ?)
                             """,
-                            (learner_id, sid, clamped_x2, confirmed_actor["id"], confirm_authority, now),
+                            (learner_id, sid, clamped_x2, confirmed_actor["id"], confirm_authority, now, sk_hash),
                         )
                         created_count += 1
                 record_security_event(
@@ -173,6 +175,7 @@ def submit_placement_quiz(
                 sub_id = int(cur.lastrowid)
 
     if confirmed_actor is not None:
+        perf_cache.bump_endorsements(conn)
         return {
             "id": sub_id,
             "learner_id": learner_id,
@@ -198,6 +201,7 @@ def list_pending_placements(
     conn: sqlite3.Connection,
     catalog: Dict[str, Any],
     viewer: Optional[Mapping[str, Any]] = None,
+    catalog_resolver: Optional[Callable[[int], Dict[str, Any]]] = None,
 ) -> List[Dict[str, Any]]:
     visible_ids: Optional[Set[int]] = None
     viewer_id: Optional[int] = None
@@ -226,14 +230,20 @@ def list_pending_placements(
         latest_by_pair[(lid, r["domain_id"])] = r
     deduped_rows = sorted(latest_by_pair.values(), key=lambda r: (r["created_at"], r["id"]))
 
-    domains_map = catalog.get("domains", {})
-    skills_map = catalog.get("skills", {})
     achieved_cache: Dict[int, Dict[str, float]] = {}
+    cat_cache: Dict[int, Dict[str, Any]] = {}
     out: List[Dict[str, Any]] = []
     for r in deduped_rows:
         did = r["domain_id"]
-        d_def = domains_map.get(did, {})
-        lid = r["learner_id"]
+        lid = int(r["learner_id"])
+        if catalog_resolver is not None:
+            if lid not in cat_cache:
+                cat_cache[lid] = catalog_resolver(lid)
+            l_cat = cat_cache[lid]
+        else:
+            l_cat = catalog
+        d_def = (l_cat.get("domains") or {}).get(did, {})
+        l_skills_map = l_cat.get("skills") or {}
         if lid not in achieved_cache:
             achieved_cache[lid] = get_learner_achieved_levels(conn, lid)
         achieved_map = achieved_cache[lid]
@@ -246,7 +256,7 @@ def list_pending_placements(
         enriched = []
         for p in raw_proposals:
             sid = p["skill_id"]
-            s_def = skills_map.get(sid, {})
+            s_def = l_skills_map.get(sid, {})
             prop_out: Dict[str, Any] = {
                 "skill_id": sid,
                 "skill_name": s_def.get("name", sid),
@@ -334,13 +344,14 @@ def review_placement_submission(
         with conn:
             for sid, x2 in validated_decisions:
                 if x2 > 0:
+                    sk_hash = compute_skill_hash(skills_map[sid])
                     conn.execute(
                         """
                         INSERT INTO endorsements
-                          (learner_id, skill_id, level_x2, approver_id, approver_authority, created_at, revoked_by_batch_id)
-                        VALUES (?, ?, ?, ?, ?, ?, NULL)
+                          (learner_id, skill_id, level_x2, approver_id, approver_authority, created_at, revoked_by_batch_id, skill_hash)
+                        VALUES (?, ?, ?, ?, ?, ?, NULL, ?)
                         """,
-                        (fresh["learner_id"], sid, x2, reviewer["id"], authority, now),
+                        (fresh["learner_id"], sid, x2, reviewer["id"], authority, now, sk_hash),
                     )
                     created_count += 1
             conn.execute(
@@ -359,6 +370,7 @@ def review_placement_submission(
                 meta={"submission_id": submission_id, "authority": authority, "count": created_count},
             )
 
+    perf_cache.bump_endorsements(conn)
     return {
         "submission": {
             "id": submission_id,

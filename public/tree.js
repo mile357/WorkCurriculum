@@ -13,7 +13,7 @@ import {
   getDomainBadgePaths,
   getSkillBadgePaths,
   resolveIconNamePaths,
-} from "./badges.js?v=43";
+} from "./badges.js?v=44";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 const VIEW_MODE_STORAGE_KEY = "lc_tree_view_mode";
@@ -110,6 +110,51 @@ function svgEl(tag, attrs = {}, text = null) {
 function formatLevel(lvl) {
   const num = Number(lvl) || 0;
   return num.toFixed(1);
+}
+
+function isIndividualTrack(entity) {
+  return Boolean(entity && (entity.is_individual || entity.pack_scope === "individual"));
+}
+
+function buildIndividualTrackGlyph(cx, cy) {
+  const badgeG = svgEl("g", {
+    class: "node-individual-glyph",
+    transform: `translate(${cx} ${cy})`,
+    "aria-label": "Individual track — private to this member",
+  });
+  badgeG.appendChild(svgEl("title", {}, "Individual track — private to this member"));
+  badgeG.appendChild(svgEl("circle", { class: "node-individual-glyph-bg", cx: 0, cy: 0, r: 6.8 }));
+  badgeG.appendChild(
+    svgEl("path", {
+      class: "node-individual-glyph-icon",
+      d: "M -2.2 -0.6 V -2.1 A 2.2 2.2 0 0 1 2.2 -2.1 V -0.6 M -3.2 -0.6 H 3.2 V 3.4 H -3.2 Z",
+    })
+  );
+  return badgeG;
+}
+
+function buildTooltipPrivateChip() {
+  const chip = el("span", {
+    class: "lc-tree-tooltip-private-chip",
+    title: "Individual bespoke track — visible only to this member and their reporting chain; manager sign-off only",
+  });
+  const icon = svgEl("svg", {
+    viewBox: "0 0 16 16",
+    width: "11",
+    height: "11",
+    fill: "none",
+    stroke: "currentColor",
+    "stroke-width": "1.6",
+    "stroke-linecap": "round",
+    "stroke-linejoin": "round",
+    "aria-hidden": "true",
+  });
+  icon.append(
+    svgEl("path", { d: "M5 7V5a3 3 0 0 1 6 0v2" }),
+    svgEl("rect", { x: "3.2", y: "7", width: "9.6", height: "7", rx: "1.6" })
+  );
+  chip.append(icon, el("span", {}, "Private track"));
+  return chip;
 }
 
 /**
@@ -1394,6 +1439,7 @@ export function createSkillTree(containerEl, callbacks = {}) {
       ["Domain", "portal"],
       ["Paused (re-verify)", "suspended"],
       ["1/2 Peer sign-off", "peer"],
+      ["Private track", "individual"],
       ["Locked", "locked"],
     ];
 
@@ -1444,6 +1490,8 @@ export function createSkillTree(containerEl, callbacks = {}) {
       } else if (kind === "peer") {
         sw.appendChild(svgEl("circle", { r: 7, fill: "var(--bg-canvas)", stroke: "var(--info-color, var(--accent))", "stroke-width": 1.6 }));
         sw.appendChild(svgEl("path", { d: "M 0 -7 A 7 7 0 0 1 0 7 Z", fill: "var(--info-color, var(--accent))" }));
+      } else if (kind === "individual") {
+        sw.appendChild(buildIndividualTrackGlyph(0, 0));
       }
       row.append(sw, el("span", {}, label));
       grid.appendChild(row);
@@ -2076,17 +2124,13 @@ export function createSkillTree(containerEl, callbacks = {}) {
     }
 
     const rawQ = String(searchInput.value || "").trim().toLowerCase();
-    const allDomains = [
-      ...layout.domainsByRing[1],
-      ...layout.domainsByRing[2],
-      ...layout.domainsByRing[3],
-    ];
+    const activeRings = layout.activeRings || [];
+    const allDomains = activeRings.flatMap((r) => layout.domainsByRing[r] || []);
 
-    const ringNames = {
-      1: getRingPillName(currentState, 1),
-      2: getRingPillName(currentState, 2),
-      3: getRingPillName(currentState, 3),
-    };
+    const ringNames = {};
+    for (const r of activeRings) {
+      ringNames[r] = getRingPillName(currentState, r);
+    }
 
     if (!rawQ) {
       // Default view before typing (Option A): unlocked domains in Frontier, all domains in Full Map
@@ -2471,12 +2515,14 @@ export function createSkillTree(containerEl, callbacks = {}) {
       const isBlooming = bloomDomainIds.has(d.id);
 
       const hasDomainBadge = Boolean(d.badge_earned);
+      const isIndivDomain = isIndividualTrack(d);
 
       const g = svgEl("g", {
         class: [
           "lc-domain-medallion",
           d.unlocked ? "lc-domain-medallion--unlocked" : "lc-domain-medallion--locked",
           hasDomainBadge ? "lc-domain-medallion--badge-earned" : "",
+          isIndivDomain ? "lc-domain-medallion--individual" : "",
           isBlooming ? "lc-domain--bloom" : "",
         ]
           .filter(Boolean)
@@ -2484,7 +2530,7 @@ export function createSkillTree(containerEl, callbacks = {}) {
         transform: `translate(${dLayout.x.toFixed(1)} ${dLayout.y.toFixed(1)})`,
         tabindex: "0",
         role: "button",
-        "aria-label": `${d.name}, ${hasDomainBadge ? "domain badge earned" : d.unlocked ? "unlocked" : "locked"}`,
+        "aria-label": `${d.name}, ${hasDomainBadge ? "domain badge earned" : d.unlocked ? "unlocked" : "locked"}${isIndivDomain ? ", individual private track" : ""}`,
       });
 
       const halfW = MEDALLION_W / 2;
@@ -2596,6 +2642,10 @@ export function createSkillTree(containerEl, callbacks = {}) {
         );
       }
 
+      if (isIndivDomain) {
+        g.appendChild(buildIndividualTrackGlyph(halfW - 4, -halfH + 4));
+      }
+
       // Medallion interactions
       const key = `domain:${d.id}`;
       g.addEventListener("pointerenter", (e) => {
@@ -2642,6 +2692,7 @@ export function createSkillTree(containerEl, callbacks = {}) {
       if (!dLayout) continue;
       const d = dLayout.domain;
       const isBlooming = bloomDomainIds.has(d.id);
+      const isIndivPortal = isIndividualTrack(d);
       const hasSuspended = (visibility.suspendedCountByDomain.get(d.id) || 0) > 0;
       const teaser = formatPortalTeaser(d, getRingPillName(currentState, 1));
       const shortName = truncateText(d.short_name || d.name || d.id, 17);
@@ -2651,6 +2702,7 @@ export function createSkillTree(containerEl, callbacks = {}) {
           "lc-domain-medallion",
           "lc-domain-portal",
           isBlooming ? "lc-domain--bloom" : "",
+          isIndivPortal ? "lc-domain-portal--individual" : "",
           hasSuspended ? "lc-domain-portal--suspended" : "",
         ]
           .filter(Boolean)
@@ -2658,7 +2710,7 @@ export function createSkillTree(containerEl, callbacks = {}) {
         transform: `translate(${dLayout.x.toFixed(1)} ${dLayout.y.toFixed(1)})`,
         tabindex: "0",
         role: "button",
-        "aria-label": `${d.name} portal, locked. Unlock via: ${teaser}`,
+        "aria-label": `${d.name} portal, locked. Unlock via: ${teaser}${isIndivPortal ? ", individual private track" : ""}`,
       });
 
       const halfW = PORTAL_W / 2;
@@ -2735,6 +2787,10 @@ export function createSkillTree(containerEl, callbacks = {}) {
       g.appendChild(
         svgEl("text", { class: "lc-portal-teaser", x: textX, y: 12 }, teaser)
       );
+
+      if (isIndivPortal) {
+        g.appendChild(buildIndividualTrackGlyph(halfW - 10, -halfH + 6));
+      }
 
       const key = `domain:${d.id}`;
       g.addEventListener("pointerenter", (e) => {
@@ -2815,6 +2871,7 @@ export function createSkillTree(containerEl, callbacks = {}) {
         isDayOneWelcome &&
         (Number(s.order) === 1 || (layout.intraParents.get(s.id) || []).length === 0);
 
+      const isIndivSkill = isIndividualTrack(s);
       const classes = [
         "lc-node",
         stateClass,
@@ -2825,6 +2882,7 @@ export function createSkillTree(containerEl, callbacks = {}) {
         s.is_active ? "lc-node--active" : "",
         pendingProposed > 0 ? "lc-node--proposed" : "",
         s.pending_peer_endorsement ? "lc-node--pending-peer" : "",
+        isIndivSkill ? "lc-node--individual" : "",
       ]
         .filter(Boolean)
         .join(" ");
@@ -2982,6 +3040,11 @@ export function createSkillTree(containerEl, callbacks = {}) {
           })
         );
       }
+
+      // Bespoke private individual-track padlock badge at bottom-left rim
+      if (isIndivSkill) {
+        visualG.appendChild(buildIndividualTrackGlyph(-16, 15));
+      }
       g.appendChild(visualG);
 
       // Skill Label
@@ -3040,13 +3103,22 @@ export function createSkillTree(containerEl, callbacks = {}) {
   }
 
   function buildSkillAriaLabel(s, isFrontierNext = false) {
+    const privSuffix = isIndividualTrack(s) ? ", Individual track — private to this member" : "";
     if (s.status === "locked_suspended") {
-      return `${s.name}: Paused at ${formatLevel(s.achieved_level)}, re-verify prerequisite`;
+      return `${s.name}: Paused at ${formatLevel(s.achieved_level)}, re-verify prerequisite${privSuffix}`;
     }
     if (s.status === "locked") {
-      return isFrontierNext ? `${s.name}: Next unlock ahead` : `${s.name}: Locked`;
+      return `${isFrontierNext ? `${s.name}: Next unlock ahead` : `${s.name}: Locked`}${privSuffix}`;
     }
-    const levelDesc = s.effective_level >= 4.0 ? "Advanced 4.0, Peer Mentor" : `${formatLevel(s.effective_level)}`;
+    const isWork = s.skill_type === "work_activity";
+    let levelDesc = `${formatLevel(s.effective_level)}`;
+    if (s.effective_level >= 4.0) {
+      levelDesc = s.peer_mentorable === false ? "Advanced 4.0" : "Advanced 4.0, Peer Mentor";
+    } else if (s.effective_level >= 3.0) {
+      levelDesc = `${isWork ? "Entrusted" : "Proficient"} ${formatLevel(s.effective_level)}`;
+    } else if (isWork && s.effective_level === 2.5) {
+      levelDesc = `With review ${formatLevel(s.effective_level)}`;
+    }
     const reqPending = s.approval && s.approval.pending_request ? s.approval.pending_request : null;
     const reqTarget = reqPending ? Number(reqPending.target_level || 0) : 0;
     const propDesc =
@@ -3055,7 +3127,7 @@ export function createSkillTree(containerEl, callbacks = {}) {
         : Number(s.pending_proposed_level) > Number(s.effective_level || 0)
           ? `, proposed ${formatLevel(s.pending_proposed_level)} awaiting manager confirmation`
           : "";
-    return `${s.name}: ${levelDesc}${propDesc}${s.is_active ? ", Focused" : ""}`;
+    return `${s.name}: ${levelDesc}${propDesc}${s.is_active ? ", Focused" : ""}${privSuffix}`;
   }
 
   function updateIllumination() {
@@ -3313,9 +3385,15 @@ export function createSkillTree(containerEl, callbacks = {}) {
     }
     const s = sLayout.skill;
     const d = sLayout.domain;
+    const isWork = s.skill_type === "work_activity";
     tooltipEl.innerHTML = "";
 
-    tooltipEl.appendChild(el("div", { class: "lc-tree-tooltip-domain" }, d.name));
+    const domainHeader = el("div", { class: "lc-tree-tooltip-domain-row" });
+    domainHeader.appendChild(el("div", { class: "lc-tree-tooltip-domain" }, d.name));
+    if (isIndividualTrack(s)) {
+      domainHeader.appendChild(buildTooltipPrivateChip());
+    }
+    tooltipEl.appendChild(domainHeader);
     tooltipEl.appendChild(el("div", { class: "lc-tree-tooltip-title" }, s.name));
 
     let statusText = isFrontierNext ? "Next up · Locked" : "Locked";
@@ -3325,11 +3403,14 @@ export function createSkillTree(containerEl, callbacks = {}) {
       statusClass += " lc-tree-tooltip-status--suspended";
     } else if (s.status === "unlocked" || s.status === "mastered") {
       if (s.effective_level >= 4.0) {
-        statusText = "Advanced \u00b7 4.0 (Peer Mentor)";
+        statusText =
+          s.peer_mentorable === false ? "Advanced \u00b7 4.0" : "Advanced \u00b7 4.0 (Peer Mentor)";
         statusClass += " lc-tree-tooltip-status--mastered";
       } else if (s.effective_level >= 3.0) {
-        statusText = `Proficient · ${formatLevel(s.effective_level)}`;
+        statusText = `${isWork ? "Entrusted" : "Proficient"} · ${formatLevel(s.effective_level)}`;
         statusClass += " lc-tree-tooltip-status--mastered";
+      } else if (isWork && s.effective_level === 2.5) {
+        statusText = "With review · 2.5";
       } else if (s.effective_level >= 2.0) {
         statusText = `Foundations · ${formatLevel(s.effective_level)}`;
       } else if (s.effective_level > 0) {
@@ -3339,6 +3420,19 @@ export function createSkillTree(containerEl, callbacks = {}) {
       }
     }
     tooltipEl.appendChild(el("div", { class: statusClass }, statusText));
+
+    if (
+      isWork &&
+      s.status !== "locked_suspended" &&
+      s.effective_level >= 2.0 &&
+      s.effective_level < 3.0 &&
+      Array.isArray(s.work_context) &&
+      s.work_context.length > 0
+    ) {
+      tooltipEl.appendChild(
+        el("div", { class: "lc-tree-tooltip-work-cue" }, "Cleared for supervised work")
+      );
+    }
 
     if (s.summary) {
       tooltipEl.appendChild(el("p", { class: "lc-tree-tooltip-summary" }, s.summary));
@@ -3420,9 +3514,14 @@ export function createSkillTree(containerEl, callbacks = {}) {
     const d = dLayout.domain;
     const isPortal = viewMode === "frontier" && !d.unlocked;
     tooltipEl.innerHTML = "";
-    tooltipEl.appendChild(
+    const domRow = el("div", { class: "lc-tree-tooltip-domain-row" });
+    domRow.appendChild(
       el("div", { class: "lc-tree-tooltip-domain" }, isPortal ? `Ring ${d.ring} · Locked domain` : `Ring ${d.ring} domain`)
     );
+    if (isIndividualTrack(d)) {
+      domRow.appendChild(buildTooltipPrivateChip());
+    }
+    tooltipEl.appendChild(domRow);
     tooltipEl.appendChild(el("div", { class: "lc-tree-tooltip-title" }, d.name));
 
     const stats = d.stats || {};

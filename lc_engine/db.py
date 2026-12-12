@@ -144,7 +144,8 @@ SCHEMA_STATEMENTS = [
       approver_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
       approver_authority TEXT NOT NULL CHECK(approver_authority IN ('guide', 'line', 'peer')),
       created_at TEXT NOT NULL,
-      revoked_by_batch_id INTEGER REFERENCES revocation_batches(id)
+      revoked_by_batch_id INTEGER REFERENCES revocation_batches(id),
+      skill_hash TEXT DEFAULT NULL
     )
     """,
     """
@@ -237,6 +238,51 @@ SCHEMA_STATEMENTS = [
       PRIMARY KEY (user_id, tree_id)
     )
     """,
+    """
+    CREATE TABLE IF NOT EXISTS db_packs (
+      pack_id TEXT PRIMARY KEY,
+      scope TEXT NOT NULL CHECK(scope IN ('shared_db', 'individual')),
+      owner_user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+      name TEXT NOT NULL,
+      version TEXT NOT NULL DEFAULT '1.0.0',
+      description TEXT NOT NULL DEFAULT '',
+      tree_id TEXT NOT NULL,
+      tree_name TEXT NOT NULL,
+      tree_description TEXT NOT NULL DEFAULT '',
+      ring_titles_json TEXT NOT NULL DEFAULT '{}',
+      ring_horizon_label TEXT NOT NULL DEFAULT '',
+      metadata_json TEXT NOT NULL DEFAULT '{}',
+      revision INTEGER NOT NULL DEFAULT 1,
+      disabled INTEGER NOT NULL DEFAULT 0 CHECK(disabled IN (0, 1)),
+      created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      updated_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS db_pack_entities (
+      pack_id TEXT NOT NULL REFERENCES db_packs(pack_id) ON DELETE CASCADE,
+      entity_type TEXT NOT NULL CHECK(entity_type IN ('domain', 'skill', 'quiz', 'icon')),
+      entity_id TEXT NOT NULL,
+      payload_json TEXT NOT NULL,
+      content_hash TEXT NOT NULL,
+      disabled INTEGER NOT NULL DEFAULT 0 CHECK(disabled IN (0, 1)),
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (pack_id, entity_type, entity_id)
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS curriculum_assignments (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      pack_id TEXT NOT NULL REFERENCES db_packs(pack_id) ON DELETE CASCADE,
+      target_type TEXT NOT NULL CHECK(target_type IN ('org', 'user', 'subtree')),
+      target_user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+      assigned_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      created_at TEXT NOT NULL,
+      revoked_at TEXT DEFAULT NULL
+    )
+    """,
     "CREATE INDEX IF NOT EXISTS idx_users_manager ON users(manager_id)",
     "CREATE INDEX IF NOT EXISTS idx_users_email ON users(email)",
     "CREATE INDEX IF NOT EXISTS idx_user_identities_user ON user_identities(user_id)",
@@ -253,6 +299,11 @@ SCHEMA_STATEMENTS = [
     "CREATE INDEX IF NOT EXISTS idx_placements_status ON placement_submissions(status, created_at)",
     "CREATE INDEX IF NOT EXISTS idx_placements_learner ON placement_submissions(learner_id)",
     "CREATE INDEX IF NOT EXISTS idx_user_tree_prefs_user ON user_tree_preferences(user_id)",
+    "CREATE INDEX IF NOT EXISTS idx_db_packs_owner ON db_packs(owner_user_id)",
+    "CREATE INDEX IF NOT EXISTS idx_db_packs_scope ON db_packs(scope)",
+    "CREATE INDEX IF NOT EXISTS idx_db_pack_entities_pack ON db_pack_entities(pack_id)",
+    "CREATE INDEX IF NOT EXISTS idx_curriculum_assignments_pack ON curriculum_assignments(pack_id)",
+    "CREATE INDEX IF NOT EXISTS idx_curriculum_assignments_target_user ON curriculum_assignments(target_user_id)",
 ]
 
 
@@ -287,6 +338,21 @@ def _main_db_file(conn: Any) -> Optional[str]:
     return None
 
 
+class _WCPlainConnection(sqlite3.Connection):
+    """Plain SQLite connection carrying collision-free cache identity and close cleanup."""
+
+    _wc_db_key: Optional[str] = None
+
+    def close(self) -> None:
+        try:
+            from lc_engine import perf_cache
+
+            perf_cache.evict_connection(self)
+        except Exception:
+            pass
+        super().close()
+
+
 def get_connection(
     db_path: Optional[Union[str, Path]] = None,
     *,
@@ -316,8 +382,19 @@ def get_connection(
 
     if path_str != ":memory:" and not path_str.startswith("file:"):
         Path(path_str).parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(path_str, check_same_thread=False, timeout=30.0)
+    conn = sqlite3.connect(
+        path_str,
+        check_same_thread=False,
+        timeout=30.0,
+        factory=_WCPlainConnection,
+    )
     conn.row_factory = sqlite3.Row
+    try:
+        from lc_engine import perf_cache
+
+        conn._wc_db_key = perf_cache.compute_db_key(path_str)
+    except Exception:
+        pass
     conn.execute("PRAGMA temp_store = MEMORY;")
     conn.execute("PRAGMA foreign_keys = ON;")
     conn.execute("PRAGMA journal_mode = WAL;")
@@ -354,6 +431,13 @@ def init_db(
                 for stmt in SCHEMA_STATEMENTS:
                     target.execute(stmt)
                 target.execute(f"PRAGMA user_version = {int(LATEST_VERSION)}")
+            try:
+                from lc_engine import perf_cache
+
+                perf_cache.bump_org(target)
+                perf_cache.bump_endorsements(target)
+            except Exception:
+                pass
             return target
 
         snapshot = maybe_snapshot_before_migration(target, file_path, users_existed)
@@ -363,4 +447,11 @@ def init_db(
             users_existed=users_existed,
             snapshot=snapshot,
         )
+    try:
+        from lc_engine import perf_cache
+
+        perf_cache.bump_org(target)
+        perf_cache.bump_endorsements(target)
+    except Exception:
+        pass
     return target

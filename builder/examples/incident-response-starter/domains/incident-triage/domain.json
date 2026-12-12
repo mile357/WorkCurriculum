@@ -1,0 +1,11 @@
+{
+  "id": "incident-triage",
+  "name": "Incident Triage & Learning",
+  "short_name": "Triage",
+  "ring": 1,
+  "order": 1,
+  "icon": "incident-triage",
+  "accent_hint": "#1F8A88",
+  "description": "Classify operational impact accurately, stabilize live alerts using team runbooks, and run blameless post-incident reviews that strengthen systems.",
+  "unlock_rules": null
+}

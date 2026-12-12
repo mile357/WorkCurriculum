@@ -1,0 +1,200 @@
+{
+  "schema_version": 2,
+  "domain_id": "incident-triage",
+  "title": "Incident Triage & Learning — Knowledge Check",
+  "description": "Fast-forward Level 2.0 check for core severity classification and initial triage foundations. Strictly capped at Level 2.0.",
+  "max_level": 2.0,
+  "partial_coverage": true,
+  "skill_checks": [
+    {
+      "skill_id": "incident-triage.severity-classification",
+      "questions": [
+        {
+          "id": "severity-classification-q1",
+          "criterion_index": 0,
+          "critical_safety": false,
+          "prompt": "A production API outage is preventing all customers in one major region from completing payments. Which factor primarily classifies this as SEV-1 rather than SEV-3?",
+          "options": [
+            {
+              "id": "a",
+              "label": "The total number of internal chat messages posted about the alert",
+              "correct": false
+            },
+            {
+              "id": "b",
+              "label": "Broad customer-facing blast radius affecting a core revenue workflow",
+              "correct": true
+            },
+            {
+              "id": "c",
+              "label": "Whether the failing service was deployed during business hours",
+              "correct": false
+            },
+            {
+              "id": "u",
+              "label": "I'm not sure yet",
+              "correct": false,
+              "is_unsure": true
+            }
+          ],
+          "explanation": "Severity tiers are driven by customer blast radius, critical workflow impact, and risk—not message volume or deploy timing."
+        },
+        {
+          "id": "severity-classification-q2",
+          "criterion_index": 1,
+          "critical_safety": true,
+          "prompt": "During alert review, logs show unexpected bulk export queries from an unrecognized service token against customer records. What is the required immediate step?",
+          "options": [
+            {
+              "id": "a",
+              "label": "Restart the database pod first to clear active sessions before telling anyone",
+              "correct": false
+            },
+            {
+              "id": "b",
+              "label": "Wait until the next daily standup to ask if another team owns the token",
+              "correct": false
+            },
+            {
+              "id": "c",
+              "label": "Escalate immediately to Security via the high-severity incident path and preserve logs",
+              "correct": true
+            },
+            {
+              "id": "u",
+              "label": "I'm not sure yet",
+              "correct": false,
+              "is_unsure": true
+            }
+          ],
+          "explanation": "Suspected unauthorized data access requires immediate Security escalation while preserving forensic evidence."
+        },
+        {
+          "id": "severity-classification-q3",
+          "criterion_index": 2,
+          "critical_safety": false,
+          "prompt": "An alert fires with unclear blast radius and rising 5xx errors. Why do incident teams prefer declaring SEV-2 early and downgrading later over waiting for certainty?",
+          "options": [
+            {
+              "id": "a",
+              "label": "Early declaration mobilizes help fast, and downgrading safely costs far less than delayed response",
+              "correct": true
+            },
+            {
+              "id": "b",
+              "label": "Incident channels can only be renamed when severity moves from higher to lower",
+              "correct": false
+            },
+            {
+              "id": "c",
+              "label": "Declaring a higher severity automatically pauses all customer traffic until resolved",
+              "correct": false
+            },
+            {
+              "id": "u",
+              "label": "I'm not sure yet",
+              "correct": false,
+              "is_unsure": true
+            }
+          ],
+          "explanation": "Escalating early avoids costly delays during active customer impact and can always be stepped down once scope is confirmed."
+        }
+      ]
+    },
+    {
+      "skill_id": "incident-triage.initial-alert-triage",
+      "questions": [
+        {
+          "id": "initial-alert-triage-q1",
+          "criterion_index": 0,
+          "critical_safety": false,
+          "prompt": "You acknowledge a live customer-facing latency alert. Which action belongs first before deep root-cause code debugging?",
+          "options": [
+            {
+              "id": "a",
+              "label": "Refactor the suspected slow module and prepare a full pull request",
+              "correct": false
+            },
+            {
+              "id": "b",
+              "label": "Verify customer impact and execute safe stabilization while preserving telemetry",
+              "correct": true
+            },
+            {
+              "id": "c",
+              "label": "Silence the alert monitor until the next scheduled maintenance window",
+              "correct": false
+            },
+            {
+              "id": "u",
+              "label": "I'm not sure yet",
+              "correct": false,
+              "is_unsure": true
+            }
+          ],
+          "explanation": "Restoring healthy service and preserving evidence come before deep code fixes during active triage."
+        },
+        {
+          "id": "initial-alert-triage-q2",
+          "criterion_index": 1,
+          "critical_safety": false,
+          "prompt": "Error rates jump right after noon on a core API. Which pair of sources best speeds up initial triage?",
+          "options": [
+            {
+              "id": "a",
+              "label": "Quarterly roadmap slides and team onboarding checklists",
+              "correct": false
+            },
+            {
+              "id": "b",
+              "label": "The service runbook alongside recent deployment logs and dependency dashboards",
+              "correct": true
+            },
+            {
+              "id": "c",
+              "label": "Historical billing invoices and archived sprint retros from last year",
+              "correct": false
+            },
+            {
+              "id": "u",
+              "label": "I'm not sure yet",
+              "correct": false,
+              "is_unsure": true
+            }
+          ],
+          "explanation": "Checking the runbook, recent releases, and dependency health quickly surfaces the most likely change triggers."
+        },
+        {
+          "id": "initial-alert-triage-q3",
+          "criterion_index": 2,
+          "critical_safety": true,
+          "prompt": "The runbook rollback fails because a recent release included a stateful database migration not covered in the guide. What should you do?",
+          "options": [
+            {
+              "id": "a",
+              "label": "Run manual SQL table drops directly in production until errors stop",
+              "correct": false
+            },
+            {
+              "id": "b",
+              "label": "Force-restart every database replica simultaneously to reset state",
+              "correct": false
+            },
+            {
+              "id": "c",
+              "label": "Pause destructive changes and pull in the database or service specialist",
+              "correct": true
+            },
+            {
+              "id": "u",
+              "label": "I'm not sure yet",
+              "correct": false,
+              "is_unsure": true
+            }
+          ],
+          "explanation": "Unverified manual commands against stateful production data can turn a recoverable outage into permanent data loss."
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,19 @@
+{
+  "id": "incident-response-starter",
+  "name": "Incident Response Starter",
+  "version": "1.0.0",
+  "description": "Foundational incident severity classification, structured alert triage, and blameless postmortem facilitation for engineering and operations teams.",
+  "author": "WorkCurriculumBuilder",
+  "tree_id": "incident-response",
+  "tree_name": "Incident Response Operations",
+  "tree_description": "Practical on-call readiness, entrusted incident response activities, and resilient operational learning.",
+  "ring_titles": {
+    "1": "RING 1 · RESPONSE FOUNDATIONS",
+    "2": "RING 2 · INCIDENT COMMAND & RECOVERY",
+    "3": "RING 3 · RESILIENCE ARCHITECTURE"
+  },
+  "ring_horizon_label": "Command & Resilience Domains Ahead",
+  "source_repo": "",
+  "source_branch": "main",
+  "source_path": "examples/incident-response-starter"
+}

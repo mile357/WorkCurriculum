@@ -19,6 +19,7 @@ from lc_engine.ledger.standings import (
     resolve_user_visible_tree_ids,
 )
 from lc_engine.org import get_user_by_id, list_users_raw
+from lc_engine.packs import compute_skill_hash
 
 
 def build_learner_state(
@@ -93,9 +94,12 @@ def build_learner_state(
     skill_badges_by_id = badge_data["skill_badges_by_id"]
 
     quizzes = catalog.get("quizzes", {})
-    quiz_covered_by_domain: Dict[str, Set[str]] = {
-        did: get_quiz_covered_skill_ids(q) for did, q in quizzes.items()
-    }
+    cached_quiz_covered = getattr(catalog, "_quiz_covered", None)
+    quiz_covered_by_domain: Mapping[str, Any] = (
+        cached_quiz_covered
+        if isinstance(cached_quiz_covered, Mapping)
+        else {did: get_quiz_covered_skill_ids(q) for did, q in quizzes.items()}
+    )
     eval_domains = eval_res.get("domains", {})
     domains_out: List[Dict[str, Any]] = []
     for did, d_def in catalog.get("domains", {}).items():
@@ -116,6 +120,9 @@ def build_learner_state(
                 "accent_hint": d_def.get("accent_hint", "#00ABA9"),
                 "description": d_def.get("description", ""),
                 "pack_id": d_def.get("pack_id", ""),
+                "pack_scope": d_def.get("pack_scope", "filesystem"),
+                "is_individual": bool(d_def.get("is_individual", False)),
+                "owner_user_id": d_def.get("owner_user_id"),
                 "unlocked": bool(d_eval.get("unlocked", False)),
                 "unlock_rules": d_def.get("unlock_rules"),
                 "unmet_requirements": list(d_eval.get("unmet_requirements", [])),
@@ -136,6 +143,7 @@ def build_learner_state(
     )
 
     eval_skills = eval_res.get("skills", {})
+    cached_skill_hashes = getattr(catalog, "_skill_hashes", None)
     skills_out: List[Dict[str, Any]] = []
     for sid, s_def in catalog.get("skills", {}).items():
         s_eval = eval_skills.get(sid, {})
@@ -171,15 +179,40 @@ def build_learner_state(
                 "pending_request": None,
             }
         )
+        raw_wc = s_def.get("work_context")
+        work_context = (
+            [str(item).strip() for item in raw_wc if isinstance(item, str) and item.strip()]
+            if isinstance(raw_wc, list)
+            else []
+        )
+        is_individual = bool(s_def.get("is_individual", False)) or str(sid).startswith("ind-")
+        peer_mentorable = authz.is_skill_peer_mentorable(sid, s_def)
+        current_skill_hash = (
+            cached_skill_hashes[sid]
+            if isinstance(cached_skill_hashes, Mapping) and sid in cached_skill_hashes
+            else compute_skill_hash(s_def)
+        )
+        latest_end_hash = endorsements_list[0].get("skill_hash") if endorsements_list else None
+        rubric_changed = bool(latest_end_hash and latest_end_hash != current_skill_hash)
         skills_out.append(
             {
                 "id": sid,
                 "domain_id": dom_id,
                 "pack_id": s_def.get("pack_id", ""),
+                "pack_scope": s_def.get("pack_scope", "filesystem"),
+                "is_individual": is_individual,
+                "owner_user_id": s_def.get("owner_user_id"),
+                "cloned_from_skill_id": s_def.get("cloned_from_skill_id"),
                 "name": s_def.get("name", sid),
                 "summary": s_def.get("summary", ""),
                 "order": s_def.get("order", 999),
                 "skill_type": s_def.get("skill_type") or "capability",
+                "work_context": work_context,
+                "work_context_active": bool(len(work_context) > 0 and effective >= 2.0),
+                "peer_mentorable": peer_mentorable,
+                "experience_level": s_def.get("experience_level"),
+                "current_skill_hash": current_skill_hash,
+                "rubric_changed": rubric_changed,
                 "badge_icon": s_def.get("badge_icon") or None,
                 "badge_tier": badge_tier,
                 "badge_earned_at": s_badge["earned_at"] if s_badge else None,
@@ -237,6 +270,8 @@ def build_learner_state(
                 "visible": tid in visible_tree_set,
                 "earned_skill_count": earned_skill_count,
                 "earned_badge_count": earned_badge_count,
+                "pack_scopes": list(t.get("pack_scopes") or ["filesystem"]),
+                "has_individual_packs": bool(t.get("has_individual_packs", False)),
             }
         )
 

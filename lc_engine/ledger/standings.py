@@ -19,10 +19,15 @@ from lc_engine.errors import NotFoundError, ValidationError
 from lc_engine.org import get_user_by_id
 
 
-def _evaluate_graph(catalog: Dict[str, Any], achieved_levels: Dict[str, float]) -> Dict[str, Any]:
-    from lc_engine.graph import evaluate_learner_graph
+def _evaluate_graph(
+    catalog: Dict[str, Any],
+    achieved_levels: Dict[str, float],
+    *,
+    read_only: bool = False,
+) -> Dict[str, Any]:
+    from lc_engine.perf_cache import eval_graph_cached
 
-    return evaluate_learner_graph(catalog, achieved_levels)
+    return eval_graph_cached(catalog, achieved_levels, read_only=read_only)
 
 
 def level_to_x2(level: Any, allow_zero: bool = False) -> int:
@@ -121,6 +126,14 @@ def compute_skill_standing(endorsement_rows: Iterable[Mapping[str, Any]]) -> Dic
             break
 
     ordered_rows = sorted(rows, key=lambda r: (r["created_at"], r["id"]), reverse=True)
+
+    def _row_skill_hash(row: Mapping[str, Any]) -> Optional[str]:
+        try:
+            keys = row.keys()  # type: ignore[attr-defined]
+            return row["skill_hash"] if "skill_hash" in keys else None
+        except Exception:
+            return None
+
     formatted = [
         {
             "id": r["id"],
@@ -129,6 +142,7 @@ def compute_skill_standing(endorsement_rows: Iterable[Mapping[str, Any]]) -> Dic
             "approver_name": r["approver_name"] or "Former member",
             "approver_authority": r["approver_authority"],
             "created_at": r["created_at"],
+            "skill_hash": _row_skill_hash(r),
         }
         for r in ordered_rows
     ]
@@ -168,12 +182,80 @@ def get_learner_standings(conn: sqlite3.Connection, learner_id: int) -> Dict[str
 
 
 def get_learner_achieved_levels(conn: sqlite3.Connection, learner_id: int) -> Dict[str, float]:
-    standings = get_learner_standings(conn, learner_id)
-    return {
-        skill_id: data["achieved_level"]
-        for skill_id, data in standings.items()
-        if data["achieved_level"] > 0.0
-    }
+    return get_learners_achieved_levels_batch(conn, [int(learner_id)]).get(int(learner_id), {})
+
+
+def get_learners_achieved_levels_batch(
+    conn: sqlite3.Connection, learner_ids: Iterable[int]
+) -> Dict[int, Dict[str, float]]:
+    """Compute achieved levels (>= 0.5) for many learners in a single SQLite query.
+
+    Uses the exact same Marzano quorum semantics as `compute_skill_standing`:
+    a single 'guide'/'line' endorsement achieves its level up to 4.0, while 'peer'
+    endorsements require 2 distinct approvers (`approver_id` or `-id` when anonymized)
+    and are capped at 3.0 (`level_x2 <= 6`).
+    """
+    unique_ids = sorted({int(uid) for uid in learner_ids})
+    if not unique_ids:
+        return {}
+
+    # Track per (learner_id, skill_id): max single-authority x2 and peer endorsements
+    single_max: Dict[int, Dict[str, int]] = defaultdict(dict)
+    peer_by_skill: Dict[int, Dict[str, List[Tuple[int, int]]]] = defaultdict(
+        lambda: defaultdict(list)
+    )
+
+    with DB_LOCK:
+        for start in range(0, len(unique_ids), 500):
+            chunk = unique_ids[start : start + 500]
+            placeholders = ",".join("?" for _ in chunk)
+            rows = conn.execute(
+                f"""
+                SELECT id, learner_id, skill_id, level_x2, approver_id, approver_authority
+                FROM endorsements
+                WHERE learner_id IN ({placeholders}) AND revoked_by_batch_id IS NULL
+                """,
+                tuple(chunk),
+            ).fetchall()
+            for r in rows:
+                lid = int(r[1])
+                sid = str(r[2])
+                lvl_x2 = int(r[3])
+                auth = r[5]
+                if auth in ("guide", "line"):
+                    cur = single_max[lid].get(sid, 0)
+                    if lvl_x2 > cur:
+                        single_max[lid][sid] = lvl_x2
+                elif auth == "peer":
+                    aid = r[4]
+                    pkey = int(aid) if aid is not None else -int(r[0])
+                    peer_by_skill[lid][sid].append((lvl_x2, pkey))
+
+    result: Dict[int, Dict[str, float]] = {uid: {} for uid in unique_ids}
+    for uid in unique_ids:
+        s_map = single_max.get(uid, {})
+        p_map = peer_by_skill.get(uid, {})
+        all_skills = set(s_map.keys()) | set(p_map.keys())
+        out_u: Dict[str, float] = {}
+        for sid in all_skills:
+            best_x2 = s_map.get(sid, 0)
+            peers = p_map.get(sid)
+            if peers and best_x2 < 6:
+                # Find highest level_x2 <= 6 with >= 2 distinct peers
+                max_by_peer: Dict[int, int] = {}
+                for lvl_x2, pkey in peers:
+                    capped = 6 if lvl_x2 > 6 else lvl_x2
+                    if capped > max_by_peer.get(pkey, 0):
+                        max_by_peer[pkey] = capped
+                if len(max_by_peer) >= 2:
+                    # Second highest distinct peer level is the exact 2-peer quorum level!
+                    peer_levels = sorted(max_by_peer.values(), reverse=True)
+                    if peer_levels[1] > best_x2:
+                        best_x2 = peer_levels[1]
+            if best_x2 > 0:
+                out_u[sid] = x2_to_level(best_x2)
+        result[uid] = out_u
+    return result
 
 
 def _skill_is_unlocked_l4(eval_res: Dict[str, Any], skill_id: str) -> bool:

@@ -13,10 +13,14 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional, Union
 
+from lc_engine.errors import ForbiddenError, NotFoundError, ValidationError
 from lc_engine.graph import (
     is_empty_unlock_rule,
+    validate_experience_level,
+    validate_peer_mentorable,
     validate_skill_resources,
     validate_skill_type,
+    validate_work_context,
 )
 from lc_engine.icons import (
     is_valid_icon_name,
@@ -122,6 +126,24 @@ def compute_content_hash(obj: Any) -> str:
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
+def compute_skill_hash(skill_def: dict[str, Any]) -> str:
+    """Return deterministic SHA-256 digest over a skill's rubric-defining fields."""
+    raw_wc = skill_def.get("work_context")
+    work_context = [str(item).strip() for item in raw_wc if isinstance(item, str) and item.strip()] if isinstance(raw_wc, list) else []
+    is_ind = bool(skill_def.get("is_individual", False)) or str(skill_def.get("id") or "").startswith("ind-")
+    peer_mentorable = False if (is_ind or skill_def.get("peer_mentorable") is False) else True
+    canonical_payload = {
+        "id": str(skill_def.get("id") or ""),
+        "name": str(skill_def.get("name") or ""),
+        "summary": str(skill_def.get("summary") or ""),
+        "skill_type": str(skill_def.get("skill_type") or "capability"),
+        "scale": skill_def.get("scale") if isinstance(skill_def.get("scale"), dict) else {},
+        "work_context": work_context,
+        "peer_mentorable": peer_mentorable,
+    }
+    return compute_content_hash(canonical_payload)
+
+
 def _read_json_file(path: Path) -> Any:
     with path.open("r", encoding="utf-8") as fh:
         return json.load(fh)
@@ -143,29 +165,32 @@ def _atomic_write_json(path: Path, data: Any) -> None:
                 pass
 
 
-def _load_overrides_map(conn: Optional[sqlite3.Connection]) -> dict[tuple[str, str], dict[str, Any]]:
+def _load_overrides_rows(conn: Optional[sqlite3.Connection]) -> tuple[tuple[Any, ...], ...]:
     if conn is None:
-        return {}
+        return ()
     try:
         with DB_LOCK:
             rows = conn.execute(
                 """
                 SELECT entity_type, entity_id, pack_id, disabled, override_json, base_hash, updated_at
                 FROM curriculum_overrides
+                ORDER BY entity_type ASC, entity_id ASC
                 """
             ).fetchall()
     except DB_OPERATIONAL_ERRORS:
-        return {}
+        return ()
+    return tuple(
+        (row[0], row[1], row[2], int(bool(row[3])), row[4], row[5], row[6])
+        for row in rows
+    )
 
+
+def _overrides_map_from_rows(
+    rows: tuple[tuple[Any, ...], ...],
+) -> dict[tuple[str, str], dict[str, Any]]:
     overrides: dict[tuple[str, str], dict[str, Any]] = {}
-    for row in rows:
-        entity_type = row[0]
-        entity_id = row[1]
-        pack_id = row[2]
-        disabled = bool(row[3])
-        raw_override = row[4]
-        base_hash = row[5]
-        updated_at = row[6]
+    for entity_type, entity_id, pack_id, disabled_int, raw_override, base_hash, updated_at in rows:
+        disabled = bool(disabled_int)
         override_data: Optional[dict[str, Any]] = None
         if raw_override is not None and str(raw_override).strip() != "":
             try:
@@ -186,17 +211,25 @@ def _load_overrides_map(conn: Optional[sqlite3.Connection]) -> dict[tuple[str, s
     return overrides
 
 
-def _load_pack_settings_map(conn: Optional[sqlite3.Connection]) -> dict[str, bool]:
+def _load_overrides_map(conn: Optional[sqlite3.Connection]) -> dict[tuple[str, str], dict[str, Any]]:
+    return _overrides_map_from_rows(_load_overrides_rows(conn))
+
+
+def _load_pack_settings_rows(conn: Optional[sqlite3.Connection]) -> tuple[tuple[str, int], ...]:
     if conn is None:
-        return {}
+        return ()
     try:
         with DB_LOCK:
             rows = conn.execute(
-                "SELECT pack_id, disabled FROM pack_settings"
+                "SELECT pack_id, disabled FROM pack_settings ORDER BY pack_id ASC"
             ).fetchall()
     except DB_OPERATIONAL_ERRORS:
-        return {}
-    return {str(row[0]): bool(row[1]) for row in rows}
+        return ()
+    return tuple((str(row[0]), int(bool(row[1]))) for row in rows)
+
+
+def _load_pack_settings_map(conn: Optional[sqlite3.Connection]) -> dict[str, bool]:
+    return {pid: bool(dis) for pid, dis in _load_pack_settings_rows(conn)}
 
 
 def normalize_pack_deps(raw_list: Any) -> list[dict[str, str]]:
@@ -364,6 +397,10 @@ def compute_trees(
         ]
         if not tree_domain_ids:
             continue
+        pack_scopes = sorted(
+            {str(packs[pid].get("pack_scope") or "filesystem") for pid in member_pids}
+        )
+        has_individual_packs = any(bool(packs[pid].get("is_individual")) for pid in member_pids)
         trees.append(
             {
                 "id": tree_id,
@@ -374,6 +411,8 @@ def compute_trees(
                 "domain_count": len(tree_domain_ids),
                 "ring_titles": ring_titles,
                 "ring_horizon_label": ring_horizon_label,
+                "pack_scopes": pack_scopes,
+                "has_individual_packs": has_individual_packs,
             }
         )
 
@@ -408,12 +447,12 @@ def _iter_search_pack_dirs(search_dirs: list[tuple[Path, str]]) -> list[tuple[Pa
     return regular + custom
 
 
-def _find_entity_disk_hash(
+def _find_entity_disk_info(
     base_dir: Union[Path, list[Path]],
     entity_type: str,
     entity_id: str,
     pack_id: Optional[str] = None,
-) -> Optional[str]:
+) -> Optional[tuple[str, str]]:
     base_dirs = list(base_dir) if isinstance(base_dir, (list, tuple)) else [base_dir]
     pack_dirs = [
         pdir for pdir, _, _ in _iter_search_pack_dirs([(Path(b), STORAGE_LOCAL) for b in base_dirs])
@@ -426,6 +465,7 @@ def _find_entity_disk_hash(
         domains_root = pdir / "domains"
         if not domains_root.is_dir():
             continue
+        owner_pid = _safe_pack_id(pdir)
         for ddir in sorted(domains_root.iterdir()):
             if not ddir.is_dir():
                 continue
@@ -438,7 +478,7 @@ def _find_entity_disk_hash(
                         continue
                     did = str(raw.get("id") or ddir.name)
                     if did == entity_id:
-                        return compute_content_hash(raw)
+                        return (owner_pid, compute_content_hash(raw))
             elif entity_type == "skill":
                 sdir = ddir / "skills"
                 if not sdir.is_dir():
@@ -450,8 +490,18 @@ def _find_entity_disk_hash(
                         continue
                     sid = str(raw.get("id") or f"{ddir.name}.{sfile.stem}")
                     if sid == entity_id:
-                        return compute_content_hash(raw)
+                        return (owner_pid, compute_content_hash(raw))
     return None
+
+
+def _find_entity_disk_hash(
+    base_dir: Union[Path, list[Path]],
+    entity_type: str,
+    entity_id: str,
+    pack_id: Optional[str] = None,
+) -> Optional[str]:
+    info = _find_entity_disk_info(base_dir, entity_type, entity_id, pack_id=pack_id)
+    return info[1] if info is not None else None
 
 
 def _safe_pack_id(pack_dir: Path) -> str:
@@ -469,46 +519,105 @@ _RAW_CATALOG_CACHE_MAX_DIRS = 16
 
 
 def clear_catalog_cache() -> None:
-    """Clear the in-memory mtime-keyed raw pack catalog cache."""
+    """Clear the in-memory mtime-keyed raw pack catalog cache and derived performance caches."""
     with _RAW_CATALOG_CACHE_LOCK:
         _RAW_CATALOG_CACHE.clear()
+    try:
+        from lc_engine import perf_cache
+
+        perf_cache.clear_caches()
+    except Exception:
+        pass
 
 
 def _compute_packs_fingerprint(search_dirs: _SearchDirs) -> tuple[tuple[str, int, int], ...]:
-    """Return a fast os.stat() fingerprint (path, mtime_ns, size) for all pack JSON files."""
+    """Return a fast os.scandir() fingerprint (rel_key, mtime_ns, size) for all pack JSON/SVG files."""
+    regular: list[tuple[str, str, int]] = []
+    custom: list[tuple[str, str, int]] = []
+    for idx, (base_dir, _storage) in enumerate(search_dirs):
+        base_str = str(base_dir)
+        try:
+            with os.scandir(base_str) as it:
+                dir_entries = [
+                    e for e in it if not e.name.startswith(".") and e.is_dir()
+                ]
+        except OSError:
+            continue
+        dir_entries.sort(key=lambda e: e.name)
+        for e in dir_entries:
+            pjson = os.path.join(e.path, "pack.json")
+            if os.path.isfile(pjson):
+                item = (e.path, e.name, idx)
+                (custom if e.name == "local-custom" else regular).append(item)
+
     entries: list[tuple[str, int, int]] = []
-    for pdir, _storage, idx in _iter_search_pack_dirs(search_dirs):
-        base_dir = search_dirs[idx][0]
-        candidates: list[Path] = [pdir / "pack.json"]
-        domains_root = pdir / "domains"
-        if domains_root.is_dir():
-            for ddir in sorted(domains_root.iterdir()):
-                if not ddir.is_dir() or ddir.name.startswith("."):
-                    continue
-                dfile = ddir / "domain.json"
-                if dfile.is_file():
-                    candidates.append(dfile)
-                qfile = ddir / "quiz.json"
-                if qfile.is_file():
-                    candidates.append(qfile)
-                sdir = ddir / "skills"
-                if sdir.is_dir():
-                    for sfile in sorted(sdir.glob("*.json")):
-                        if not sfile.name.startswith("."):
-                            candidates.append(sfile)
-        icons_root = pdir / "icons"
-        if icons_root.is_dir():
-            for ifile in sorted(icons_root.glob("*.svg")):
-                if not ifile.name.startswith("."):
-                    candidates.append(ifile)
-        for fpath in candidates:
+    for pdir_path, pname, idx in regular + custom:
+        prefix = f"{idx}:{pname}"
+        pjson = os.path.join(pdir_path, "pack.json")
+        try:
+            st = os.stat(pjson)
+            entries.append((f"{prefix}/pack.json", st.st_mtime_ns, st.st_size))
+        except OSError:
+            pass
+
+        domains_root = os.path.join(pdir_path, "domains")
+        try:
+            with os.scandir(domains_root) as dit:
+                dom_entries = [
+                    de for de in dit if not de.name.startswith(".") and de.is_dir()
+                ]
+        except OSError:
+            dom_entries = []
+        dom_entries.sort(key=lambda e: e.name)
+
+        for de in dom_entries:
+            dname = de.name
+            dpath = de.path
+            for fname in ("domain.json", "quiz.json"):
+                fpath = os.path.join(dpath, fname)
+                try:
+                    st = os.stat(fpath)
+                    entries.append((f"{prefix}/domains/{dname}/{fname}", st.st_mtime_ns, st.st_size))
+                except OSError:
+                    pass
+            sdir = os.path.join(dpath, "skills")
             try:
-                st = fpath.stat()
+                with os.scandir(sdir) as sit:
+                    s_entries = [
+                        se
+                        for se in sit
+                        if not se.name.startswith(".") and se.name.endswith(".json") and se.is_file()
+                    ]
             except OSError:
-                continue
-            entries.append(
-                (f"{idx}:{fpath.relative_to(base_dir)}", st.st_mtime_ns, st.st_size)
-            )
+                s_entries = []
+            s_entries.sort(key=lambda e: e.name)
+            for se in s_entries:
+                try:
+                    st = se.stat()
+                    entries.append(
+                        (f"{prefix}/domains/{dname}/skills/{se.name}", st.st_mtime_ns, st.st_size)
+                    )
+                except OSError:
+                    pass
+
+        icons_root = os.path.join(pdir_path, "icons")
+        try:
+            with os.scandir(icons_root) as iit:
+                i_entries = [
+                    ie
+                    for ie in iit
+                    if not ie.name.startswith(".") and ie.name.endswith(".svg") and ie.is_file()
+                ]
+        except OSError:
+            i_entries = []
+        i_entries.sort(key=lambda e: e.name)
+        for ie in i_entries:
+            try:
+                st = ie.stat()
+                entries.append((f"{prefix}/icons/{ie.name}", st.st_mtime_ns, st.st_size))
+            except OSError:
+                pass
+
     return tuple(entries)
 
 
@@ -698,37 +807,62 @@ def _scan_raw_packs_from_disk(search_dirs: _SearchDirs) -> dict[str, Any]:
     return {"packs": parsed_packs, "warnings": warnings}
 
 
-def _load_raw_packs_cached(search_dirs: _SearchDirs) -> dict[str, Any]:
+def _load_raw_packs_cached(
+    search_dirs: _SearchDirs,
+    *,
+    cache_key: Optional[str] = None,
+    fingerprint: Optional[tuple[tuple[str, int, int], ...]] = None,
+) -> dict[str, Any]:
     """Return cached parsed pack JSONs when filesystem mtime/size fingerprint is unchanged."""
-    cache_key = "|".join(f"{storage}={_resolved_key(d)}" for d, storage in search_dirs)
-    fingerprint = _compute_packs_fingerprint(search_dirs)
+    ck = cache_key if cache_key is not None else "|".join(f"{storage}={_resolved_key(d)}" for d, storage in search_dirs)
+    fp = fingerprint if fingerprint is not None else _compute_packs_fingerprint(search_dirs)
     with _RAW_CATALOG_CACHE_LOCK:
-        cached = _RAW_CATALOG_CACHE.get(cache_key)
-        if cached is not None and cached[0] == fingerprint:
+        cached = _RAW_CATALOG_CACHE.get(ck)
+        if cached is not None and cached[0] == fp:
             return cached[1]
     raw_data = _scan_raw_packs_from_disk(search_dirs)
     with _RAW_CATALOG_CACHE_LOCK:
-        if len(_RAW_CATALOG_CACHE) >= _RAW_CATALOG_CACHE_MAX_DIRS and cache_key not in _RAW_CATALOG_CACHE:
+        if len(_RAW_CATALOG_CACHE) >= _RAW_CATALOG_CACHE_MAX_DIRS and ck not in _RAW_CATALOG_CACHE:
             _RAW_CATALOG_CACHE.pop(next(iter(_RAW_CATALOG_CACHE)))
-        _RAW_CATALOG_CACHE[cache_key] = (fingerprint, raw_data)
+        _RAW_CATALOG_CACHE[ck] = (fp, raw_data)
     return raw_data
 
 
-def load_catalog(
+def _load_base_catalog_entry(
     conn: Optional[sqlite3.Connection],
     packs_dir: Optional[Union[str, Path]] = None,
     include_disabled: bool = False,
-) -> dict[str, Any]:
-    """Auto-discover packs, domains, skills, and quizzes, merging SQLite overrides.
+) -> tuple[dict[str, Any], str, tuple[tuple[str, int, int], ...], str, tuple[int, int]]:
+    """Build or fetch the cached merged filesystem catalog entry (read-only template + json_blob)."""
+    from lc_engine import perf_cache
 
-    Packs are read from ``get_pack_search_dirs(packs_dir)`` (core first, then writable);
-    each pack entry carries ``storage``: ``"core"`` (read-only image packs) or ``"local"``.
-    """
     search_dirs = _search_dirs_with_storage(packs_dir)
-    overrides = _load_overrides_map(conn)
-    pack_settings = _load_pack_settings_map(conn)
+    search_dirs_key = "|".join(f"{storage}={_resolved_key(d)}" for d, storage in search_dirs)
+    fs_fingerprint = _compute_packs_fingerprint(search_dirs)
+    overrides_rows = _load_overrides_rows(conn)
+    pack_settings_rows = _load_pack_settings_rows(conn)
+    db_key = perf_cache.get_db_identity(conn)
+    catalog_gen = perf_cache.get_catalog_gen(conn)
 
-    raw_data = _load_raw_packs_cached(search_dirs)
+    base_cache_key = (
+        db_key,
+        catalog_gen,
+        search_dirs_key,
+        fs_fingerprint,
+        bool(include_disabled),
+        overrides_rows,
+        pack_settings_rows,
+    )
+    cached_entry = perf_cache.get_base_catalog_entry(base_cache_key)
+    if cached_entry is not None:
+        return cached_entry, search_dirs_key, fs_fingerprint, db_key, catalog_gen
+
+    overrides = _overrides_map_from_rows(overrides_rows)
+    pack_settings = {pid: bool(dis) for pid, dis in pack_settings_rows}
+
+    raw_data = _load_raw_packs_cached(
+        search_dirs, cache_key=search_dirs_key, fingerprint=fs_fingerprint
+    )
     packs_all: dict[str, dict[str, Any]] = {}
     domains_raw: dict[str, dict[str, Any]] = {}
     skills_raw: dict[str, dict[str, Any]] = {}
@@ -752,6 +886,9 @@ def load_catalog(
                 merged_domain.update(copy.deepcopy(override_data))
             merged_domain["id"] = domain_id
             merged_domain["pack_id"] = pack_id
+            merged_domain["pack_scope"] = "filesystem"
+            merged_domain["is_individual"] = False
+            merged_domain["owner_user_id"] = None
             merged_domain["pack_disabled"] = pack_disabled
             merged_domain["disabled"] = disabled or pack_disabled
             merged_domain["is_overridden"] = is_overridden
@@ -780,7 +917,17 @@ def load_catalog(
                 merged_skill["skill_type"] = "capability"
             if "resources" not in merged_skill or merged_skill["resources"] is None:
                 merged_skill["resources"] = []
+            if "work_context" not in merged_skill or merged_skill["work_context"] is None:
+                merged_skill["work_context"] = []
+            merged_skill["peer_mentorable"] = (
+                False if merged_skill.get("peer_mentorable") is False else True
+            )
+            if "experience_level" not in merged_skill:
+                merged_skill["experience_level"] = None
             merged_skill["pack_id"] = pack_id
+            merged_skill["pack_scope"] = "filesystem"
+            merged_skill["is_individual"] = False
+            merged_skill["owner_user_id"] = None
             merged_skill["pack_disabled"] = pack_disabled
             merged_skill["disabled"] = disabled or pack_disabled
             merged_skill["is_overridden"] = is_overridden
@@ -790,6 +937,9 @@ def load_catalog(
         pack_entry = copy.deepcopy(pack_raw)
         pack_entry["id"] = pack_id
         pack_entry["pack_id"] = pack_id
+        pack_entry["pack_scope"] = "filesystem"
+        pack_entry["is_individual"] = False
+        pack_entry["owner_user_id"] = None
         pack_entry["dir_name"] = pinfo["dir_name"]
         pack_entry["storage"] = pinfo.get("storage") or STORAGE_LOCAL
         pack_entry["default_disabled"] = default_disabled
@@ -920,7 +1070,7 @@ def load_catalog(
         for ikey, idata in (pinfo.get("icons") or {}).items():
             icons_out[ikey] = copy.deepcopy(idata)
 
-    return {
+    catalog_obj = {
         "packs": packs,
         "domains": domains,
         "skills": skills,
@@ -932,6 +1082,27 @@ def load_catalog(
         "disabled_skill_ids": disabled_skill_ids,
         "warnings": warnings,
     }
+    entry = perf_cache.build_cached_catalog_entry(catalog_obj)
+    perf_cache.put_base_catalog_entry(base_cache_key, entry)
+    return entry, search_dirs_key, fs_fingerprint, db_key, catalog_gen
+
+
+def load_catalog(
+    conn: Optional[sqlite3.Connection],
+    packs_dir: Optional[Union[str, Path]] = None,
+    include_disabled: bool = False,
+) -> dict[str, Any]:
+    """Auto-discover packs, domains, skills, and quizzes, merging SQLite overrides.
+
+    Packs are read from ``get_pack_search_dirs(packs_dir)`` (core first, then writable);
+    each pack entry carries ``storage``: ``"core"`` (read-only image packs) or ``"local"``.
+    """
+    from lc_engine import perf_cache
+
+    entry, _, _, _, _ = _load_base_catalog_entry(
+        conn, packs_dir=packs_dir, include_disabled=include_disabled
+    )
+    return perf_cache.materialize_catalog(entry)
 
 
 def save_override(
@@ -947,10 +1118,51 @@ def save_override(
     """Save, update, or clear a non-destructive local override or hide toggle in SQLite."""
     if entity_type not in ("domain", "skill"):
         raise ValueError(f"Invalid entity_type {entity_type!r}; must be 'domain' or 'skill'.")
-    if not entity_id or not str(entity_id).strip():
+    clean_eid = str(entity_id or "").strip()
+    clean_pid = str(pack_id or "").strip()
+    if not clean_eid:
         raise ValueError("entity_id is required.")
-    if not pack_id or not str(pack_id).strip():
+    if not clean_pid:
         raise ValueError("pack_id is required.")
+    if clean_eid.startswith("ind-") or clean_pid.startswith("ind-"):
+        raise ForbiddenError(
+            "Individual ('ind-') curriculum entities cannot be modified via filesystem overrides."
+        )
+    entity_id = clean_eid
+    pack_id = clean_pid
+
+    # Verify (entity_type, entity_id) actually exists in a filesystem pack; reject DB-pack / unknown IDs.
+    disk_info = _find_entity_disk_info(
+        get_pack_search_dirs(packs_dir), entity_type, entity_id, pack_id=pack_id
+    )
+    if disk_info is None:
+        with DB_LOCK:
+            try:
+                is_db_ent = conn.execute(
+                    "SELECT 1 FROM db_pack_entities WHERE entity_type = ? AND entity_id = ? LIMIT 1",
+                    (entity_type, entity_id),
+                ).fetchone()
+            except DB_OPERATIONAL_ERRORS:
+                is_db_ent = None
+        if is_db_ent is not None:
+            raise ValidationError(
+                f"DB pack {entity_type} '{entity_id}' cannot be modified via filesystem overrides."
+            )
+        raise NotFoundError(f"Filesystem {entity_type} '{entity_id}' not found.")
+    owner_pack_id, disk_hash = disk_info
+    if pack_id != owner_pack_id:
+        with DB_LOCK:
+            try:
+                is_db_pack = conn.execute(
+                    "SELECT 1 FROM db_packs WHERE pack_id = ? LIMIT 1", (pack_id,)
+                ).fetchone()
+            except DB_OPERATIONAL_ERRORS:
+                is_db_pack = None
+        if is_db_pack is not None:
+            raise ValidationError(
+                f"pack_id '{pack_id}' belongs to a DB pack, not filesystem pack '{owner_pack_id}'."
+            )
+        pack_id = owner_pack_id
 
     now = _utc_now_iso()
     with DB_LOCK:
@@ -1014,6 +1226,24 @@ def save_override(
                         )
                         if res_errs:
                             raise ValueError(res_errs[0])
+                    if "work_context" in sanitized_override and sanitized_override["work_context"] is not None:
+                        wc_errs = validate_work_context(
+                            sanitized_override["work_context"], f"override '{entity_id}'"
+                        )
+                        if wc_errs:
+                            raise ValueError(wc_errs[0])
+                    if "peer_mentorable" in sanitized_override and sanitized_override["peer_mentorable"] is not None:
+                        pm_errs = validate_peer_mentorable(
+                            sanitized_override["peer_mentorable"], f"override '{entity_id}'"
+                        )
+                        if pm_errs:
+                            raise ValueError(pm_errs[0])
+                    if "experience_level" in sanitized_override and sanitized_override["experience_level"] is not None:
+                        el_errs = validate_experience_level(
+                            sanitized_override["experience_level"], f"override '{entity_id}'"
+                        )
+                        if el_errs:
+                            raise ValueError(el_errs[0])
                 new_override_json = json.dumps(sanitized_override, ensure_ascii=False)
 
         if base_hash is not None:
@@ -1021,9 +1251,7 @@ def save_override(
         elif existing is not None and existing[3]:
             new_base_hash = existing[3]
         else:
-            new_base_hash = _find_entity_disk_hash(
-                get_pack_search_dirs(packs_dir), entity_type, entity_id, pack_id=pack_id
-            )
+            new_base_hash = disk_hash
 
         if new_disabled == 0 and new_override_json is None:
             with conn:
@@ -1031,6 +1259,9 @@ def save_override(
                     "DELETE FROM curriculum_overrides WHERE entity_type = ? AND entity_id = ?",
                     (entity_type, entity_id),
                 )
+            from lc_engine import perf_cache
+
+            perf_cache.bump_catalog(conn)
             return {
                 "entity_type": entity_type,
                 "entity_id": entity_id,
@@ -1056,6 +1287,9 @@ def save_override(
                 """,
                 (entity_type, entity_id, pack_id, new_disabled, new_override_json, new_base_hash, now),
             )
+        from lc_engine import perf_cache
+
+        perf_cache.bump_catalog(conn)
 
     return {
         "entity_type": entity_type,
@@ -1107,6 +1341,9 @@ def create_custom_skill(
     packs_dir: Optional[Union[str, Path]] = None,
     skill_type: Optional[str] = None,
     resources: Optional[list[dict[str, Any]]] = None,
+    work_context: Optional[list[str]] = None,
+    peer_mentorable: Optional[bool] = None,
+    experience_level: Optional[str] = None,
 ) -> dict[str, Any]:
     """Create a local team skill in packs/local-custom/domains/<domain_id>/skills/<slug>.json."""
     domain_id_clean = str(domain_id or "").strip()
@@ -1133,6 +1370,21 @@ def create_custom_skill(
     res_errs = validate_skill_resources(clean_resources, "custom skill")
     if res_errs:
         raise ValueError(res_errs[0])
+
+    clean_work_context = [] if work_context is None else copy.deepcopy(work_context)
+    wc_errs = validate_work_context(clean_work_context, "custom skill")
+    if wc_errs:
+        raise ValueError(wc_errs[0])
+    clean_work_context = [item.strip() for item in clean_work_context]
+
+    pm_errs = validate_peer_mentorable(peer_mentorable, "custom skill")
+    if pm_errs:
+        raise ValueError(pm_errs[0])
+    clean_peer_mentorable = True if peer_mentorable is None else bool(peer_mentorable)
+
+    el_errs = validate_experience_level(experience_level, "custom skill")
+    if el_errs:
+        raise ValueError(el_errs[0])
 
     base_dir = get_packs_dir(packs_dir)
     catalog = load_catalog(conn, packs_dir=base_dir, include_disabled=True)
@@ -1191,15 +1443,26 @@ def create_custom_skill(
         "order": next_order,
         "skill_type": clean_skill_type,
         "resources": clean_resources,
+        "work_context": clean_work_context,
+        "peer_mentorable": clean_peer_mentorable,
         "unlock_rules": copy.deepcopy(unlock_rules) if unlock_rules is not None else None,
         "scale": normalized_scale,
     }
+    if experience_level is not None:
+        skill_disk_obj["experience_level"] = experience_level
 
     skill_path = skills_dir / f"{slug}.json"
     _atomic_write_json(skill_path, skill_disk_obj)
+    from lc_engine import perf_cache
+
+    perf_cache.bump_catalog(conn)
 
     result = copy.deepcopy(skill_disk_obj)
     result["pack_id"] = "local-custom"
+    result["pack_scope"] = "filesystem"
+    result["is_individual"] = False
+    result["owner_user_id"] = None
+    result["experience_level"] = experience_level
     result["disabled"] = False
     result["is_overridden"] = False
     result["base_hash"] = compute_content_hash(skill_disk_obj)
@@ -1282,6 +1545,9 @@ def set_pack_disabled(
                     """,
                     (tid, 1 if disabled else 0, now),
                 )
+    from lc_engine import perf_cache
+
+    perf_cache.bump_catalog(conn)
 
     soft_dependents = (
         [

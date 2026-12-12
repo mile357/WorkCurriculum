@@ -1,4 +1,4 @@
-"""Tests for ordered schema migrations (v0/v1/v2 -> v3), DB path resolution, structured logging, and router table."""
+"""Tests for ordered schema migrations (v0/v1/v2/v3 -> v4), DB path resolution, structured logging, and router table."""
 
 from __future__ import annotations
 
@@ -27,7 +27,7 @@ class TestMigrationsAndDbPath(unittest.TestCase):
         db_path = self.tmp / "fresh.db"
         conn = db.init_db(db_path=db_path)
         try:
-            self.assertEqual(migrations.get_user_version(conn), 3)
+            self.assertEqual(migrations.get_user_version(conn), 4)
             self.assertEqual(migrations.get_user_version(conn), migrations.LATEST_VERSION)
             baks = list(self.tmp.glob("*.bak"))
             self.assertEqual(baks, [])
@@ -37,6 +37,15 @@ class TestMigrationsAndDbPath(unittest.TestCase):
             self.assertIn("is_super_admin", user_cols)
             self.assertIn("can_author_curricula", user_cols)
             self.assertIn("mentor_listing_opt_in", user_cols)
+            end_cols = {r[1] for r in conn.execute("PRAGMA table_info(endorsements)").fetchall()}
+            self.assertIn("skill_hash", end_cols)
+            for tbl in ("db_packs", "db_pack_entities", "curriculum_assignments"):
+                self.assertIsNotNone(
+                    conn.execute(
+                        "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (tbl,)
+                    ).fetchone(),
+                    f"Missing table {tbl}",
+                )
             self.assertIsNone(
                 conn.execute(
                     "SELECT 1 FROM sqlite_master WHERE type='table' AND name='pin_rate_limits'"
@@ -138,11 +147,11 @@ class TestMigrationsAndDbPath(unittest.TestCase):
         finally:
             raw.close()
 
-        # First upgrade: automatic pre-migration .bak snapshot created, v1 + v2 + v3 run.
+        # First upgrade: automatic pre-migration .bak snapshot created, v1 + v2 + v3 + v4 run.
         conn = db.init_db(db_path=db_path)
         try:
-            self.assertEqual(migrations.get_user_version(conn), 3)
-            baks = list(self.tmp.glob("legacy.db.pre-v3-*.bak"))
+            self.assertEqual(migrations.get_user_version(conn), 4)
+            baks = list(self.tmp.glob("legacy.db.pre-v4-*.bak"))
             self.assertEqual(len(baks), 1)
             self.assertGreater(baks[0].stat().st_size, 0)
 
@@ -185,7 +194,7 @@ class TestMigrationsAndDbPath(unittest.TestCase):
                 ).fetchone()
             )
 
-            # New v3 tables created
+            # New v3 + v4 tables created
             for tbl in (
                 "user_identities",
                 "local_credentials",
@@ -198,6 +207,9 @@ class TestMigrationsAndDbPath(unittest.TestCase):
                 "app_meta",
                 "pack_settings",
                 "user_tree_preferences",
+                "db_packs",
+                "db_pack_entities",
+                "curriculum_assignments",
             ):
                 self.assertIsNotNone(
                     conn.execute(
@@ -205,6 +217,8 @@ class TestMigrationsAndDbPath(unittest.TestCase):
                     ).fetchone(),
                     f"Missing table {tbl}",
                 )
+            end_cols = {r[1] for r in conn.execute("PRAGMA table_info(endorsements)").fetchall()}
+            self.assertIn("skill_hash", end_cols)
 
             # Endorsements preserved and approver_was_admin back-filled to approver_authority
             e100 = conn.execute(
@@ -241,7 +255,7 @@ class TestMigrationsAndDbPath(unittest.TestCase):
 
         conn2 = db.init_db(db_path=db_path)
         try:
-            self.assertEqual(migrations.get_user_version(conn2), 3)
+            self.assertEqual(migrations.get_user_version(conn2), 4)
             cel = json.loads(
                 conn2.execute("SELECT celebrations_json FROM users WHERE id = 2").fetchone()[0]
             )
@@ -268,6 +282,52 @@ class TestMigrationsAndDbPath(unittest.TestCase):
             )
         finally:
             conn3.close()
+
+    def test_v3_db_upgrades_cleanly_to_v4_and_is_idempotent(self) -> None:
+        db_path = self.tmp / "v3_only.db"
+        conn = db.init_db(db_path=db_path)
+        try:
+            # Simulate a pre-M4 v3 database by removing v4 tables & skill_hash column.
+            with conn:
+                conn.execute("DROP TABLE curriculum_assignments")
+                conn.execute("DROP TABLE db_pack_entities")
+                conn.execute("DROP TABLE db_packs")
+                conn.execute(
+                    """
+                    CREATE TABLE endorsements_v3 (
+                      id INTEGER PRIMARY KEY AUTOINCREMENT,
+                      learner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                      skill_id TEXT NOT NULL,
+                      level_x2 INTEGER NOT NULL CHECK(level_x2 BETWEEN 1 AND 8),
+                      approver_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+                      approver_authority TEXT NOT NULL CHECK(approver_authority IN ('guide', 'line', 'peer')),
+                      created_at TEXT NOT NULL,
+                      revoked_by_batch_id INTEGER REFERENCES revocation_batches(id)
+                    )
+                    """
+                )
+                conn.execute("DROP TABLE endorsements")
+                conn.execute("ALTER TABLE endorsements_v3 RENAME TO endorsements")
+                conn.execute("PRAGMA user_version = 3")
+        finally:
+            conn.close()
+
+        upgraded = db.init_db(db_path=db_path)
+        try:
+            self.assertEqual(migrations.get_user_version(upgraded), 4)
+            end_cols = {r[1] for r in upgraded.execute("PRAGMA table_info(endorsements)").fetchall()}
+            self.assertIn("skill_hash", end_cols)
+            for tbl in ("db_packs", "db_pack_entities", "curriculum_assignments"):
+                self.assertIsNotNone(
+                    upgraded.execute(
+                        "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (tbl,)
+                    ).fetchone()
+                )
+            # Re-running _migration_v4 directly is idempotent
+            migrations._migration_v4(upgraded)
+            self.assertEqual(upgraded.execute("PRAGMA foreign_key_check").fetchall(), [])
+        finally:
+            upgraded.close()
 
     def test_db_path_precedence_and_legacy_fallback(self) -> None:
         with mock.patch.dict(os.environ, {"WC_DB_PATH": "/tmp/wc.db", "LC_DB_PATH": "/tmp/lc.db"}):

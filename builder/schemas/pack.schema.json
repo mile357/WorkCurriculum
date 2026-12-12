@@ -1,0 +1,116 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://workcurriculum.local/schemas/pack.schema.json",
+  "title": "WorkCurriculum Pack Manifest (pack.json)",
+  "description": "Manifest metadata for a WorkCurriculum drop-in or DB-stored curriculum pack.",
+  "type": "object",
+  "required": ["id", "name", "version"],
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9._-]{0,127}$",
+      "description": "Unique lowercase pack identifier matching the pack folder name (e.g. 'incident-response-starter')."
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Human-readable display name of the pack."
+    },
+    "version": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Semantic version string (e.g. '1.0.0')."
+    },
+    "description": {
+      "type": "string",
+      "description": "Concise adult workplace description of the capability area this pack builds."
+    },
+    "author": {
+      "type": "string",
+      "description": "Authoring team, department, or community name."
+    },
+    "tree_id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9._-]{0,127}$",
+      "description": "Optional tree identifier grouping multiple packs onto one skill tree."
+    },
+    "tree_name": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Optional display name for the skill tree."
+    },
+    "tree_description": {
+      "type": "string",
+      "description": "Optional summary displayed in the '+ Tree' / 'Manage Trees' picker."
+    },
+    "ring_titles": {
+      "type": "object",
+      "description": "Optional map of ring number strings ('1', '2', '3', ...) to custom ring banner titles.",
+      "patternProperties": {
+        "^([1-9]|1[0-9]|20)$": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "additionalProperties": false
+    },
+    "ring_horizon_label": {
+      "type": "string",
+      "description": "Optional outer-horizon label shown in Frontier map view."
+    },
+    "default_disabled": {
+      "type": "boolean",
+      "default": false,
+      "description": "If true, pack starts disabled until enabled by an Org Admin or Curriculum Author."
+    },
+    "requires": {
+      "type": "array",
+      "description": "Hard pack dependencies that fuse into the same skill tree.",
+      "items": {
+        "$ref": "#/$defs/packDependency"
+      }
+    },
+    "recommends": {
+      "type": "array",
+      "description": "Soft recommended companion packs (never fuse distinct trees).",
+      "items": {
+        "$ref": "#/$defs/packDependency"
+      }
+    },
+    "source_repo": {
+      "type": "string",
+      "description": "Optional upstream Git repository URL."
+    },
+    "source_branch": {
+      "type": "string",
+      "default": "main",
+      "description": "Optional upstream branch name."
+    },
+    "source_path": {
+      "type": "string",
+      "description": "Optional subpath inside the upstream repository."
+    }
+  },
+  "$defs": {
+    "packDependency": {
+      "oneOf": [
+        {
+          "type": "string",
+          "minLength": 1
+        },
+        {
+          "type": "object",
+          "required": ["id"],
+          "properties": {
+            "id": { "type": "string", "minLength": 1 },
+            "source_repo": { "type": "string" },
+            "source_branch": { "type": "string" },
+            "source_path": { "type": "string" }
+          },
+          "additionalProperties": false
+        }
+      ]
+    }
+  },
+  "additionalProperties": true
+}

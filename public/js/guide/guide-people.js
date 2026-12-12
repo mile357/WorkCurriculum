@@ -2,10 +2,10 @@
  * WorkCurriculum — Super Admin: Directory & Visibility Grants (People CRUD, CSV Import, Grants, Archive/Purge)
  */
 
-import { apiFetch } from "../api.js?v=43";
-import { formatDate } from "../constants.js?v=43";
-import { appState, userDisplayName } from "../state.js?v=43";
-import { clear, confirmActionDialog, el, openDialogModal, showToast } from "../ui-kit.js?v=43";
+import { apiFetch } from "../api.js?v=44";
+import { formatDate } from "../constants.js?v=44";
+import { appState, userDisplayName } from "../state.js?v=44";
+import { clear, confirmActionDialog, el, openDialogModal, showToast } from "../ui-kit.js?v=44";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 

@@ -1,0 +1,57 @@
+{
+  "id": "my-domain.bounded-cadence",
+  "domain_id": "my-domain",
+  "name": "Sustainable On-Call Handoff Rhythm",
+  "summary": "Maintain clear shift handoffs and deliberate post-shift recovery cues so operational context never drops between rotations.",
+  "order": 3,
+  "skill_type": "habit",
+  "peer_mentorable": true,
+  "experience_level": "practitioner",
+  "unlock_rules": {
+    "all_of": [
+      {
+        "type": "skill_min",
+        "skill_id": "my-domain.applied-workflow",
+        "min_level": 2.0
+      }
+    ]
+  },
+  "scale": {
+    "2.0": {
+      "label": "Foundational Knowledge",
+      "criteria": [
+        "Identifies the essential elements of an effective operational handoff (active alerts, muted monitors, pending follow-ups, and known risks).",
+        "Explains how calendar anchors, handoff templates, and friction reduction make shift transitions reliable without relying on memory.",
+        "Describes how to recover cleanly and update shared context after a missed or rushed transition."
+      ]
+    },
+    "3.0": {
+      "label": "Proficient (Target)",
+      "criteria": [
+        "Sets up a personal handoff checklist anchored to a recurring calendar or chat trigger before rotation start.",
+        "Completes clear, structured shift handoffs across a bounded 2-week experiment (e.g., at least 8 of 10 business-day transitions or 2 consecutive weekly rotations), adjusting one friction point if a handoff runs late.",
+        "Captures open operational risks in the shared handoff template so the incoming responder can verify state without guesswork."
+      ]
+    },
+    "4.0": {
+      "label": "Advanced (Complete at least one)",
+      "criteria": [
+        "Refines the team handoff template or automation (such as a scheduled bot prompt) after gathering teammate feedback, measurably reducing missed context across a rotation cycle.",
+        "Pairs with a teammate entering their first rotation to help them set up a sustainable handoff anchor and recovery routine."
+      ]
+    }
+  },
+  "resources": [
+    {
+      "title": "Being On-Call — Balanced On-Call & Handoffs",
+      "type": "guide",
+      "author_or_source": "Google SRE Book",
+      "url": "https://sre.google/sre-book/being-on-call/",
+      "experience_level": "practitioner",
+      "covers_levels": ["2.0", "3.0"],
+      "duration_or_scope": "12 min read",
+      "co_review_recommended": false,
+      "notes": "Covers sustainable on-call structure, operational load balance, and reducing human-memory handoff risk."
+    }
+  ]
+}

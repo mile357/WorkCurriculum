@@ -38,6 +38,7 @@ from lc_engine.identity.oidc import (
     is_oidc_enabled,
     start_oidc_login,
 )
+from lc_engine.identity.qr import encode_qr_matrix
 from lc_engine.identity.sessions import (
     SESSION_COOKIE_NAME_DEV,
     SESSION_COOKIE_NAME_HTTPS,
@@ -86,6 +87,7 @@ __all__ = [
     "decode_and_validate_id_token",
     "disable_totp",
     "enable_totp",
+    "encode_qr_matrix",
     "ensure_setup_token",
     "extract_client_ip",
     "generate_recovery_codes",

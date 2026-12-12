@@ -7,6 +7,7 @@ from collections import defaultdict
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Set, Tuple
 
+from lc_engine import perf_cache
 from lc_engine.audit_log import record_security_event
 from lc_engine.db import DB_LOCK, utc_now_iso
 from lc_engine.errors import ConflictError, NotFoundError, ValidationError
@@ -424,6 +425,7 @@ def commit_rollback(
 
         batch_row = _fetch_batch_row(conn, batch_id)
 
+    perf_cache.bump_endorsements(conn)
     return {"batch": _serialize_batch(batch_row), "revoked_count": revoked_count}
 
 
@@ -476,6 +478,7 @@ def undo_rollback(conn: sqlite3.Connection, batch_id: int, admin_id: int) -> Dic
                 meta={"batch_id": batch_id, "restored_count": restored_count},
             )
         updated = _fetch_batch_row(conn, batch_id)
+    perf_cache.bump_endorsements(conn)
     return {"batch": _serialize_batch(updated), "restored_count": restored_count}
 
 

@@ -72,3 +72,88 @@ export async function apiFetch(url, options = {}) {
   }
   return data || {};
 }
+
+// ============================================================================
+// M4 Scoped Curricula, Encrypted DB Packs, Bundle Import & Individual Clones
+// ============================================================================
+
+export async function fetchDbPacks(opts = {}) {
+  const params = new URLSearchParams();
+  const scope = opts.scope;
+  const ownerUserId = opts.ownerUserId ?? opts.owner_user_id;
+  if (scope) params.set("scope", String(scope));
+  if (ownerUserId != null && ownerUserId !== "") {
+    params.set("owner_user_id", String(ownerUserId));
+  }
+  const qs = params.toString();
+  return apiFetch(`/api/curricula/db-packs${qs ? `?${qs}` : ""}`);
+}
+
+export async function importCurriculumBundle(opts = {}) {
+  const body = {
+    bundle: opts.bundle,
+    scope: opts.scope || "shared_db",
+    commit: Boolean(opts.commit),
+  };
+  const ownerUserId = opts.ownerUserId ?? opts.owner_user_id;
+  const expectedRevision = opts.expectedRevision ?? opts.expected_revision;
+  const assignTo = opts.assignTo ?? opts.assign_to;
+  if (ownerUserId != null && ownerUserId !== "") {
+    body.owner_user_id = Number(ownerUserId);
+  }
+  if (expectedRevision != null && expectedRevision !== "") {
+    body.expected_revision = Number(expectedRevision);
+  }
+  if (assignTo != null) {
+    body.assign_to = assignTo;
+  }
+  return apiFetch("/api/curricula/import", {
+    method: "POST",
+    body,
+  });
+}
+
+export async function cloneSkillToIndividual(opts = {}) {
+  const ownerUserId = opts.ownerUserId ?? opts.owner_user_id;
+  const sourceSkillId = opts.sourceSkillId ?? opts.source_skill_id;
+  const packId = opts.packId ?? opts.pack_id;
+  const expectedRevision = opts.expectedRevision ?? opts.expected_revision;
+  const overrides = opts.overrides;
+
+  const body = {
+    owner_user_id: Number(ownerUserId),
+    source_skill_id: String(sourceSkillId || ""),
+  };
+  if (packId) body.pack_id = String(packId);
+  if (expectedRevision != null && expectedRevision !== "") {
+    body.expected_revision = Number(expectedRevision);
+  }
+  if (overrides && typeof overrides === "object") {
+    body.overrides = overrides;
+  }
+  return apiFetch("/api/curricula/db-packs/clone-skill", {
+    method: "POST",
+    body,
+  });
+}
+
+export async function fetchCurriculumAssignments(opts = {}) {
+  const params = new URLSearchParams();
+  const packId = opts.packId ?? opts.pack_id;
+  if (packId) params.set("pack_id", String(packId));
+  const qs = params.toString();
+  return apiFetch(`/api/curricula/assignments${qs ? `?${qs}` : ""}`);
+}
+
+export async function createCurriculumAssignment(payload = {}) {
+  return apiFetch("/api/curricula/assignments", {
+    method: "POST",
+    body: payload,
+  });
+}
+
+export async function revokeCurriculumAssignment(assignmentId) {
+  return apiFetch(`/api/curricula/assignments/${encodeURIComponent(assignmentId)}`, {
+    method: "DELETE",
+  });
+}

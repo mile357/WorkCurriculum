@@ -5,12 +5,13 @@ from __future__ import annotations
 import sqlite3
 from typing import Any, Dict
 
-from lc_engine import authz
+from lc_engine import authz, perf_cache
 from lc_engine.audit_log import record_security_event
 from lc_engine.db import DB_LOCK, utc_now_iso
 from lc_engine.errors import NotFoundError, ValidationError
 from lc_engine.ledger.standings import level_to_x2, x2_to_level
 from lc_engine.org import get_user_by_id
+from lc_engine.packs import compute_skill_hash
 
 
 def grant_endorsement(
@@ -27,12 +28,6 @@ def grant_endorsement(
     sid = skill_id.strip()
     level_x2 = level_to_x2(level, allow_zero=False)
 
-    skill_def = catalog.get("skills", {}).get(sid)
-    if skill_def is None:
-        raise NotFoundError(f"Skill '{sid}' not found in active curriculum.")
-    if skill_def.get("disabled"):
-        raise ValidationError(f"Skill '{sid}' is currently disabled.")
-
     now = utc_now_iso()
     with DB_LOCK:
         approver = get_user_by_id(conn, int(approver_id))
@@ -45,15 +40,21 @@ def grant_endorsement(
             catalog,
             via_signoff_request=via_signoff_request,
         )
+        skill_def = catalog.get("skills", {}).get(sid)
+        if skill_def is None:
+            raise NotFoundError(f"Skill '{sid}' not found in active curriculum.")
+        if skill_def.get("disabled"):
+            raise ValidationError(f"Skill '{sid}' is currently disabled.")
+        skill_hash = compute_skill_hash(skill_def)
 
         if conn.in_transaction:
             cur = conn.execute(
                 """
                 INSERT INTO endorsements
-                  (learner_id, skill_id, level_x2, approver_id, approver_authority, created_at, revoked_by_batch_id)
-                VALUES (?, ?, ?, ?, ?, ?, NULL)
+                  (learner_id, skill_id, level_x2, approver_id, approver_authority, created_at, revoked_by_batch_id, skill_hash)
+                VALUES (?, ?, ?, ?, ?, ?, NULL, ?)
                 """,
-                (int(learner_id), sid, level_x2, approver["id"], authority, now),
+                (int(learner_id), sid, level_x2, approver["id"], authority, now, skill_hash),
             )
             eid = int(cur.lastrowid)
             record_security_event(
@@ -73,10 +74,10 @@ def grant_endorsement(
                 cur = conn.execute(
                     """
                     INSERT INTO endorsements
-                      (learner_id, skill_id, level_x2, approver_id, approver_authority, created_at, revoked_by_batch_id)
-                    VALUES (?, ?, ?, ?, ?, ?, NULL)
+                      (learner_id, skill_id, level_x2, approver_id, approver_authority, created_at, revoked_by_batch_id, skill_hash)
+                    VALUES (?, ?, ?, ?, ?, ?, NULL, ?)
                     """,
-                    (int(learner_id), sid, level_x2, approver["id"], authority, now),
+                    (int(learner_id), sid, level_x2, approver["id"], authority, now, skill_hash),
                 )
                 eid = int(cur.lastrowid)
                 record_security_event(
@@ -92,6 +93,7 @@ def grant_endorsement(
                     },
                 )
 
+    perf_cache.bump_endorsements(conn)
     return {
         "id": eid,
         "learner_id": int(learner_id),
@@ -101,4 +103,5 @@ def grant_endorsement(
         "approver_name": approver["display_name"],
         "approver_authority": authority,
         "created_at": now,
+        "skill_hash": skill_hash,
     }

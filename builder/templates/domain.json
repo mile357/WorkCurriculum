@@ -1,0 +1,11 @@
+{
+  "id": "my-domain",
+  "name": "Service Reliability & Triage",
+  "short_name": "Triage",
+  "ring": 1,
+  "order": 1,
+  "icon": "shield",
+  "accent_hint": "#1F8A88",
+  "description": "Classify service alerts accurately, run structured operational triage, and lead blameless recovery reviews.",
+  "unlock_rules": null
+}

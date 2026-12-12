@@ -57,7 +57,7 @@ def _save_user_celebrations(
 
 
 def _zero_progress_unlocks(catalog: Dict[str, Any]) -> Tuple[List[str], List[str]]:
-    base_eval = _evaluate_graph(catalog, {})
+    base_eval = _evaluate_graph(catalog, {}, read_only=True)
     base_domains = sorted(
         did for did, d_eval in base_eval.get("domains", {}).items() if d_eval.get("unlocked")
     )

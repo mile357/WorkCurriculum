@@ -1,0 +1,105 @@
+{
+  "schema_version": 2,
+  "domain_id": "my-domain",
+  "title": "Service Reliability & Triage — Knowledge Check",
+  "description": "Optional Level 2.0 foundations check for skills with objective conceptual criteria. Capped strictly at 2.0.",
+  "max_level": 2.0,
+  "partial_coverage": true,
+  "skill_checks": [
+    {
+      "skill_id": "my-domain.foundational-concept",
+      "questions": [
+        {
+          "id": "foundational-concept-q1",
+          "criterion_index": 0,
+          "critical_safety": false,
+          "prompt": "Why do reliability teams monitor p95 or p99 latency in addition to average latency?",
+          "options": [
+            {
+              "id": "a",
+              "label": "Averages smooth out slow outliers and can hide severe tail failures affecting real users",
+              "correct": true
+            },
+            {
+              "id": "b",
+              "label": "Percentile metrics require less storage and compute than arithmetic averages",
+              "correct": false
+            },
+            {
+              "id": "c",
+              "label": "Average latency cannot be calculated when HTTP error responses are present",
+              "correct": false
+            },
+            {
+              "id": "u",
+              "label": "I'm not sure yet",
+              "correct": false,
+              "is_unsure": true
+            }
+          ],
+          "explanation": "High-percentile latency surfaces slow tail requests that an arithmetic mean masks during partial degradation."
+        },
+        {
+          "id": "foundational-concept-q2",
+          "criterion_index": 1,
+          "critical_safety": false,
+          "prompt": "When investigating a failed checkout request across microservices, which log field best links all downstream calls from that single user attempt?",
+          "options": [
+            {
+              "id": "a",
+              "label": "The application container hostname",
+              "correct": false
+            },
+            {
+              "id": "b",
+              "label": "The shared request or correlation ID propagated across services",
+              "correct": true
+            },
+            {
+              "id": "c",
+              "label": "The HTTP response body byte length",
+              "correct": false
+            },
+            {
+              "id": "u",
+              "label": "I'm not sure yet",
+              "correct": false,
+              "is_unsure": true
+            }
+          ],
+          "explanation": "A propagated correlation or trace ID ties every service log line from one request into a single timeline."
+        },
+        {
+          "id": "foundational-concept-q3",
+          "criterion_index": 2,
+          "critical_safety": false,
+          "prompt": "One worker instance shows a brief 20-second CPU spike while overall error rate, p99 latency, and request success stay normal. What does this indicate?",
+          "options": [
+            {
+              "id": "a",
+              "label": "A localized transient spike rather than confirmed customer-impacting degradation",
+              "correct": true
+            },
+            {
+              "id": "b",
+              "label": "An immediate full-fleet outage requiring emergency rollback of all services",
+              "correct": false
+            },
+            {
+              "id": "c",
+              "label": "A broken observability pipeline that is dropping all customer error metrics",
+              "correct": false
+            },
+            {
+              "id": "u",
+              "label": "I'm not sure yet",
+              "correct": false,
+              "is_unsure": true
+            }
+          ],
+          "explanation": "Checking customer-facing error and latency signals distinguishes harmless single-node bursts from true service impact."
+        }
+      ]
+    }
+  ]
+}

@@ -3,18 +3,18 @@
  * Powered by a single lightweight GET /api/team?root=<id> call (zero N+1 /api/state fan-out).
  */
 
-import { apiFetch } from "../api.js?v=43";
+import { apiFetch } from "../api.js?v=44";
 import {
   LEVELS_ALL,
   formatAuthorityLabel,
   formatDate,
   formatLevel,
   tierFallbackLabel,
-} from "../constants.js?v=43";
-import { openSignoffModal } from "../modals.js?v=43";
-import { appHooks, appState, userDisplayName } from "../state.js?v=43";
-import { clear, el, openDialogModal, showToast } from "../ui-kit.js?v=43";
-import { openPlacementReviewModal } from "./guide-placements.js?v=43";
+} from "../constants.js?v=44";
+import { openSignoffModal } from "../modals.js?v=44";
+import { appHooks, appState, userDisplayName } from "../state.js?v=44";
+import { clear, el, openDialogModal, showToast } from "../ui-kit.js?v=44";
+import { openPlacementReviewModal } from "./guide-placements.js?v=44";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 

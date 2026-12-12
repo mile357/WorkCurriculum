@@ -17,7 +17,7 @@ from collections import defaultdict
 from typing import Any, Dict, List, Mapping, Optional, Set, Tuple
 
 from lc_engine.db import DB_LOCK, utc_now_iso
-from lc_engine.errors import ConflictError, ForbiddenError, NotFoundError
+from lc_engine.errors import ConflictError, ForbiddenError, NotFoundError, ValidationError
 from lc_engine.org import get_ancestor_ids, get_descendant_ids
 
 
@@ -33,6 +33,95 @@ def can_manage_curriculum(viewer: Optional[Mapping[str, Any]]) -> bool:
 
 def can_admin_org(viewer: Optional[Mapping[str, Any]]) -> bool:
     return _is_active_user(viewer) and bool(viewer.get("is_super_admin"))  # type: ignore[union-attr]
+
+
+def _is_active_user_id(conn: sqlite3.Connection, user_id: int) -> bool:
+    with DB_LOCK:
+        row = conn.execute(
+            "SELECT 1 FROM users WHERE id = ? AND archived_at IS NULL",
+            (int(user_id),),
+        ).fetchone()
+    return row is not None
+
+
+def can_author_individual_pack(
+    conn: sqlite3.Connection,
+    viewer: Optional[Mapping[str, Any]],
+    owner_user_id: int,
+) -> bool:
+    """True iff active viewer is Super Admin or an ancestor Line Manager of active `owner_user_id`.
+
+    Strictly False for `can_author_curricula` without Super Admin or Line Manager authority!
+    """
+    if not _is_active_user(viewer):
+        return False
+    assert viewer is not None
+    try:
+        oid = int(owner_user_id)
+    except (TypeError, ValueError):
+        return False
+    if not _is_active_user_id(conn, oid):
+        return False
+    if viewer.get("is_super_admin"):
+        return True
+    return oid in get_descendant_ids(conn, int(viewer["id"]))
+
+
+def can_view_individual_pack(
+    conn: sqlite3.Connection,
+    viewer: Optional[Mapping[str, Any]],
+    owner_user_id: int,
+) -> bool:
+    """True iff viewer may view `owner_user_id`'s progress (self, ancestor line manager, active grant, or Super Admin)."""
+    if not _is_active_user(viewer):
+        return False
+    try:
+        oid = int(owner_user_id)
+    except (TypeError, ValueError):
+        return False
+    return can_view_progress(conn, viewer, oid)
+
+
+def can_assign_pack(
+    conn: sqlite3.Connection,
+    viewer: Optional[Mapping[str, Any]],
+    target_type: str,
+    target_user_id: Optional[int],
+) -> bool:
+    """Authorize assigning or revoking a DB pack to 'org', 'user', or 'subtree'."""
+    if not _is_active_user(viewer):
+        return False
+    assert viewer is not None
+    ttype = str(target_type or "").strip()
+    if ttype == "org":
+        return can_manage_curriculum(viewer)
+    if ttype in ("user", "subtree"):
+        if target_user_id is None:
+            return False
+        try:
+            tid = int(target_user_id)
+        except (TypeError, ValueError):
+            return False
+        if not _is_active_user_id(conn, tid):
+            return False
+        if viewer.get("is_super_admin"):
+            return True
+        return tid in get_descendant_ids(conn, int(viewer["id"]))
+    return False
+
+
+def is_skill_peer_mentorable(
+    skill_id: str, skill_def: Optional[Mapping[str, Any]] = None
+) -> bool:
+    """Return False for individual (`ind-*`) tracks or skills with `peer_mentorable: false`."""
+    if str(skill_id or "").startswith("ind-"):
+        return False
+    if isinstance(skill_def, Mapping):
+        if skill_def.get("is_individual") is True:
+            return False
+        if skill_def.get("peer_mentorable") is False:
+            return False
+    return True
 
 
 def visible_subject_ids(conn: sqlite3.Connection, viewer: Optional[Mapping[str, Any]]) -> Set[int]:
@@ -126,11 +215,124 @@ def _user_holds_unlocked_l4(
         get_learner_achieved_levels,
     )
 
+    from lc_engine.perf_cache import eval_peer_graph_cached
+
     achieved = get_learner_achieved_levels(conn, user_id)
     if float(achieved.get(skill_id, 0.0)) < 4.0:
         return False
-    eval_res = _evaluate_graph(catalog, achieved)
+    eval_res = eval_peer_graph_cached(catalog, achieved)
     return _skill_is_unlocked_l4(eval_res, skill_id)
+
+
+def _check_endorse_pre_catalog(
+    conn: sqlite3.Connection,
+    approver: Optional[Mapping[str, Any]],
+    learner_id: int,
+    skill_id: str,
+    level_x2: int,
+    via_signoff_request: bool = False,
+) -> Tuple[bool, Optional[str], Optional[str], str]:
+    """Validate approver/learner status and endorsement relationship BEFORE inspecting learner's catalog.
+
+    Returns `(ok, tentative_authority, error_kind, reason)` so unauthorized callers receive a
+    uniform `403 ForbiddenError` whether `skill_id` exists in the learner's catalog or not.
+    """
+    if not _is_active_user(approver):
+        return (
+            False,
+            None,
+            "forbidden",
+            "Archived or unauthenticated accounts cannot grant endorsements.",
+        )
+    assert approver is not None
+    aid = int(approver["id"])
+    lid = int(learner_id)
+
+    if aid == lid:
+        return False, None, "forbidden", "Self-sign-off is not allowed."
+
+    if level_x2 < 1 or level_x2 > 8:
+        return False, None, "validation", "Level must be between 0.5 and 4.0."
+
+    with DB_LOCK:
+        learner_row = conn.execute(
+            "SELECT id, archived_at FROM users WHERE id = ?", (lid,)
+        ).fetchone()
+    if learner_row is None:
+        if approver.get("is_super_admin"):
+            return False, None, "not_found", "Learner not found."
+        return False, None, "forbidden", "Not authorized to endorse this skill."
+
+    ancestors = get_ancestor_ids(conn, lid)
+    is_line = aid in ancestors
+    is_admin = bool(approver.get("is_super_admin"))
+
+    if not is_line and not is_admin:
+        if str(skill_id or "").startswith("ind-"):
+            return False, None, "forbidden", "Peer sign-off is not enabled on this skill."
+        if level_x2 > 6:
+            return (
+                False,
+                None,
+                "forbidden",
+                "Levels above 3.0 (3.5 and 4.0) require a Manager or Org Admin.",
+            )
+        if not via_signoff_request:
+            now = utc_now_iso()
+            with DB_LOCK:
+                has_open_req = conn.execute(
+                    """
+                    SELECT 1
+                    FROM signoff_requests
+                    WHERE learner_id = ? AND approver_id = ? AND skill_id = ?
+                      AND status = 'pending' AND expires_at > ?
+                    LIMIT 1
+                    """,
+                    (lid, aid, skill_id, now),
+                ).fetchone()
+            if has_open_req is None:
+                return (
+                    False,
+                    None,
+                    "forbidden",
+                    "Peer Mentors may only endorse up to 3.0 via an open sign-off request from the member.",
+                )
+        tentative_authority = "peer"
+    else:
+        tentative_authority = "line" if is_line else "guide"
+
+    if learner_row["archived_at"] is not None:
+        return False, None, "conflict", "Cannot endorse an archived user."
+
+    return True, tentative_authority, None, ""
+
+
+def require_endorse_pre_catalog(
+    conn: sqlite3.Connection,
+    approver: Optional[Mapping[str, Any]],
+    learner_id: int,
+    skill_id: str,
+    level_x2: int,
+    via_signoff_request: bool = False,
+) -> str:
+    """Enforce pre-catalog endorsement authority and raise appropriate AppError before catalog lookup."""
+    ok, tentative_authority, err_kind, reason = _check_endorse_pre_catalog(
+        conn,
+        approver,
+        learner_id,
+        skill_id,
+        level_x2,
+        via_signoff_request=via_signoff_request,
+    )
+    if not ok or tentative_authority is None:
+        if err_kind == "not_found":
+            raise NotFoundError(reason or "Learner not found.")
+        if err_kind == "conflict":
+            raise ConflictError(reason or "Cannot endorse an archived user.")
+        if err_kind == "validation":
+            raise ValidationError(reason or "Invalid endorsement parameters.")
+        raise ForbiddenError(reason or "Not authorized to endorse this skill.")
+    return tentative_authority
 
 
 def can_endorse(
@@ -143,73 +345,36 @@ def can_endorse(
     via_signoff_request: bool = False,
 ) -> Tuple[bool, Optional[str], str]:
     """Return `(allowed, approver_authority, denial_reason)` without mutating DB."""
-    if not _is_active_user(approver):
-        return False, None, "Archived or unauthenticated accounts cannot grant endorsements."
-    assert approver is not None
-    aid = int(approver["id"])
-    lid = int(learner_id)
+    ok, tentative_authority, _err_kind, reason = _check_endorse_pre_catalog(
+        conn,
+        approver,
+        learner_id,
+        skill_id,
+        level_x2,
+        via_signoff_request=via_signoff_request,
+    )
+    if not ok or tentative_authority is None:
+        return False, None, reason
 
-    if aid == lid:
-        return False, None, "Self-sign-off is not allowed."
-
-    if level_x2 < 1 or level_x2 > 8:
-        return False, None, "Level must be between 0.5 and 4.0."
-
+    # Only inspect learner's catalog AFTER confirming authority or an open pending request.
     skill_def = catalog.get("skills", {}).get(skill_id)
     if skill_def is None:
         return False, None, f"Skill '{skill_id}' not found."
 
-    with DB_LOCK:
-        learner_row = conn.execute(
-            "SELECT id, archived_at FROM users WHERE id = ?", (lid,)
-        ).fetchone()
-    if learner_row is None:
-        return False, None, "Learner account not found."
-    if learner_row["archived_at"] is not None:
-        return False, None, "Cannot endorse an archived user."
+    if tentative_authority in ("line", "guide"):
+        return True, tentative_authority, ""
 
-    ancestors = get_ancestor_ids(conn, lid)
-    if aid in ancestors:
-        return True, "line", ""
-
-    if approver.get("is_super_admin"):
-        return True, "guide", ""
-
-    # Peer Mentor path
-    if skill_def.get("peer_mentorable") is False:
+    assert approver is not None
+    aid = int(approver["id"])
+    if not is_skill_peer_mentorable(skill_id, skill_def):
         return False, None, "Peer sign-off is not enabled on this skill."
-    if level_x2 > 6:
-        return False, None, "Levels above 3.0 (3.5 and 4.0) require a Manager or Org Admin."
     if not _user_holds_unlocked_l4(conn, aid, skill_id, catalog):
         return (
             False,
             None,
             "Peer approver must hold an active, unlocked Level 4.0 on this skill.",
         )
-
-    if via_signoff_request:
-        return True, "peer", ""
-
-    now = utc_now_iso()
-    with DB_LOCK:
-        has_open_req = conn.execute(
-            """
-            SELECT 1
-            FROM signoff_requests
-            WHERE learner_id = ? AND approver_id = ? AND skill_id = ?
-              AND status = 'pending' AND expires_at > ?
-            LIMIT 1
-            """,
-            (lid, aid, skill_id, now),
-        ).fetchone()
-    if has_open_req is not None:
-        return True, "peer", ""
-
-    return (
-        False,
-        None,
-        "Peer Mentors may only endorse up to 3.0 via an open sign-off request from the member.",
-    )
+    return True, "peer", ""
 
 
 def require_can_endorse(
@@ -222,27 +387,33 @@ def require_can_endorse(
     via_signoff_request: bool = False,
 ) -> str:
     """Enforce `can_endorse` and return `'guide'|'line'|'peer'`, raising appropriate AppError."""
-    with DB_LOCK:
-        learner_row = conn.execute(
-            "SELECT id, archived_at FROM users WHERE id = ?", (int(learner_id),)
-        ).fetchone()
-    if learner_row is None:
-        raise NotFoundError("Learner not found.")
-    if learner_row["archived_at"] is not None:
-        raise ConflictError("Cannot endorse an archived user.")
-
-    allowed, authority, reason = can_endorse(
+    tentative_authority = require_endorse_pre_catalog(
         conn,
         approver,
         learner_id,
         skill_id,
         level_x2,
-        catalog,
         via_signoff_request=via_signoff_request,
     )
-    if not allowed or authority is None:
-        raise ForbiddenError(reason or "Not authorized to endorse this skill.")
-    return authority
+
+    skill_def = catalog.get("skills", {}).get(skill_id)
+    if skill_def is None:
+        raise NotFoundError(f"Skill '{skill_id}' not found in active curriculum.")
+    if skill_def.get("disabled"):
+        raise ValidationError(f"Skill '{skill_id}' is currently disabled.")
+
+    if tentative_authority in ("line", "guide"):
+        return tentative_authority
+
+    assert approver is not None
+    aid = int(approver["id"])
+    if not is_skill_peer_mentorable(skill_id, skill_def):
+        raise ForbiddenError("Peer sign-off is not enabled on this skill.")
+    if not _user_holds_unlocked_l4(conn, aid, skill_id, catalog):
+        raise ForbiddenError(
+            "Peer approver must hold an active, unlocked Level 4.0 on this skill."
+        )
+    return "peer"
 
 
 def build_skill_approval_context(
@@ -255,7 +426,7 @@ def build_skill_approval_context(
     from lc_engine.ledger.standings import (
         _evaluate_graph,
         _skill_is_unlocked_l4,
-        get_learner_achieved_levels,
+        get_learners_achieved_levels_batch,
         x2_to_level,
     )
 
@@ -319,16 +490,32 @@ def build_skill_approval_context(
     # Evaluate L4 status once per opted-in candidate (plus viewer if viewer holds any L4)
     opted_mentors_by_skill: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
     viewer_l4_skills: Set[str] = set()
-    skill_ids = list((catalog.get("skills") or {}).keys())
+    skills_map = catalog.get("skills") or {}
+    mentorable_skill_set = {
+        sk_id for sk_id, s_def in skills_map.items() if is_skill_peer_mentorable(sk_id, s_def)
+    }
 
-    for lr in l4_rows:
-        cid = int(lr["learner_id"])
-        u = users_by_id.get(cid)
-        if u is None:
+    candidate_ids = [
+        int(lr["learner_id"])
+        for lr in l4_rows
+        if int(lr["learner_id"]) in users_by_id
+    ]
+    achieved_by_candidate = get_learners_achieved_levels_batch(conn, candidate_ids)
+
+    for cid in candidate_ids:
+        u = users_by_id[cid]
+        achieved = achieved_by_candidate.get(cid, {})
+        l4_candidates = [
+            sk_id
+            for sk_id, lvl in achieved.items()
+            if lvl >= 4.0 and sk_id in mentorable_skill_set
+        ]
+        if not l4_candidates:
             continue
-        achieved = get_learner_achieved_levels(conn, cid)
-        eval_res = _evaluate_graph(catalog, achieved)
-        for sk_id in skill_ids:
+        from lc_engine.perf_cache import eval_peer_graph_cached
+
+        eval_res = eval_peer_graph_cached(catalog, achieved)
+        for sk_id in l4_candidates:
             if not _skill_is_unlocked_l4(eval_res, sk_id):
                 continue
             if cid == vid:
@@ -383,7 +570,7 @@ def get_skill_approval_info(
     vid = ctx["viewer_id"]
     sid = ctx["subject_id"]
     skill_def = (catalog.get("skills") or {}).get(skill_id) or {}
-    peer_ok = skill_def.get("peer_mentorable", True) is not False
+    peer_ok = is_skill_peer_mentorable(skill_id, skill_def)
 
     chips = list(ctx["line_chips"])
     if peer_ok:

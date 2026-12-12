@@ -15,6 +15,7 @@ from typing import Any
 
 MAX_ICON_FILE_BYTES = 64 * 1024  # 64 KB
 MAX_ICON_SHAPES = 64
+MAX_SVG_GROUP_DEPTH = 32
 
 _ICON_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,127}$")
 _SAFE_PATH_D_RE = re.compile(r"^[0-9eE.+\-,\sMmLlHhVvCcSsQqTtAaZz]+$")
@@ -219,7 +220,9 @@ def parse_svg_icon_text(svg_text: str, label: str = "icon.svg") -> dict[str, Any
 
     shapes: list[dict[str, str]] = []
 
-    def _walk(node: ET.Element) -> None:
+    def _walk(node: ET.Element, depth: int = 0) -> None:
+        if depth > MAX_SVG_GROUP_DEPTH:
+            raise ValueError(f"{label}: SVG group nesting exceeds maximum depth.")
         for child in node:
             tag = _local_tag(child.tag)
             if tag in _FORBIDDEN_TAGS:
@@ -228,7 +231,7 @@ def parse_svg_icon_text(svg_text: str, label: str = "icon.svg") -> dict[str, Any
             if tag in _IGNORED_METADATA_TAGS:
                 continue
             if tag == "g":
-                _walk(child)
+                _walk(child, depth + 1)
                 continue
             if tag in _ALLOWED_PRIMITIVES:
                 if len(shapes) >= MAX_ICON_SHAPES:
@@ -238,7 +241,7 @@ def parse_svg_icon_text(svg_text: str, label: str = "icon.svg") -> dict[str, Any
                 shapes.append(_extract_shape(tag, child, label))
             # Other benign SVG metadata tags are ignored safely
 
-    _walk(root)
+    _walk(root, 0)
 
     if not shapes:
         raise ValueError(

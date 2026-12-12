@@ -2,18 +2,20 @@
  * WorkCurriculum — Team: Curriculum & Sync (Unified Installed Packs View)
  */
 
-import { apiFetch } from "../api.js?v=43";
-import { appState } from "../state.js?v=43";
-import { clear, el } from "../ui-kit.js?v=43";
-import { renderInstalledPacksSection } from "./guide-packs-panel.js?v=43";
+import { apiFetch, fetchDbPacks } from "../api.js?v=44";
+import { appState } from "../state.js?v=44";
+import { clear, el } from "../ui-kit.js?v=44";
+import { renderDbPacksSection, renderInstalledPacksSection } from "./guide-packs-panel.js?v=44";
 
 export async function renderGuideCurriculumTab(container) {
-  const [curr, srcData] = await Promise.all([
+  const [curr, srcData, dbPackData] = await Promise.all([
     apiFetch("/api/admin/curriculum"),
     apiFetch("/api/admin/sync/sources"),
+    fetchDbPacks().catch(() => ({ packs: [] })),
   ]);
   appState.curriculumData = curr;
   appState.syncSources = srcData.sources || [];
+  const dbPacks = Array.isArray(dbPackData && dbPackData.packs) ? dbPackData.packs : [];
 
   const draw = () => {
     clear(container);
@@ -36,6 +38,13 @@ export async function renderGuideCurriculumTab(container) {
         ])
       );
     }
+
+    container.appendChild(
+      renderDbPacksSection({
+        dbPacks,
+        onRefresh: () => renderGuideCurriculumTab(container),
+      })
+    );
 
     container.appendChild(
       renderInstalledPacksSection({

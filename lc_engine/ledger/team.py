@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 from collections import defaultdict
-from typing import Any, Dict, List, Mapping, Optional, Set
+from typing import Any, Callable, Dict, List, Mapping, Optional, Set
 
 from lc_engine import authz
 from lc_engine.db import DB_LOCK
@@ -15,6 +15,7 @@ from lc_engine.ledger.standings import (
     _skill_is_unlocked_l4,
     get_active_skill_ids,
     get_learner_achieved_levels,
+    get_learners_achieved_levels_batch,
 )
 from lc_engine.org import get_ancestor_ids, get_direct_reports, get_user_by_id
 
@@ -24,6 +25,7 @@ def build_team_view(
     viewer: Mapping[str, Any],
     root_id: Optional[int],
     catalog: Dict[str, Any],
+    catalog_resolver: Optional[Callable[[int], Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """Return lightweight one-level subtree view (zero mastery counts, zero last_activity)."""
     vid = int(viewer["id"])
@@ -77,8 +79,23 @@ def build_team_view(
             rep_counts[int(r["manager_id"])] += 1
     pending_placements = {int(r["learner_id"]): int(r["cnt"]) for r in placement_rows}
 
+    # Deduplicate catalog_resolver calls within a single build_team_view request
+    req_cat_cache: Dict[int, Dict[str, Any]] = {target_root_id: catalog}
+
+    def _resolve_cat(uid: int) -> Dict[str, Any]:
+        if catalog_resolver is None:
+            return catalog
+        uid_int = int(uid)
+        cached_c = req_cat_cache.get(uid_int)
+        if cached_c is None:
+            cached_c = catalog_resolver(uid_int)
+            req_cat_cache[uid_int] = cached_c
+        return cached_c
+
     # Fetch all incoming requests addressed to viewer
-    reqs_data = list_signoff_requests(conn, vid, catalog)
+    reqs_data = list_signoff_requests(
+        conn, vid, catalog, catalog_resolver=_resolve_cat if catalog_resolver is not None else None
+    )
     incoming_all = reqs_data["incoming"]
     reqs_by_member: Dict[int, List[Dict[str, Any]]] = defaultdict(list)
     member_id_set = set(member_ids)
@@ -100,17 +117,38 @@ def build_team_view(
         else:
             incoming_peer_requests.append(req)
 
+    active_by_member: Dict[int, List[str]] = defaultdict(list)
+    if member_ids:
+        m_placeholders = ",".join("?" for _ in member_ids)
+        with DB_LOCK:
+            act_rows = conn.execute(
+                f"""
+                SELECT user_id, skill_id
+                FROM active_skills
+                WHERE user_id IN ({m_placeholders})
+                ORDER BY user_id ASC, pinned_at ASC, skill_id ASC
+                """,
+                tuple(member_ids),
+            ).fetchall()
+        for ar in act_rows:
+            active_by_member[int(ar["user_id"])].append(ar["skill_id"])
+
+    active_member_ids = [mid for mid in member_ids if active_by_member.get(mid)]
+    achieved_by_member = get_learners_achieved_levels_batch(conn, active_member_ids)
+
     members_out: List[Dict[str, Any]] = []
     for m in direct_reports:
         mid = int(m["id"])
-        active_ids = get_active_skill_ids(conn, mid)
+        active_ids = active_by_member.get(mid, [])
         focus_items: List[Dict[str, Any]] = []
         if active_ids:
-            achieved = get_learner_achieved_levels(conn, mid)
-            eval_res = _evaluate_graph(catalog, achieved)
+            m_cat = _resolve_cat(mid)
+            m_skills_map = m_cat.get("skills", {})
+            achieved = achieved_by_member.get(mid, {})
+            eval_res = _evaluate_graph(m_cat, achieved, read_only=True)
             eval_skills = eval_res.get("skills", {})
             for sid in active_ids[:5]:
-                s_def = skills_map.get(sid)
+                s_def = m_skills_map.get(sid)
                 if s_def is None:
                     continue
                 s_eval = eval_skills.get(sid, {})
@@ -178,6 +216,8 @@ def search_people(
             raise ValidationError("skill_id is required when scope='mentors'.")
         if catalog is None or sid not in catalog.get("skills", {}):
             raise NotFoundError(f"Skill '{sid}' not found.")
+        if not authz.is_skill_peer_mentorable(sid, catalog["skills"].get(sid)):
+            return []
         with DB_LOCK:
             candidates = conn.execute(
                 """
@@ -194,12 +234,25 @@ def search_people(
                 """,
                 (sid, vid),
             ).fetchall()
+        filtered_candidates = [
+            c
+            for c in candidates
+            if not q_lower
+            or q_lower in c["display_name"].lower()
+            or q_lower in (c["job_title"] or "").lower()
+        ]
+        achieved_by_cand = get_learners_achieved_levels_batch(
+            conn, [int(c["id"]) for c in filtered_candidates]
+        )
+        from lc_engine.perf_cache import eval_peer_graph_cached
+
         results: List[Dict[str, Any]] = []
-        for c in candidates:
-            if q_lower and q_lower not in c["display_name"].lower() and q_lower not in (c["job_title"] or "").lower():
+        for c in filtered_candidates:
+            cid = int(c["id"])
+            achieved = achieved_by_cand.get(cid, {})
+            if float(achieved.get(sid, 0.0)) < 4.0:
                 continue
-            achieved = get_learner_achieved_levels(conn, int(c["id"]))
-            eval_res = _evaluate_graph(catalog, achieved)
+            eval_res = eval_peer_graph_cached(catalog, achieved)
             if _skill_is_unlocked_l4(eval_res, sid):
                 results.append(
                     {

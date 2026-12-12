@@ -4,10 +4,12 @@
 
 import {
   RESOURCE_MODALITY_LABELS,
+  formatExperienceLevel,
   halfStepGuideFor,
+  isIndividualTrack,
   isSafeHttpsUrl,
   tierFallbackLabel,
-} from "./js/constants.js?v=43";
+} from "./js/constants.js?v=44";
 
 function escHtml(value) {
   return String(value == null ? "" : value)
@@ -31,6 +33,8 @@ function renderResourcesFooter(resources) {
       const typeLabel = RESOURCE_MODALITY_LABELS[typeKey] || "Resource";
       const author = r.author_or_source ? ` — ${escHtml(r.author_or_source)}` : "";
       const metaParts = [];
+      const expLabel = formatExperienceLevel(r.experience_level);
+      if (expLabel) metaParts.push(escHtml(expLabel));
       if (r.duration_or_scope) metaParts.push(escHtml(r.duration_or_scope));
       if (r.isbn) metaParts.push(`ISBN ${escHtml(r.isbn)}`);
       if (r.co_review_recommended === true) metaParts.push("Discuss with your manager");
@@ -75,6 +79,34 @@ function renderTierSection(levelKey, fallbackLabel, tierData) {
   `;
 }
 
+function renderWorkContextsBlock(skill) {
+  const contexts = Array.isArray(skill && skill.work_context)
+    ? skill.work_context.map((item) => String(item || "").trim()).filter(Boolean)
+    : [];
+  if (contexts.length === 0) return "";
+  const eff = Number(skill && skill.effective_level);
+  let statusNote = "Unlocks at 2.0 Foundations";
+  if (Number.isFinite(eff) && eff >= 3.0) {
+    statusNote = "Entrusted (3.0+)";
+  } else if (Number.isFinite(eff) && eff === 2.5) {
+    statusNote = "With review (2.5)";
+  } else if (Number.isFinite(eff) && eff >= 2.0) {
+    statusNote = "Cleared for supervised work (2.0+)";
+  }
+  const items = contexts
+    .map((c) => `<li><span class="box" aria-hidden="true"></span><span>${escHtml(c)}</span></li>`)
+    .join("");
+  return `
+      <section class="work-context-block">
+        <div class="work-context-head">
+          <h2>Applied Work Contexts (2.0+)</h2>
+          <span class="work-context-status">${escHtml(statusNote)}</span>
+        </div>
+        <ul class="criteria-list">${items}</ul>
+      </section>
+  `;
+}
+
 function buildWorksheetBody(skill, domain, learnerName) {
   const domainName = (domain && domain.name) || (skill && skill.domain_id) || "WorkCurriculum";
   const ringLabel = domain && domain.ring ? `Ring ${domain.ring}` : "";
@@ -82,51 +114,40 @@ function buildWorksheetBody(skill, domain, learnerName) {
   const summary = (skill && skill.summary) || "";
   const scale = (skill && skill.scale) || {};
   const nameDisplay = learnerName ? escHtml(learnerName) : "______________________________";
-  const currentLvl =
-    skill && typeof skill.effective_level === "number"
-      ? `${skill.effective_level.toFixed(1)}`
-      : "____";
-
   const skillType = skill && skill.skill_type;
+  const isWork = skillType === "work_activity";
+  const isIndividual = isIndividualTrack(skill) || isIndividualTrack(domain);
+  const peerMentorable = skill && skill.peer_mentorable !== false && !isIndividual;
+
+  let currentLvl = "____";
+  if (skill && typeof skill.effective_level === "number") {
+    const lvlStr = skill.effective_level.toFixed(1);
+    if (isWork && skill.effective_level === 2.5) {
+      currentLvl = `${lvlStr} (With review)`;
+    } else if (isWork && skill.effective_level >= 3.0 && skill.effective_level < 4.0) {
+      currentLvl = `${lvlStr} (Entrusted)`;
+    } else {
+      currentLvl = lvlStr;
+    }
+  }
+
   const guideRows = halfStepGuideFor(skillType).map(
     ([score, desc]) =>
       `<tr><td class="g-score">${escHtml(score)}</td><td>${escHtml(desc)}</td></tr>`
   ).join("");
 
-  return `
-    <div class="sheet">
-      <header class="sheet-header">
-        <div>
-          <div class="eyebrow">${escHtml(domainName)}${ringLabel ? ` · ${escHtml(ringLabel)}` : ""}</div>
-          <h1>${escHtml(skillName)}</h1>
-          ${summary ? `<p class="summary">${escHtml(summary)}</p>` : ""}
-        </div>
-        <div class="meta-box">
-          <div class="meta-row"><span>Name:</span><strong>${nameDisplay}</strong></div>
-          <div class="meta-row"><span>Current level:</span><strong>${escHtml(currentLvl)}</strong></div>
-          <div class="meta-row"><span>Date:</span><strong>__________________</strong></div>
-        </div>
-      </header>
+  const privateBadgeHtml = isIndividual
+    ? `<span class="private-track-badge"><svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 7V5a3 3 0 0 1 6 0v2"></path><rect x="3.2" y="7" width="9.6" height="7" rx="1.6"></rect></svg> Private individual track</span>`
+    : "";
 
-      <div class="tiers-grid">
-        ${renderTierSection("4.0", tierFallbackLabel(skillType, "4.0"), scale["4.0"])}
-        ${renderTierSection("3.0", tierFallbackLabel(skillType, "3.0"), scale["3.0"])}
-        ${renderTierSection("2.0", tierFallbackLabel(skillType, "2.0"), scale["2.0"])}
-      </div>
+  const tier3Fallback = isWork ? "Entrusted (3.0)" : tierFallbackLabel(skillType, "3.0");
 
-      <section class="guide-block">
-        <h2>0.0–4.0 proficiency reference</h2>
-        <table class="guide-table">
-          <tbody>${guideRows}</tbody>
-        </table>
-      </section>
+  const signoffNoteHtml = peerMentorable
+    ? `Two distinct Peer Mentors (4.0) may sign off up to <strong>3.0</strong>. Levels <strong>3.5</strong> and <strong>4.0</strong> require a manager.`
+    : `<strong>Manager sign-off only.</strong> This skill is endorsed directly by a manager (0.5–4.0).`;
 
-      <section class="signoff-block">
-        <h2>Sign-off (record in app)</h2>
-        <p class="signoff-note">
-          Two distinct Peer Mentors (4.0) may sign off up to <strong>3.0</strong>.
-          Levels <strong>3.5</strong> and <strong>4.0</strong> require a manager.
-        </p>
+  const signoffGridHtml = peerMentorable
+    ? `
         <div class="signoff-grid">
           <div class="signoff-card">
             <div class="signoff-role">Peer Mentor 1 (max 3.0)</div>
@@ -146,7 +167,51 @@ function buildWorksheetBody(skill, domain, learnerName) {
             <div class="line-field"><span>Level recorded:</span><span class="rule"></span></div>
             <div class="line-field"><span>Date &amp; initials:</span><span class="rule"></span></div>
           </div>
+        </div>`
+    : `
+        <div class="signoff-grid signoff-grid--single">
+          <div class="signoff-card">
+            <div class="signoff-role">Manager (0.5–4.0)</div>
+            <div class="line-field"><span>Manager name:</span><span class="rule"></span></div>
+            <div class="line-field"><span>Level recorded:</span><span class="rule"></span></div>
+            <div class="line-field"><span>Date &amp; initials:</span><span class="rule"></span></div>
+          </div>
+        </div>`;
+
+  return `
+    <div class="sheet">
+      <header class="sheet-header">
+        <div>
+          <div class="eyebrow">${escHtml(domainName)}${ringLabel ? ` · ${escHtml(ringLabel)}` : ""}${privateBadgeHtml ? ` ${privateBadgeHtml}` : ""}</div>
+          <h1>${escHtml(skillName)}</h1>
+          ${summary ? `<p class="summary">${escHtml(summary)}</p>` : ""}
         </div>
+        <div class="meta-box">
+          <div class="meta-row"><span>Name:</span><strong>${nameDisplay}</strong></div>
+          <div class="meta-row"><span>Current level:</span><strong>${escHtml(currentLvl)}</strong></div>
+          <div class="meta-row"><span>Date:</span><strong>__________________</strong></div>
+        </div>
+      </header>
+
+      ${renderWorkContextsBlock(skill)}
+
+      <div class="tiers-grid">
+        ${renderTierSection("4.0", tierFallbackLabel(skillType, "4.0"), scale["4.0"])}
+        ${renderTierSection("3.0", tier3Fallback, scale["3.0"])}
+        ${renderTierSection("2.0", tierFallbackLabel(skillType, "2.0"), scale["2.0"])}
+      </div>
+
+      <section class="guide-block">
+        <h2>0.0–4.0 proficiency reference</h2>
+        <table class="guide-table">
+          <tbody>${guideRows}</tbody>
+        </table>
+      </section>
+
+      <section class="signoff-block">
+        <h2>Sign-off (record in app)</h2>
+        <p class="signoff-note">${signoffNoteHtml}</p>
+        ${signoffGridHtml}
       </section>
       ${renderResourcesFooter(skill && skill.resources)}
     </div>
@@ -196,6 +261,51 @@ const PRINT_STYLES = `
     letter-spacing: 0.06em;
     color: #444444;
     margin-bottom: 3px;
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .private-track-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 7.5pt;
+    font-weight: 700;
+    text-transform: none;
+    letter-spacing: 0.02em;
+    border: 1px solid #222222;
+    padding: 1px 6px;
+    border-radius: 3px;
+    color: #111111;
+    background: #f5f5f5;
+  }
+  .work-context-block {
+    border: 1.2px solid #222222;
+    background: #fafafa;
+    padding: 7px 10px;
+    margin-bottom: 10px;
+    break-inside: avoid;
+  }
+  .work-context-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 8px;
+    border-bottom: 1px solid #cccccc;
+    padding-bottom: 4px;
+    margin-bottom: 5px;
+  }
+  .work-context-head h2 {
+    margin: 0;
+    font-size: 9.5pt;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+  }
+  .work-context-status {
+    font-size: 8.5pt;
+    font-weight: 700;
+    color: #222222;
   }
   h1 {
     margin: 0 0 4px 0;
@@ -313,6 +423,9 @@ const PRINT_STYLES = `
     display: grid;
     grid-template-columns: repeat(3, 1fr);
     gap: 10px;
+  }
+  .signoff-grid--single {
+    grid-template-columns: minmax(0, 280px);
   }
   .signoff-card {
     border: 1.2px solid #222222;
@@ -447,7 +560,12 @@ export function printProficiencyScale(skill, domain, learnerName) {
         }
         #printFallbackRoot .sheet { max-width: none; margin: 0; padding: 0; }
         #printFallbackRoot .sheet-header { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; border-bottom: 2px solid #111111; padding-bottom: 10px; margin-bottom: 12px; }
-        #printFallbackRoot .eyebrow { font-size: 9pt; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: #444444; margin-bottom: 3px; }
+        #printFallbackRoot .eyebrow { font-size: 9pt; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: #444444; margin-bottom: 3px; display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+        #printFallbackRoot .private-track-badge { display: inline-flex; align-items: center; gap: 4px; font-size: 7.5pt; font-weight: 700; text-transform: none; letter-spacing: 0.02em; border: 1px solid #222222; padding: 1px 6px; border-radius: 3px; color: #111111; background: #f5f5f5; }
+        #printFallbackRoot .work-context-block { border: 1.2px solid #222222; background: #fafafa; padding: 7px 10px; margin-bottom: 10px; break-inside: avoid; }
+        #printFallbackRoot .work-context-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; border-bottom: 1px solid #cccccc; padding-bottom: 4px; margin-bottom: 5px; }
+        #printFallbackRoot .work-context-head h2 { margin: 0; font-size: 9.5pt; text-transform: uppercase; letter-spacing: 0.04em; }
+        #printFallbackRoot .work-context-status { font-size: 8.5pt; font-weight: 700; color: #222222; }
         #printFallbackRoot h1 { margin: 0 0 4px 0; font-size: 18pt; line-height: 1.15; color: #000000; }
         #printFallbackRoot .summary { margin: 0; font-size: 10pt; color: #333333; }
         #printFallbackRoot .meta-box { min-width: 210px; border: 1px solid #222222; padding: 7px 10px; font-size: 9.5pt; }
@@ -469,6 +587,7 @@ export function printProficiencyScale(skill, domain, learnerName) {
         #printFallbackRoot .signoff-block { border-top: 2px solid #111111; padding-top: 8px; break-inside: avoid; }
         #printFallbackRoot .signoff-note { margin: 0 0 8px 0; font-size: 8.8pt; color: #333333; }
         #printFallbackRoot .signoff-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+        #printFallbackRoot .signoff-grid--single { grid-template-columns: minmax(0, 280px); }
         #printFallbackRoot .signoff-card { border: 1.2px solid #222222; padding: 7px 8px; }
         #printFallbackRoot .signoff-role { font-size: 8.5pt; font-weight: 700; margin-bottom: 6px; border-bottom: 1px solid #dddddd; padding-bottom: 3px; }
         #printFallbackRoot .line-field { display: flex; align-items: flex-end; gap: 4px; font-size: 8.5pt; margin-top: 7px; }

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from lc_engine import authz
 from lc_engine.audit_log import record_security_event
@@ -123,7 +123,10 @@ def create_signoff_request(
 
 
 def list_signoff_requests(
-    conn: sqlite3.Connection, viewer_id: int, catalog: Dict[str, Any]
+    conn: sqlite3.Connection,
+    viewer_id: int,
+    catalog: Dict[str, Any],
+    catalog_resolver: Optional[Callable[[int], Dict[str, Any]]] = None,
 ) -> Dict[str, List[Dict[str, Any]]]:
     """Return {incoming, outgoing} pending requests for viewer (single-skill criteria on incoming)."""
     expire_stale_signoff_requests(conn)
@@ -157,19 +160,26 @@ def list_signoff_requests(
         ).fetchall()
 
     achieved_cache: Dict[int, Dict[str, float]] = {}
+    cat_cache: Dict[int, Dict[str, Any]] = {}
     viewer_user = get_user_by_id(conn, vid)
     viewer_is_super_admin = bool(viewer_user.get("is_super_admin"))
     incoming: List[Dict[str, Any]] = []
     for r in in_rows:
         lid = int(r["learner_id"])
         sid = r["skill_id"]
-        s_def = skills_map.get(sid)
+        if catalog_resolver is not None:
+            if lid not in cat_cache:
+                cat_cache[lid] = catalog_resolver(lid)
+            l_cat = cat_cache[lid]
+        else:
+            l_cat = catalog
+        s_def = (l_cat.get("skills") or {}).get(sid)
         if s_def is None:
             continue
         if lid not in achieved_cache:
             achieved_cache[lid] = get_learner_achieved_levels(conn, lid)
         did = str(s_def.get("domain_id") or "")
-        d_def = domains_map.get(did, {})
+        d_def = (l_cat.get("domains") or {}).get(did, {})
         ancestors = get_ancestor_ids(conn, lid)
         is_line_or_admin = bool(vid in ancestors or viewer_is_super_admin)
         relation = "line" if is_line_or_admin else "mentor"

@@ -2,16 +2,23 @@
 
 from __future__ import annotations
 
+import os
+import re
 import urllib.parse
 from typing import Any, Optional
+
+_CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]")
 
 _VALID_SCALE_KEYS = {"2.0", "3.0", "4.0"}
 _VALID_HALF_STEPS = {0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0}
 _VALID_QUIZ_LEVELS = {0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0}
 _VALID_QUIZ_V2_MAX_LEVELS = {0.5, 1.0, 1.5, 2.0}
-_VALID_SKILL_TYPES = {"capability", "habit"}
-_VALID_RESOURCE_TYPES = {"book", "video", "guide", "interactive"}
+_VALID_SKILL_TYPES = {"capability", "work_activity", "habit"}
+_VALID_RESOURCE_TYPES = {"book", "video", "guide", "interactive", "runbook", "sandbox", "internal"}
+_OPTIONAL_URL_RESOURCE_TYPES = {"book", "internal", "runbook", "sandbox"}
+_INTERNAL_HOST_CHECK_RESOURCE_TYPES = {"internal", "runbook", "sandbox"}
 _VALID_AGE_BANDS = {"8-12", "12-18", "all-ages"}
+_VALID_EXPERIENCE_LEVELS = {"foundational", "practitioner", "senior", "all-levels"}
 _VALID_RESOURCE_LEVELS = {"2.0", "3.0", "4.0"}
 MIN_RING = 1
 MAX_RING = 20
@@ -67,23 +74,82 @@ def get_quiz_covered_skill_ids(quiz: Optional[dict[str, Any]]) -> set[str]:
 
 
 def validate_skill_type(skill_type: Any, context_label: str) -> list[str]:
-    """Validate optional skill_type ('capability' or 'habit')."""
+    """Validate optional skill_type ('capability', 'work_activity', or 'habit')."""
     if skill_type is None:
         return []
     if not isinstance(skill_type, str) or skill_type not in _VALID_SKILL_TYPES:
         return [
-            f"{context_label}: 'skill_type' must be 'capability' or 'habit' (got {skill_type!r})."
+            f"{context_label}: 'skill_type' must be 'capability' or 'habit' or 'work_activity' (got {skill_type!r})."
         ]
     return []
 
 
+def validate_work_context(work_context: Any, context_label: str) -> list[str]:
+    """Validate optional work_context (list of up to 20 non-empty strings, max 240 chars each)."""
+    if work_context is None:
+        return []
+    if not isinstance(work_context, list):
+        return [f"{context_label}: 'work_context' must be a list of non-empty strings."]
+    errors: list[str] = []
+    if len(work_context) > 20:
+        errors.append(f"{context_label}: 'work_context' exceeds maximum of 20 items (got {len(work_context)}).")
+    for idx, item in enumerate(work_context):
+        if not isinstance(item, str) or not item.strip():
+            errors.append(f"{context_label}.work_context[{idx}]: must be a non-empty string.")
+        elif len(item.strip()) > 240:
+            errors.append(
+                f"{context_label}.work_context[{idx}]: exceeds maximum length of 240 characters."
+            )
+    return errors
+
+
+def validate_peer_mentorable(peer_mentorable: Any, context_label: str) -> list[str]:
+    """Validate optional peer_mentorable boolean flag."""
+    if peer_mentorable is None:
+        return []
+    if not isinstance(peer_mentorable, bool):
+        return [f"{context_label}: 'peer_mentorable' must be a boolean (got {peer_mentorable!r})."]
+    return []
+
+
+def validate_experience_level(experience_level: Any, context_label: str) -> list[str]:
+    """Validate optional experience_level string."""
+    if experience_level is None:
+        return []
+    if not isinstance(experience_level, str) or experience_level not in _VALID_EXPERIENCE_LEVELS:
+        return [
+            f"{context_label}: 'experience_level' must be one of {sorted(_VALID_EXPERIENCE_LEVELS)} (got {experience_level!r})."
+        ]
+    return []
+
+
+def _hostname_matches_allowlist(hostname: str, allowlist_raw: str) -> bool:
+    """Return True if lowercase `hostname` matches a comma-separated allowlist (exact or `*.suffix`)."""
+    host = hostname.strip().lower().rstrip(".")
+    if not host:
+        return False
+    for raw_entry in allowlist_raw.split(","):
+        pat = raw_entry.strip().lower().rstrip(".")
+        if not pat:
+            continue
+        if pat.startswith("*."):
+            suffix = pat[1:]  # e.g. '.corp.example'
+            if len(suffix) > 1 and host.endswith(suffix) and len(host) > len(suffix):
+                return True
+        elif host == pat:
+            return True
+    return False
+
+
 def validate_skill_resources(resources: Any, context_label: str) -> list[str]:
-    """Validate optional skill resources array and enforce https:// URL safety."""
+    """Validate optional skill resources array and enforce https:// URL & internal host safety."""
     if resources is None:
         return []
     errors: list[str] = []
     if not isinstance(resources, list):
         return [f"{context_label}: 'resources' must be a list of objects."]
+
+    internal_allowlist = os.environ.get("WC_INTERNAL_RESOURCE_HOSTS", "").strip()
 
     for idx, res in enumerate(resources):
         r_label = f"{context_label}.resources[{idx}]"
@@ -102,11 +168,26 @@ def validate_skill_resources(resources: Any, context_label: str) -> list[str]:
                 f"{r_label}: 'type' must be one of {sorted(_VALID_RESOURCE_TYPES)} (got {rtype!r})."
             )
 
-        age_band = res.get("age_band")
-        if not isinstance(age_band, str) or age_band not in _VALID_AGE_BANDS:
+        has_exp = "experience_level" in res and res.get("experience_level") is not None
+        has_age = "age_band" in res and res.get("age_band") is not None
+        if not has_exp and not has_age:
             errors.append(
-                f"{r_label}: 'age_band' must be one of {sorted(_VALID_AGE_BANDS)} (got {age_band!r})."
+                f"{r_label}: must include either 'experience_level' ({sorted(_VALID_EXPERIENCE_LEVELS)}) "
+                f"or legacy 'age_band' ({sorted(_VALID_AGE_BANDS)})."
             )
+        else:
+            if has_exp:
+                exp_val = res.get("experience_level")
+                if not isinstance(exp_val, str) or exp_val not in _VALID_EXPERIENCE_LEVELS:
+                    errors.append(
+                        f"{r_label}: 'experience_level' must be one of {sorted(_VALID_EXPERIENCE_LEVELS)} (got {exp_val!r})."
+                    )
+            if has_age:
+                age_band = res.get("age_band")
+                if not isinstance(age_band, str) or age_band not in _VALID_AGE_BANDS:
+                    errors.append(
+                        f"{r_label}: 'age_band' must be one of {sorted(_VALID_AGE_BANDS)} (got {age_band!r})."
+                    )
 
         covers = res.get("covers_levels")
         if not isinstance(covers, list) or len(covers) == 0:
@@ -123,7 +204,8 @@ def validate_skill_resources(resources: Any, context_label: str) -> list[str]:
                 )
 
         url = res.get("url")
-        if rtype != "book":
+        url_required = rtype not in _OPTIONAL_URL_RESOURCE_TYPES
+        if url_required:
             if not isinstance(url, str) or not url.strip():
                 errors.append(f"{r_label}: 'url' is required when type is {rtype!r}.")
         if url is not None:
@@ -133,12 +215,24 @@ def validate_skill_resources(resources: Any, context_label: str) -> list[str]:
                 cleaned_url = url.strip()
                 parsed_url = urllib.parse.urlparse(cleaned_url)
                 if (
-                    parsed_url.scheme != "https"
+                    _CONTROL_CHARS_RE.search(url)
+                    or parsed_url.scheme != "https"
                     or not parsed_url.netloc
+                    or not parsed_url.hostname
+                    or parsed_url.username is not None
+                    or parsed_url.password is not None
                     or any(ch.isspace() for ch in cleaned_url)
                 ):
                     errors.append(
-                        f"{r_label}: 'url' must start with 'https://' and include a valid host (got {url!r})."
+                        f"{r_label}: 'url' must start with 'https://' and include a valid host without credentials or control characters (got {url!r})."
+                    )
+                elif (
+                    internal_allowlist
+                    and rtype in _INTERNAL_HOST_CHECK_RESOURCE_TYPES
+                    and not _hostname_matches_allowlist(parsed_url.hostname, internal_allowlist)
+                ):
+                    errors.append(
+                        f"{r_label}: host '{parsed_url.hostname.lower()}' is not permitted by WC_INTERNAL_RESOURCE_HOSTS."
                     )
 
         isbn = res.get("isbn")
@@ -166,8 +260,13 @@ def _select_ring_domains(
     for did, dom in enabled_domains.items():
         if dom.get("ring") != ring:
             continue
-        if target_pack is not None and dom.get("pack_id") != target_pack:
-            continue
+        if target_pack is not None:
+            if dom.get("pack_id") != target_pack:
+                continue
+        else:
+            # Individual (`ind-*`) tracks never affect shared unscoped ring_breadth checks.
+            if dom.get("is_individual") or str(did).startswith("ind-"):
+                continue
         if use_core and dom.get("pack_id") != "core":
             continue
         selected.append(dom)
@@ -211,6 +310,8 @@ def _eval_rule_node(
     effective_level: dict[str, float],
     has_core_pack: bool = False,
     depth: int = 0,
+    skills_by_domain: Optional[dict[str, list[str]]] = None,
+    ring_domains_cache: Optional[dict[tuple[int, bool, Optional[str]], list[dict[str, Any]]]] = None,
 ) -> tuple[bool, list[str]]:
     """Evaluate a recursive unlock_rules node, returning (is_met, unmet_reasons)."""
     if depth > _MAX_RULE_DEPTH:
@@ -237,6 +338,8 @@ def _eval_rule_node(
                 effective_level,
                 has_core_pack=has_core_pack,
                 depth=depth + 1,
+                skills_by_domain=skills_by_domain,
+                ring_domains_cache=ring_domains_cache,
             )
             if not ok:
                 all_ok = False
@@ -259,6 +362,8 @@ def _eval_rule_node(
                 effective_level,
                 has_core_pack=has_core_pack,
                 depth=depth + 1,
+                skills_by_domain=skills_by_domain,
+                ring_domains_cache=ring_domains_cache,
             )
             if ok:
                 return True, []
@@ -301,11 +406,16 @@ def _eval_rule_node(
             if is_soft:
                 return True, []
             return False, [f"Missing prerequisite domain: {did}"]
-        cur_count = sum(
-            1
-            for sid, sk in enabled_skills.items()
-            if sk.get("domain_id") == did and effective_level.get(sid, 0.0) >= min_lvl
-        )
+        if skills_by_domain is not None:
+            cur_count = sum(
+                1 for sid in skills_by_domain.get(did, ()) if effective_level.get(sid, 0.0) >= min_lvl
+            )
+        else:
+            cur_count = sum(
+                1
+                for sid, sk in enabled_skills.items()
+                if sk.get("domain_id") == did and effective_level.get(sid, 0.0) >= min_lvl
+            )
         if cur_count >= req_count:
             return True, []
         dom_name = enabled_domains[did].get("name") or did
@@ -338,13 +448,27 @@ def _eval_rule_node(
         if core_only is None:
             core_only = True
         rule_pack_id = rule.get("pack_id")
-        target_domains = _select_ring_domains(
-            enabled_domains,
-            ring_val,
-            bool(core_only),
-            has_core_pack,
-            pack_id=rule_pack_id if isinstance(rule_pack_id, str) else None,
-        )
+        pack_filter = rule_pack_id if isinstance(rule_pack_id, str) else None
+        if ring_domains_cache is not None:
+            rkey = (ring_val, bool(core_only), pack_filter)
+            target_domains = ring_domains_cache.get(rkey)
+            if target_domains is None:
+                target_domains = _select_ring_domains(
+                    enabled_domains,
+                    ring_val,
+                    bool(core_only),
+                    has_core_pack,
+                    pack_id=pack_filter,
+                )
+                ring_domains_cache[rkey] = target_domains
+        else:
+            target_domains = _select_ring_domains(
+                enabled_domains,
+                ring_val,
+                bool(core_only),
+                has_core_pack,
+                pack_id=pack_filter,
+            )
         if not target_domains:
             return True, []
 
@@ -352,11 +476,16 @@ def _eval_rule_node(
         remaining_names: list[str] = []
         for dom in target_domains:
             did = str(dom.get("id") or "")
-            dom_count = sum(
-                1
-                for sid, sk in enabled_skills.items()
-                if sk.get("domain_id") == did and effective_level.get(sid, 0.0) >= min_lvl
-            )
+            if skills_by_domain is not None:
+                dom_count = sum(
+                    1 for sid in skills_by_domain.get(did, ()) if effective_level.get(sid, 0.0) >= min_lvl
+                )
+            else:
+                dom_count = sum(
+                    1
+                    for sid, sk in enabled_skills.items()
+                    if sk.get("domain_id") == did and effective_level.get(sid, 0.0) >= min_lvl
+                )
             if dom_count >= req_count:
                 ready_count += 1
             else:
@@ -383,6 +512,7 @@ def _compute_ring_breadth_summary(
     effective_level: dict[str, float],
     has_core_pack: bool,
     pack_id: Optional[str] = None,
+    skills_by_domain: Optional[dict[str, list[str]]] = None,
 ) -> dict[str, dict[str, Any]]:
     """Compute top-level Ring 1 breadth milestone summary for UI HUD & /api/state."""
     target_pack = pack_id
@@ -407,14 +537,22 @@ def _compute_ring_breadth_summary(
         did = str(dom.get("id") or "")
         count_at_2 = 0
         count_at_3 = 0
-        for sid, sk in enabled_skills.items():
-            if sk.get("domain_id") != did:
-                continue
-            eff = effective_level.get(sid, 0.0)
-            if eff >= 2.0:
-                count_at_2 += 1
-            if eff >= 3.0:
-                count_at_3 += 1
+        if skills_by_domain is not None:
+            for sid in skills_by_domain.get(did, ()):
+                eff = effective_level.get(sid, 0.0)
+                if eff >= 2.0:
+                    count_at_2 += 1
+                if eff >= 3.0:
+                    count_at_3 += 1
+        else:
+            for sid, sk in enabled_skills.items():
+                if sk.get("domain_id") != did:
+                    continue
+                eff = effective_level.get(sid, 0.0)
+                if eff >= 2.0:
+                    count_at_2 += 1
+                if eff >= 3.0:
+                    count_at_3 += 1
         per_domain[did] = {"count_at_2": count_at_2, "count_at_3": count_at_3}
         if count_at_2 >= 2:
             domains_at_2 += 1
@@ -439,6 +577,7 @@ def _compute_ring_breadth_by_tree(
     enabled_domains: dict[str, dict[str, Any]],
     enabled_skills: dict[str, dict[str, Any]],
     effective_level: dict[str, float],
+    skills_by_domain: Optional[dict[str, list[str]]] = None,
 ) -> dict[str, dict[str, dict[str, Any]]]:
     """Compute Ring 1 breadth summaries scoped strictly to each independent skill tree."""
     if not isinstance(catalog_trees, list) or not catalog_trees:
@@ -456,7 +595,11 @@ def _compute_ring_breadth_by_tree(
         }
         tree_has_core = _catalog_has_core_domains(tree_domains)
         by_tree[tid] = _compute_ring_breadth_summary(
-            tree_domains, enabled_skills, effective_level, tree_has_core
+            tree_domains,
+            enabled_skills,
+            effective_level,
+            tree_has_core,
+            skills_by_domain=skills_by_domain,
         )
     return by_tree
 
@@ -484,11 +627,16 @@ def evaluate_learner_graph(
     enabled_domains: dict[str, dict[str, Any]] = {
         did: dom for did, dom in domains_in.items() if did not in disabled_domains
     }
-    enabled_skills: dict[str, dict[str, Any]] = {
-        sid: sk
-        for sid, sk in skills_in.items()
-        if sid not in disabled_skills and sk.get("domain_id") in enabled_domains
-    }
+    enabled_skills: dict[str, dict[str, Any]] = {}
+    skills_by_domain: dict[str, list[str]] = {did: [] for did in enabled_domains}
+    for sid, sk in skills_in.items():
+        if sid not in disabled_skills:
+            did = sk.get("domain_id")
+            if did in enabled_domains:
+                enabled_skills[sid] = sk
+                skills_by_domain[did].append(sid)
+
+    ring_domains_cache: dict[tuple[int, bool, Optional[str]], list[dict[str, Any]]] = {}
 
     unlocked_domains: set[str] = set()
     unlocked_skills: set[str] = set()
@@ -509,6 +657,8 @@ def evaluate_learner_graph(
                 unlocked_domains,
                 effective_level,
                 has_core_pack=has_core_pack,
+                skills_by_domain=skills_by_domain,
+                ring_domains_cache=ring_domains_cache,
             )
             if ok:
                 unlocked_domains.add(did)
@@ -528,6 +678,8 @@ def evaluate_learner_graph(
                 unlocked_domains,
                 effective_level,
                 has_core_pack=has_core_pack,
+                skills_by_domain=skills_by_domain,
+                ring_domains_cache=ring_domains_cache,
             )
             if ok:
                 unlocked_skills.add(sid)
@@ -553,9 +705,11 @@ def evaluate_learner_graph(
                 unlocked_domains,
                 effective_level,
                 has_core_pack=has_core_pack,
+                skills_by_domain=skills_by_domain,
+                ring_domains_cache=ring_domains_cache,
             )
 
-        dom_skills = [sid for sid, sk in enabled_skills.items() if sk.get("domain_id") == did]
+        dom_skills = skills_by_domain.get(did, ())
         stats = {
             "total": len(dom_skills),
             "unlocked": sum(1 for sid in dom_skills if sid in unlocked_skills),
@@ -598,6 +752,8 @@ def evaluate_learner_graph(
                 unlocked_domains,
                 effective_level,
                 has_core_pack=has_core_pack,
+                skills_by_domain=skills_by_domain,
+                ring_domains_cache=ring_domains_cache,
             )
             unmet_sk.extend(own_unmet)
             unmet_sk = _dedup_preserve_order(unmet_sk)
@@ -612,7 +768,11 @@ def evaluate_learner_graph(
         }
 
     ring_breadth_by_tree = _compute_ring_breadth_by_tree(
-        catalog.get("trees"), enabled_domains, enabled_skills, effective_level
+        catalog.get("trees"),
+        enabled_domains,
+        enabled_skills,
+        effective_level,
+        skills_by_domain=skills_by_domain,
     )
     if ring_breadth_by_tree:
         primary_tid = (
@@ -623,7 +783,11 @@ def evaluate_learner_graph(
         ring_breadth = ring_breadth_by_tree[primary_tid]
     else:
         ring_breadth = _compute_ring_breadth_summary(
-            enabled_domains, enabled_skills, effective_level, has_core_pack
+            enabled_domains,
+            enabled_skills,
+            effective_level,
+            has_core_pack,
+            skills_by_domain=skills_by_domain,
         )
 
     return {
@@ -869,7 +1033,27 @@ def _validate_rule_schema(
         errors.append(f"{context_label}: unknown unlock rule {rule!r}.")
 
 
-def _validate_quiz_v2(
+def validate_unlock_rules(
+    rule: Any,
+    context_label: str,
+    domains: dict[str, Any],
+    skills: dict[str, Any],
+    domain_skill_counts: Optional[dict[str, int]] = None,
+) -> list[str]:
+    """Validate an unlock_rules tree against the given domains/skills catalog."""
+    if domain_skill_counts is None:
+        counts: dict[str, int] = {did: 0 for did in domains}
+        for sk in skills.values():
+            if isinstance(sk, dict) and sk.get("domain_id") in counts:
+                counts[sk["domain_id"]] += 1
+    else:
+        counts = domain_skill_counts
+    errors: list[str] = []
+    _validate_rule_schema(rule, context_label, domains, skills, counts, errors)
+    return errors
+
+
+def validate_quiz_v2(
     q_did: str,
     did: Any,
     quiz: dict[str, Any],
@@ -877,10 +1061,18 @@ def _validate_quiz_v2(
     skills: dict[str, Any],
     disabled_skills: set[str],
     errors: list[str],
+    allow_partial_coverage: bool = False,
 ) -> None:
     sv = quiz.get("schema_version")
     if isinstance(sv, bool) or sv != 2:
         errors.append(f"quiz '{q_did}': v2 quiz must have integer 'schema_version': 2 (got {sv!r}).")
+
+    partial_flag = quiz.get("partial_coverage")
+    if partial_flag is not None and not isinstance(partial_flag, bool):
+        errors.append(
+            f"quiz '{q_did}': 'partial_coverage' must be a boolean when present (got {partial_flag!r})."
+        )
+    allow_partial = bool(allow_partial_coverage or partial_flag is True)
 
     max_level = quiz.get("max_level")
     if not _is_number(max_level):
@@ -1060,7 +1252,7 @@ def _validate_quiz_v2(
                     f"{sc_label}: skill '{sc_sid}' is missing questions covering scale['2.0'].criteria indices {missing_criteria}."
                 )
 
-    if isinstance(did, str) and did in domains:
+    if not allow_partial and isinstance(did, str) and did in domains:
         enabled_domain_skills = {
             sid
             for sid, sk in skills.items()
@@ -1076,7 +1268,14 @@ def _validate_quiz_v2(
             )
 
 
-def validate_catalog(catalog: dict[str, Any], strict_v2: bool = False) -> list[str]:
+_validate_quiz_v2 = validate_quiz_v2
+
+
+def validate_catalog(
+    catalog: dict[str, Any],
+    strict_v2: bool = False,
+    allow_partial_quiz: bool = False,
+) -> list[str]:
     """Validate packs, domains, skills, quizzes, scale keys, references, and DAG acyclicity."""
     errors: list[str] = []
     packs = catalog.get("packs") or {}
@@ -1165,6 +1364,15 @@ def validate_catalog(catalog: dict[str, Any], strict_v2: bool = False) -> list[s
         if "resources" in sk and sk.get("resources") is not None:
             errors.extend(validate_skill_resources(sk.get("resources"), f"skill '{sid}'"))
 
+        if "work_context" in sk and sk.get("work_context") is not None:
+            errors.extend(validate_work_context(sk.get("work_context"), f"skill '{sid}'"))
+
+        if "peer_mentorable" in sk and sk.get("peer_mentorable") is not None:
+            errors.extend(validate_peer_mentorable(sk.get("peer_mentorable"), f"skill '{sid}'"))
+
+        if "experience_level" in sk and sk.get("experience_level") is not None:
+            errors.extend(validate_experience_level(sk.get("experience_level"), f"skill '{sid}'"))
+
         scale = sk.get("scale")
         if not isinstance(scale, dict):
             errors.append(f"skill '{sid}': missing or invalid 'scale' object.")
@@ -1217,7 +1425,16 @@ def validate_catalog(catalog: dict[str, Any], strict_v2: bool = False) -> list[s
             errors.append(f"quiz '{q_did}': missing or empty 'title'.")
 
         if get_quiz_schema_version(quiz) == 2:
-            _validate_quiz_v2(q_did, did, quiz, domains, skills, disabled_skills, errors)
+            validate_quiz_v2(
+                q_did,
+                did,
+                quiz,
+                domains,
+                skills,
+                disabled_skills,
+                errors,
+                allow_partial_coverage=allow_partial_quiz,
+            )
             continue
 
         if strict_v2:

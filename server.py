@@ -30,6 +30,20 @@ from lc_engine import authz
 from lc_engine.audit_log import list_security_events, record_security_event
 from lc_engine.backups import BackupScheduler, create_backup_archive
 from lc_engine.db import DB_ERRORS, DB_LOCK, get_connection, init_db, is_connection_encrypted, utc_now_iso
+from lc_engine.db_packs import (
+    catalog_for,
+    clone_skill_to_individual_pack,
+    create_assignment,
+    create_db_pack,
+    delete_db_pack,
+    get_db_pack,
+    list_assignments,
+    list_db_packs,
+    revoke_assignment,
+    update_db_pack,
+    upsert_db_pack_entity,
+    validate_and_import_bundle,
+)
 from lc_engine.errors import (
     AppError,
     AuthError,
@@ -85,6 +99,7 @@ from lc_engine.ledger import (
     toggle_active_skill,
     undo_rollback,
 )
+from lc_engine.ledger.standings import level_to_x2
 from lc_engine.logging_setup import log_access, log_event, log_exception, new_request_id
 from lc_engine.org import (
     _UNSET,
@@ -310,6 +325,8 @@ def compute_default_view(
 
 
 def _parse_int_param(value: Any, name: str) -> int:
+    if isinstance(value, bool):
+        raise ValidationError(f"Invalid integer for {name}.")
     try:
         return int(value)
     except (TypeError, ValueError) as exc:
@@ -320,6 +337,18 @@ def _parse_optional_int(value: Optional[str], name: str) -> Optional[int]:
     if value is None or str(value).strip() == "":
         return None
     return _parse_int_param(value, name)
+
+
+def _parse_if_match_revision(raw: Optional[str]) -> Optional[int]:
+    """Parse an integer revision from an HTTP `If-Match` header (e.g. `\"3\"`, `W/\"3\"`, or `3`)."""
+    if raw is None or not str(raw).strip():
+        return None
+    val = str(raw).strip()
+    if val.startswith("W/"):
+        val = val[2:].strip()
+    if len(val) >= 2 and val[0] == '"' and val[-1] == '"':
+        val = val[1:-1].strip()
+    return _parse_int_param(val, "If-Match")
 
 
 def _max_concurrent_requests() -> int:
@@ -462,6 +491,18 @@ ROUTES: Tuple[Route, ...] = (
     _r("POST", "/api/admin/packs/remove", "h_packs_remove", AUTH_CURRICULUM),
     _r("POST", "/api/admin/sync/inspect-repo", "h_sync_inspect_repo", AUTH_CURRICULUM, require_pack_sync=True),
     _r("POST", "/api/admin/sync/install-packs", "h_sync_install_packs", AUTH_CURRICULUM, require_pack_sync=True),
+    # --- M4: DB-Stored Packs, Immutable Individual Clones, Assignments & Import ---
+    _r("GET", "/api/curricula/db-packs", "h_db_packs_list", AUTH_SESSION),
+    _r("POST", "/api/curricula/db-packs", "h_db_packs_create", AUTH_SESSION),
+    _r("POST", "/api/curricula/db-packs/clone-skill", "h_db_packs_clone_skill", AUTH_SESSION),
+    _r("GET", "/api/curricula/db-packs/{pack_id}", "h_db_packs_get", AUTH_SESSION),
+    _r("PUT", "/api/curricula/db-packs/{pack_id}", "h_db_packs_update", AUTH_SESSION),
+    _r("DELETE", "/api/curricula/db-packs/{pack_id}", "h_db_packs_delete", AUTH_SESSION),
+    _r("PUT", "/api/curricula/db-packs/{pack_id}/entities", "h_db_packs_entity_upsert", AUTH_SESSION),
+    _r("GET", "/api/curricula/assignments", "h_assignments_list", AUTH_SESSION),
+    _r("POST", "/api/curricula/assignments", "h_assignments_create", AUTH_SESSION),
+    _r("DELETE", "/api/curricula/assignments/{assignment_id:int}", "h_assignments_revoke", AUTH_SESSION),
+    _r("POST", "/api/curricula/import", "h_curricula_import", AUTH_SESSION),
 )
 
 
@@ -932,7 +973,13 @@ class WorkCurriculumHandler(BaseHTTPRequestHandler):
                 extra_headers=[("Retry-After", str(exc.retry_after))],
             )
         elif isinstance(exc, AppError):
-            self._send_json(exc.status_code, {"error": str(exc)})
+            body_out: Dict[str, Any] = {"error": str(exc)}
+            extra_payload = getattr(exc, "payload", None)
+            if isinstance(extra_payload, dict):
+                body_out.update(extra_payload)
+            if hasattr(exc, "current_revision") and "current_revision" not in body_out:
+                body_out["current_revision"] = getattr(exc, "current_revision")
+            self._send_json(exc.status_code, body_out)
         elif isinstance(exc, ValueError):
             self._send_json(400, {"error": str(exc)})
         elif isinstance(exc, LookupError):
@@ -1059,6 +1106,16 @@ class WorkCurriculumHandler(BaseHTTPRequestHandler):
 
     def _catalog(self, ctx: RequestContext, include_disabled: bool = False) -> Dict[str, Any]:
         return load_catalog(ctx.conn, packs_dir=ctx.packs_dir, include_disabled=include_disabled)
+
+    def _catalog_for(
+        self, ctx: RequestContext, subject_id: int, include_disabled: bool = False
+    ) -> Dict[str, Any]:
+        return catalog_for(
+            ctx.conn,
+            int(subject_id),
+            packs_dir=ctx.packs_dir,
+            include_disabled=include_disabled,
+        )
 
     def _enriched_me_user(self, conn: sqlite3.Connection, user: Dict[str, Any]) -> Dict[str, Any]:
         out = dict(user)
@@ -1322,7 +1379,7 @@ class WorkCurriculumHandler(BaseHTTPRequestHandler):
         state = build_learner_state(
             ctx.conn,
             target_id,
-            self._catalog(ctx),
+            self._catalog_for(ctx, target_id),
             viewer=user,
             include_approvers=True,
         )
@@ -1332,7 +1389,16 @@ class WorkCurriculumHandler(BaseHTTPRequestHandler):
         user = ctx.user
         assert user is not None
         root_id = _parse_optional_int(ctx.q("root"), "root")
-        team_data = build_team_view(ctx.conn, user, root_id, self._catalog(ctx))
+        effective_root = root_id if root_id is not None else int(user["id"])
+        if effective_root not in authz.visible_subject_ids(ctx.conn, user):
+            raise ForbiddenError("You do not have permission to view this team subtree.")
+        team_data = build_team_view(
+            ctx.conn,
+            user,
+            root_id,
+            self._catalog_for(ctx, effective_root),
+            catalog_resolver=lambda sid: self._catalog_for(ctx, sid),
+        )
         self._send_json(200, team_data)
 
     def h_people_search(self, ctx: RequestContext) -> None:
@@ -1341,7 +1407,7 @@ class WorkCurriculumHandler(BaseHTTPRequestHandler):
         scope = ctx.q("scope") or "subtree"
         q = ctx.q("q") or ""
         skill_id = ctx.q("skill_id")
-        cat = self._catalog(ctx) if scope.strip().lower() == "mentors" else None
+        cat = self._catalog_for(ctx, user["id"]) if scope.strip().lower() == "mentors" else None
         people = search_people(ctx.conn, user, query=q, scope=scope, skill_id=skill_id, catalog=cat)
         self._send_json(200, {"people": people})
 
@@ -1354,7 +1420,11 @@ class WorkCurriculumHandler(BaseHTTPRequestHandler):
         if source_ids is not None and not isinstance(source_ids, list):
             raise ValidationError("source_skill_ids must be a list of skill IDs.")
         celebrations = acknowledge_celebrations(
-            ctx.conn, user["id"], self._catalog(ctx), scope=scope, source_skill_ids=source_ids
+            ctx.conn,
+            user["id"],
+            self._catalog_for(ctx, user["id"]),
+            scope=scope,
+            source_skill_ids=source_ids,
         )
         self._send_json(200, {"celebrations": celebrations})
 
@@ -1363,7 +1433,7 @@ class WorkCurriculumHandler(BaseHTTPRequestHandler):
         assert user is not None
         body = self._read_json_body()
         active_ids, is_active = toggle_active_skill(
-            ctx.conn, user["id"], body.get("skill_id", ""), catalog=self._catalog(ctx)
+            ctx.conn, user["id"], body.get("skill_id", ""), catalog=self._catalog_for(ctx, user["id"])
         )
         self._send_json(200, {"active_skill_ids": active_ids, "is_active": is_active})
 
@@ -1383,7 +1453,7 @@ class WorkCurriculumHandler(BaseHTTPRequestHandler):
             target_id,
             body.get("tree_id", ""),
             body.get("visible"),
-            catalog=self._catalog(ctx),
+            catalog=self._catalog_for(ctx, target_id),
         )
         self._send_json(200, result)
 
@@ -1395,10 +1465,15 @@ class WorkCurriculumHandler(BaseHTTPRequestHandler):
             raise ValidationError("learner_id is required.")
         target_learner_id = _parse_int_param(body.get("learner_id"), "learner_id")
         skill_id = body.get("skill_id", "")
+        if not isinstance(skill_id, str) or not skill_id.strip():
+            raise ValidationError("skill_id is required.")
+        sid = skill_id.strip()
+        level_x2 = level_to_x2(body.get("level"), allow_zero=False)
+        authz.require_endorse_pre_catalog(ctx.conn, user, target_learner_id, sid, level_x2)
 
-        catalog = self._catalog(ctx)
+        catalog = self._catalog_for(ctx, target_learner_id)
         endorsement = grant_endorsement(
-            ctx.conn, target_learner_id, skill_id, body.get("level"), user["id"], catalog
+            ctx.conn, target_learner_id, sid, body.get("level"), user["id"], catalog
         )
         can_view_full = authz.can_view_progress(ctx.conn, user, target_learner_id)
         state = build_learner_state(
@@ -1408,7 +1483,7 @@ class WorkCurriculumHandler(BaseHTTPRequestHandler):
             viewer=user,
             include_approvers=can_view_full,
         )
-        updated_skill = next((s for s in state["skills"] if s["id"] == skill_id), None)
+        updated_skill = next((s for s in state["skills"] if s["id"] == sid), None)
         resp: Dict[str, Any] = {
             "endorsement": endorsement,
             "skill": updated_skill,
@@ -1427,25 +1502,39 @@ class WorkCurriculumHandler(BaseHTTPRequestHandler):
             skill_id=body.get("skill_id"),
             target_level=body.get("target_level"),
             approver_id=body.get("approver_id"),
-            catalog=self._catalog(ctx),
+            catalog=self._catalog_for(ctx, user["id"]),
         )
         self._send_json(201, {"request": req})
 
     def h_signoff_list(self, ctx: RequestContext) -> None:
         user = ctx.user
         assert user is not None
-        self._send_json(200, list_signoff_requests(ctx.conn, user["id"], self._catalog(ctx)))
+        self._send_json(
+            200,
+            list_signoff_requests(
+                ctx.conn,
+                user["id"],
+                self._catalog_for(ctx, user["id"]),
+                catalog_resolver=lambda sid: self._catalog_for(ctx, sid),
+            ),
+        )
 
     def h_signoff_resolve(self, ctx: RequestContext) -> None:
         user = ctx.user
         assert user is not None
         body = self._read_json_body()
+        rid = ctx.params["request_id"]
+        with DB_LOCK:
+            sr_row = ctx.conn.execute(
+                "SELECT learner_id FROM signoff_requests WHERE id = ?", (int(rid),)
+            ).fetchone()
+        subject_id = int(sr_row["learner_id"]) if sr_row is not None else int(user["id"])
         res = resolve_signoff_request(
             ctx.conn,
-            request_id=ctx.params["request_id"],
+            request_id=rid,
             actor_id=user["id"],
             action=body.get("action"),
-            catalog=self._catalog(ctx),
+            catalog=self._catalog_for(ctx, subject_id),
             level=body.get("level"),
         )
         self._send_json(200, res)
@@ -1465,7 +1554,7 @@ class WorkCurriculumHandler(BaseHTTPRequestHandler):
         target_id = self._resolve_view_subject_id(
             ctx.conn, user, _parse_optional_int(ctx.q("learner_id"), "learner_id")
         )
-        catalog = self._catalog(ctx)
+        catalog = self._catalog_for(ctx, target_id)
         if domain_id not in catalog.get("domains", {}):
             raise NotFoundError(f"Domain '{domain_id}' not found.")
         quiz = catalog.get("quizzes", {}).get(domain_id)
@@ -1498,7 +1587,7 @@ class WorkCurriculumHandler(BaseHTTPRequestHandler):
         confirm_immediately = bool(body.get("confirm_immediately", False))
         confirmed_by_id: Optional[int] = user["id"] if confirm_immediately else None
 
-        catalog = self._catalog(ctx)
+        catalog = self._catalog_for(ctx, target_learner_id)
         sub = submit_placement_quiz(
             ctx.conn,
             target_learner_id,
@@ -1528,15 +1617,32 @@ class WorkCurriculumHandler(BaseHTTPRequestHandler):
         assert user is not None
         self._send_json(
             200,
-            {"placements": list_pending_placements(ctx.conn, self._catalog(ctx), viewer=user)},
+            {
+                "placements": list_pending_placements(
+                    ctx.conn,
+                    self._catalog_for(ctx, user["id"]),
+                    viewer=user,
+                    catalog_resolver=lambda sid: self._catalog_for(ctx, sid),
+                )
+            },
         )
 
     def h_placement_review(self, ctx: RequestContext) -> None:
         user = ctx.user
         assert user is not None
         body = self._read_json_body()
+        sub_id = ctx.params["submission_id"]
+        with DB_LOCK:
+            ps_row = ctx.conn.execute(
+                "SELECT learner_id FROM placement_submissions WHERE id = ?", (int(sub_id),)
+            ).fetchone()
+        subject_id = int(ps_row["learner_id"]) if ps_row is not None else int(user["id"])
         res = review_placement_submission(
-            ctx.conn, ctx.params["submission_id"], user["id"], body.get("decisions"), self._catalog(ctx)
+            ctx.conn,
+            sub_id,
+            user["id"],
+            body.get("decisions"),
+            self._catalog_for(ctx, subject_id),
         )
         self._send_json(200, res)
 
@@ -1745,6 +1851,9 @@ class WorkCurriculumHandler(BaseHTTPRequestHandler):
             packs_dir=ctx.packs_dir,
             skill_type=body.get("skill_type"),
             resources=body.get("resources"),
+            work_context=body.get("work_context"),
+            peer_mentorable=body.get("peer_mentorable"),
+            experience_level=body.get("experience_level"),
         )
         self._send_json(201, {"skill": created})
 
@@ -1841,6 +1950,148 @@ class WorkCurriculumHandler(BaseHTTPRequestHandler):
             packs_dir=ctx.packs_dir,
         )
         self._send_json(201, res)
+
+    # --- M4: DB-Stored Packs, Immutable Individual Clones, Assignments & Import ---
+
+    def h_db_packs_list(self, ctx: RequestContext) -> None:
+        user = ctx.user
+        assert user is not None
+        packs_list = list_db_packs(
+            ctx.conn,
+            user,
+            scope=ctx.q("scope"),
+            owner_user_id=_parse_optional_int(ctx.q("owner_user_id"), "owner_user_id"),
+        )
+        self._send_json(200, {"packs": packs_list})
+
+    def h_db_packs_create(self, ctx: RequestContext) -> None:
+        user = ctx.user
+        assert user is not None
+        body = self._read_json_body()
+        pack = create_db_pack(ctx.conn, user, body, packs_dir=ctx.packs_dir)
+        self._send_json(201, {"pack": pack})
+
+    def h_db_packs_get(self, ctx: RequestContext) -> None:
+        user = ctx.user
+        assert user is not None
+        pack = get_db_pack(ctx.conn, user, ctx.params["pack_id"])
+        self._send_json(200, {"pack": pack})
+
+    def h_db_packs_update(self, ctx: RequestContext) -> None:
+        user = ctx.user
+        assert user is not None
+        body = self._read_json_body()
+        hdrs = getattr(self, "headers", None)
+        exp_rev = (
+            body.get("expected_revision")
+            if "expected_revision" in body
+            else _parse_if_match_revision(hdrs.get("If-Match") if hdrs is not None else None)
+        )
+        pack = update_db_pack(
+            ctx.conn,
+            user,
+            ctx.params["pack_id"],
+            body,
+            expected_revision=exp_rev,
+        )
+        self._send_json(200, {"pack": pack})
+
+    def h_db_packs_delete(self, ctx: RequestContext) -> None:
+        user = ctx.user
+        assert user is not None
+        body = self._read_json_body()
+        hdrs = getattr(self, "headers", None)
+        if "expected_revision" in body:
+            exp_rev: Any = body.get("expected_revision")
+        elif ctx.q("expected_revision") is not None:
+            exp_rev = _parse_int_param(ctx.q("expected_revision"), "expected_revision")
+        else:
+            exp_rev = _parse_if_match_revision(hdrs.get("If-Match") if hdrs is not None else None)
+        res = delete_db_pack(ctx.conn, user, ctx.params["pack_id"], expected_revision=exp_rev)
+        self._send_json(200, res)
+
+    def h_db_packs_entity_upsert(self, ctx: RequestContext) -> None:
+        user = ctx.user
+        assert user is not None
+        body = self._read_json_body()
+        hdrs = getattr(self, "headers", None)
+        exp_rev = (
+            body.get("expected_revision")
+            if "expected_revision" in body
+            else _parse_if_match_revision(hdrs.get("If-Match") if hdrs is not None else None)
+        )
+        res = upsert_db_pack_entity(
+            ctx.conn,
+            user,
+            ctx.params["pack_id"],
+            entity_type=body.get("entity_type", ""),
+            entity_id=body.get("entity_id", ""),
+            payload=body.get("payload"),
+            expected_revision=exp_rev,
+            disabled=bool(body.get("disabled", False)),
+            packs_dir=ctx.packs_dir,
+        )
+        self._send_json(200, res)
+
+    def h_db_packs_clone_skill(self, ctx: RequestContext) -> None:
+        user = ctx.user
+        assert user is not None
+        body = self._read_json_body()
+        hdrs = getattr(self, "headers", None)
+        exp_rev = (
+            body.get("expected_revision")
+            if "expected_revision" in body
+            else _parse_if_match_revision(hdrs.get("If-Match") if hdrs is not None else None)
+        )
+        res = clone_skill_to_individual_pack(
+            ctx.conn,
+            user,
+            owner_user_id=body.get("owner_user_id"),
+            source_skill_id=body.get("source_skill_id", ""),
+            pack_id=body.get("pack_id"),
+            overrides=body.get("overrides"),
+            expected_revision=exp_rev,
+            packs_dir=ctx.packs_dir,
+        )
+        self._send_json(201, res)
+
+    def h_assignments_list(self, ctx: RequestContext) -> None:
+        user = ctx.user
+        assert user is not None
+        items = list_assignments(ctx.conn, user, pack_id=ctx.q("pack_id"))
+        self._send_json(200, {"assignments": items})
+
+    def h_assignments_create(self, ctx: RequestContext) -> None:
+        user = ctx.user
+        assert user is not None
+        body = self._read_json_body()
+        created = create_assignment(
+            ctx.conn,
+            user,
+            pack_id=body.get("pack_id", ""),
+            target_type=body.get("target_type", ""),
+            target_user_id=body.get("target_user_id"),
+        )
+        self._send_json(201, {"assignment": created})
+
+    def h_assignments_revoke(self, ctx: RequestContext) -> None:
+        user = ctx.user
+        assert user is not None
+        revoked = revoke_assignment(ctx.conn, user, ctx.params["assignment_id"])
+        self._send_json(200, {"assignment": revoked})
+
+    def h_curricula_import(self, ctx: RequestContext) -> None:
+        user = ctx.user
+        assert user is not None
+        body = self._read_json_body()
+        if "expected_revision" not in body:
+            hdrs = getattr(self, "headers", None)
+            hdr_rev = _parse_if_match_revision(hdrs.get("If-Match") if hdrs is not None else None)
+            if hdr_rev is not None:
+                body = dict(body, expected_revision=hdr_rev)
+        res = validate_and_import_bundle(ctx.conn, user, body, packs_dir=ctx.packs_dir)
+        status = 201 if res.get("committed") and res.get("preview", {}).get("action") == "create" else 200
+        self._send_json(status, res)
 
 
 # Backward-compatible aliases for pre-fork imports (tests, scripts, embedders).

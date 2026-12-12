@@ -19,6 +19,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from lc_engine.audit_log import record_security_event
 from lc_engine.db import DB_LOCK, utc_now_iso
 from lc_engine.errors import AuthError, ConflictError, ForbiddenError, RateLimitError, ValidationError
+from lc_engine.identity.qr import encode_qr_matrix
 from lc_engine.identity.throttle import (
     _format_wait_duration,
     build_throttle_keys,
@@ -391,6 +392,9 @@ def bootstrap_super_admin(
             )
             conn.execute("DELETE FROM app_meta WHERE key = ?", (SETUP_TOKEN_META_KEY,))
             record_security_event(conn, "bootstrap_admin_created", actor_id=uid, subject_id=uid)
+        from lc_engine import perf_cache
+
+        perf_cache.bump_org(conn)
         token = create_session(conn, uid, auth_method="local")
         user = get_user_by_id(conn, uid)
     return user, token
@@ -678,10 +682,14 @@ def begin_totp_setup(conn: sqlite3.Connection, user_id: int) -> Dict[str, Any]:
         raise ForbiddenError("TOTP requires local password credentials on this account.")
     secret = generate_totp_secret()
     account_label = str(cred["username"] or (user_row["email"] if user_row else "") or f"user-{user_id}")
+    otpauth_uri = build_otpauth_uri(account_label, secret)
+    qr_rows = encode_qr_matrix(otpauth_uri)
     return {
         "totp_enabled": bool(cred["totp_enabled_at"]),
         "secret": secret,
-        "otpauth_uri": build_otpauth_uri(account_label, secret),
+        "otpauth_uri": otpauth_uri,
+        "qr_rows": qr_rows,
+        "qr_size": len(qr_rows),
     }
 
 

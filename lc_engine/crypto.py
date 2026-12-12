@@ -69,9 +69,16 @@ if _sqlcipher_dbapi2 is not None:
 
         _wc_encrypted: bool = False
         _wc_key_file: Optional[Path] = None
+        _wc_db_key: Optional[str] = None
 
         def close(self) -> None:
             unmark_connection(self)
+            try:
+                from lc_engine import perf_cache
+
+                perf_cache.evict_connection(self)
+            except Exception:
+                pass
             super().close()
 
 else:  # pragma: no cover - only when sqlcipher3 is not installed
@@ -463,6 +470,12 @@ def open_sqlcipher_connection(
         ) from exc
 
     mark_connection_encrypted(conn, key_file=key_file)
+    try:
+        from lc_engine import perf_cache
+
+        conn._wc_db_key = perf_cache.compute_db_key(path_str)
+    except Exception:
+        pass
     if _is_real_file_path(path_str) and not readonly:
         chmod_strict(path_str, 0o600)
     return conn

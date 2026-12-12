@@ -1,0 +1,19 @@
+{
+  "id": "my-team-pack",
+  "name": "Team Operations Foundations",
+  "version": "1.0.0",
+  "description": "Applied workplace capabilities and entrustable work activities for our engineering and operations team.",
+  "author": "Your Team Name",
+  "tree_id": "team-operations",
+  "tree_name": "Team Operations",
+  "tree_description": "Practical foundations, entrusted operational workflows, and senior technical leadership.",
+  "ring_titles": {
+    "1": "RING 1 · FOUNDATIONS",
+    "2": "RING 2 · ENTRUSTED OPERATIONS",
+    "3": "RING 3 · SYSTEMS & LEADERSHIP"
+  },
+  "ring_horizon_label": "Systems & Leadership Domains Ahead",
+  "source_repo": "",
+  "source_branch": "main",
+  "source_path": ""
+}

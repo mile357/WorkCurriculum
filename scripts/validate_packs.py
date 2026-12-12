@@ -38,6 +38,11 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Fail validation if any domain quiz still uses legacy v1 schema instead of schema_version: 2.",
     )
+    parser.add_argument(
+        "--allow-partial-quiz",
+        action="store_true",
+        help="Allow v2 quizzes to cover a non-empty subset of enabled skills in a domain.",
+    )
     args = parser.parse_args(argv)
 
     packs_dir = get_packs_dir(args.packs_dir)
@@ -56,7 +61,11 @@ def main(argv: list[str] | None = None) -> int:
     skills = catalog["skills"]
     quizzes = catalog["quizzes"]
 
-    errors = validate_catalog(catalog, strict_v2=args.strict_v2)
+    errors = validate_catalog(
+        catalog,
+        strict_v2=args.strict_v2,
+        allow_partial_quiz=args.allow_partial_quiz,
+    )
     if not packs:
         errors.append(f"No curriculum packs found in {packs_dir}.")
 
@@ -87,7 +96,12 @@ def main(argv: list[str] | None = None) -> int:
     # Also verify Day-1 evaluation runs cleanly
     day1_eval = evaluate_learner_graph(catalog, {})
 
-    print("LifeCurriculum Pack Validation Report")
+    skill_type_counts: dict[str, int] = {"capability": 0, "work_activity": 0, "habit": 0}
+    for sk in skills.values():
+        st = str(sk.get("skill_type") or "capability")
+        skill_type_counts[st] = skill_type_counts.get(st, 0) + 1
+
+    print("WorkCurriculum Pack Validation Report")
     print("=====================================")
     print(f"Packs directory : {packs_dir}")
     print(
@@ -98,7 +112,12 @@ def main(argv: list[str] | None = None) -> int:
         f"Ring {r}={ring_counts[r]}" for r in sorted(ring_counts)
     ) or "none"
     print(f"Domains ({len(domains)})    : {ring_summary}")
-    print(f"Skills ({len(skills)})")
+    print(
+        f"Skills ({len(skills)})     : "
+        f"capability={skill_type_counts.get('capability', 0)}, "
+        f"work_activity={skill_type_counts.get('work_activity', 0)}, "
+        f"habit={skill_type_counts.get('habit', 0)}"
+    )
     print(
         f"Ring 1 roots    : {len(ring1_root_skills)} Day-1 unlocked root skills"
         + (f" ({len(day1_eval['unlocked_skills'])} total Day-1 unlocked)" if skills else "")

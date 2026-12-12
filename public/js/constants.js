@@ -59,7 +59,35 @@ export const RESOURCE_MODALITY_LABELS = {
   interactive: "Interactive",
   runbook: "Runbook",
   sandbox: "Sandbox",
+  internal: "Internal",
 };
+
+export const EXPERIENCE_LEVEL_LABELS = {
+  foundational: "Foundational",
+  practitioner: "Practitioner",
+  senior: "Senior",
+  "all-levels": "All levels",
+};
+
+export function formatExperienceLevel(level) {
+  const key = String(level || "").trim().toLowerCase();
+  return EXPERIENCE_LEVEL_LABELS[key] || "";
+}
+
+export function isIndividualTrack(entity) {
+  return Boolean(entity && (entity.is_individual || entity.pack_scope === "individual"));
+}
+
+export function formatSkillTierWord(skillType, level) {
+  const lvl = Number(level || 0);
+  const isWork = skillType === "work_activity";
+  if (lvl >= 4.0) return "Advanced";
+  if (lvl >= 3.0) return isWork ? "Entrusted" : "Proficient";
+  if (isWork && lvl === 2.5) return "With review";
+  if (lvl >= 2.0) return "Foundations";
+  if (lvl > 0) return "In progress";
+  return "Available";
+}
 
 export function formatAuthorityLabel(authority) {
   const key = String(authority || "").toLowerCase();

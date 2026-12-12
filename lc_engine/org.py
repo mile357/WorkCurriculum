@@ -10,6 +10,7 @@ import sqlite3
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Set, Tuple
 
+from lc_engine import perf_cache
 from lc_engine.audit_log import record_security_event
 from lc_engine.db import DB_INTEGRITY_ERRORS, DB_LOCK, utc_now_iso
 from lc_engine.errors import ConflictError, ForbiddenError, NotFoundError, ValidationError
@@ -203,26 +204,31 @@ def get_descendant_ids(conn: sqlite3.Connection, root_user_id: int) -> Set[int]:
 
 def get_ancestor_ids(conn: sqlite3.Connection, user_id: int) -> List[int]:
     """Return ordered list of active manager IDs above `user_id` (direct manager first)."""
+    uid = int(user_id)
     with DB_LOCK:
-        rows = conn.execute("SELECT id, manager_id, archived_at FROM users").fetchall()
-    by_id = {int(r["id"]): r for r in rows}
+        rows = conn.execute(
+            """
+            WITH RECURSIVE chain(id, manager_id, archived_at, depth) AS (
+              SELECT id, manager_id, archived_at, 0 FROM users WHERE id = ?
+              UNION ALL
+              SELECT u.id, u.manager_id, u.archived_at, c.depth + 1
+              FROM users u
+              JOIN chain c ON u.id = c.manager_id
+              WHERE c.manager_id IS NOT NULL AND c.depth < 64
+            )
+            SELECT id, archived_at FROM chain WHERE depth > 0 ORDER BY depth ASC
+            """,
+            (uid,),
+        ).fetchall()
     ancestors: List[int] = []
-    seen: Set[int] = {int(user_id)}
-    cur = by_id.get(int(user_id))
-    while cur is not None:
-        mid = cur["manager_id"]
-        if mid is None:
-            break
-        mid_int = int(mid)
+    seen: Set[int] = {uid}
+    for r in rows:
+        mid_int = int(r[0])
         if mid_int in seen:
             break
         seen.add(mid_int)
-        mgr_row = by_id.get(mid_int)
-        if mgr_row is None:
-            break
-        if mgr_row["archived_at"] is None:
+        if r[1] is None:
             ancestors.append(mid_int)
-        cur = mgr_row
     return ancestors
 
 
@@ -332,6 +338,7 @@ def set_mentor_listing_opt_in(
                 subject_id=int(user_id),
                 meta={"opt_in": flag},
             )
+    perf_cache.bump_org(conn)
     return get_user_by_id(conn, int(user_id))
 
 
@@ -429,6 +436,7 @@ def create_user(
                 )
         except DB_INTEGRITY_ERRORS as exc:
             raise ConflictError("User creation conflicted with an existing email or username.") from exc
+    perf_cache.bump_org(conn)
     return get_user_by_id(conn, uid)
 
 
@@ -590,6 +598,7 @@ def update_user(
         except DB_INTEGRITY_ERRORS as exc:
             raise ConflictError("Update conflicted with an existing email or username.") from exc
 
+    perf_cache.bump_org(conn)
     return get_user_by_id(conn, uid)
 
 
@@ -639,6 +648,7 @@ def archive_user(
             record_security_event(
                 conn, "user_archived", actor_id=int(acting_admin_id), subject_id=uid
             )
+    perf_cache.bump_org(conn)
     return get_user_by_id(conn, uid)
 
 
@@ -658,6 +668,7 @@ def restore_user(
                 (now, uid),
             )
             record_security_event(conn, "user_restored", actor_id=actor_id, subject_id=uid)
+    perf_cache.bump_org(conn)
     return get_user_by_id(conn, uid)
 
 
@@ -709,6 +720,20 @@ def purge_archived_user(
             conn.execute("UPDATE placement_submissions SET reviewed_by_admin_id = NULL WHERE reviewed_by_admin_id = ?", (uid,))
             conn.execute("UPDATE visibility_grants SET granted_by = NULL WHERE granted_by = ?", (uid,))
             conn.execute("UPDATE users SET manager_id = NULL WHERE manager_id = ?", (uid,))
+            conn.execute("UPDATE db_packs SET created_by = NULL WHERE created_by = ?", (uid,))
+            conn.execute("UPDATE db_packs SET updated_by = NULL WHERE updated_by = ?", (uid,))
+            conn.execute(
+                "UPDATE db_packs SET owner_user_id = NULL WHERE scope = 'shared_db' AND owner_user_id = ?",
+                (uid,),
+            )
+            conn.execute("UPDATE curriculum_assignments SET assigned_by = NULL WHERE assigned_by = ?", (uid,))
+
+            # Delete owned individual DB packs and direct curriculum assignments for the purged user.
+            conn.execute("DELETE FROM curriculum_assignments WHERE target_user_id = ?", (uid,))
+            conn.execute(
+                "DELETE FROM db_packs WHERE scope = 'individual' AND owner_user_id = ?",
+                (uid,),
+            )
 
             # Clear signoff_requests referencing target's own endorsements before deleting endorsements.
             conn.execute(
@@ -743,6 +768,8 @@ def purge_archived_user(
                 subject_id=uid,
             )
 
+    perf_cache.bump_org(conn)
+    perf_cache.bump_endorsements(conn)
     return {"ok": True, "purged_user_id": uid}
 
 
@@ -902,6 +929,7 @@ def import_users_csv(
             meta={"created": created, "updated": updated, "skipped": skipped},
         )
 
+    perf_cache.bump_org(conn)
     return {"created": created, "updated": updated, "skipped": skipped, "errors": errors}
 
 

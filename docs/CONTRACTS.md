@@ -2,7 +2,6 @@
 
 > **Single Source of Truth** for all platform modules, UI modules, tests, and curriculum packs.
 > Every module communicates strictly across these contracts. Do not invent ad-hoc field names or reach across module internals.
-> *(During the M1–M4 workplace transition, see [`docs/ACTIVE_PLAN.md`](ACTIVE_PLAN.md) for upcoming M2–M4 contracts; this file tracks the **live implemented contracts** at each milestone.)*
 
 ---
 
@@ -22,7 +21,8 @@
   - Auth verification (`/api/auth/login`, `/api/auth/mfa/verify`) enforces atomic pre-verify throttling persisted in SQLite (`auth_throttle`, surviving restarts, keyed by both `acct:<username>` and `ip:<client_ip>` using the rightmost `X-Forwarded-For` entry only when `TRUST_PROXY=1`), with escalating cooldown (`429 Too Many Requests` + `Retry-After`) and generic `401 Invalid credentials.` responses (zero account-existence oracle).
   - All `/api/*` responses MUST include `Cache-Control: no-store`.
   - Container hardening (`Dockerfile`, `docker-compose.yml`, `docs/DEPLOYMENT.md`): pinned `python:3.12.8-slim-bookworm`, deterministic non-root UID/GID `10001:10001`, `read_only: true`, `tmpfs: /tmp:rw,noexec,nosuid,size=64m`, `cap_drop: [ALL]`, `no-new-privileges:true`, loopback-only `127.0.0.1:8080:8080`, Docker `secrets` for `/run/secrets/wc_db_key` & `/run/secrets/wc_backup_key`.
-  - All static asset references (`styles.css`, `tree.css`, `app.js`, `js/*.js`, `js/guide/*.js`, `tree.js`, `print.js`, `badges.js`, `theme-boot.js`, `theme-engine.js`) use `?v=43` matching `ASSET_VERSION = "43"` in `public/theme-engine.js`.
+  - All static asset references (`styles.css`, `tree.css`, `app.js`, `js/*.js`, `js/guide/*.js`, `tree.js`, `print.js`, `badges.js`, `theme-boot.js`, `theme-engine.js`, `manifest.webmanifest`) use `?v=44` matching `ASSET_VERSION = "44"` in `public/theme-engine.js`.
+- **Bounded Invalidation-Safe Performance Cache (`lc_engine/perf_cache.py`)**: Per-DB-identity bounded LRU caches for base filesystem catalogs (`64`), subject-scoped catalogs (`512`), and pure graph evaluations (`1024`), with fresh copy materialization (`TrackedCatalogDict` + `MappingProxyType` metadata), batched endorsement/active-skill lookups, and explicit generation-counter invalidation across every catalog/org/endorsement mutation. Verified at **300 users × 150-skill `CyberCurriculum` under SQLCipher AES-256** (`GET /api/state` p95 ≈ 25 ms, `GET /api/team` p95 ≈ 86 ms, mentor search p95 ≈ 8 ms — all well under the 250 ms target).
 - **Target Form Factors**: Personal desktop/laptop browsers (employees picking their next skill, or a manager sitting alongside a report) and printed offline 1-on-1 / desk-side skill sheets (`public/print.js`).
 
 ---
@@ -254,8 +254,11 @@ packs/
   ]
 }
 ```
-- **`skill_type`** (optional, default `"capability"`): `"capability"` (Type A single-session/afternoon demonstration) or `"habit"` (Type B bounded habit experiment). Validator enforces that **zero Ring 1 Day-1 roots** (`unlock_rules` empty) may have `"skill_type": "habit"`.
-- **`resources`** (optional, default `[]`): List of verified learning resources. Each item requires non-empty strings `title`, `author_or_source`, `duration_or_scope`, `notes`; `type` in `{"book", "video", "guide", "interactive"}`; `age_band` in `{"8-12", "12-18", "all-ages"}`; `covers_levels` non-empty subset of `{"2.0", "3.0", "4.0"}`; `url` required when `type != "book"` and any non-empty `url` MUST start with `"https://"` (never `http://` or `javascript:`); optional `isbn` (string) and `co_review_recommended` (bool, default `false`). **Zero hallucinated titles or unverified URLs.**
+- **`skill_type`** (optional, default `"capability"`): `"capability"` (Type A single-session demonstration), `"work_activity"` (EPA-aligned applied work with `3.0` *Entrusted* bounded ≤ 1–2 week vehicle and `work_context[]` surfaced from `2.0` onward as *"Cleared for supervised work"*), or `"habit"` (Type B bounded habit experiment). Validator enforces that **zero Ring 1 Day-1 roots** (`unlock_rules` empty) may have `"skill_type": "habit"`.
+- **`work_context`** (optional, default `[]`, required non-empty on workplace `work_activity` skills by the Method I linter): List of up to `20` swappable applied-work context strings (max `240` chars each; zero hardcoded Jira/ticket IDs or due dates). Surfaced from `2.0` onward (`work_context_active: true` when `effective_level >= 2.0`).
+- **`peer_mentorable`** (optional boolean, default `true` on shared packs): Forced to `false` on all `individual` (`ind-*`) tracks and enforced across `authz.can_endorse`, `build_skill_approval_context`, and `GET /api/people/search?scope=mentors`.
+- **`experience_level`** (optional on skills & workplace resources): One of `{"foundational", "practitioner", "senior", "all-levels"}`.
+- **`resources`** (optional, default `[]`): List of verified learning resources. Each item requires non-empty strings `title`, `author_or_source`, `duration_or_scope`, `notes`; `type` in `{"book", "video", "guide", "interactive", "runbook", "sandbox", "internal"}`; valid `experience_level` (`{"foundational", "practitioner", "senior", "all-levels"}`) OR legacy `age_band` (`{"8-12", "12-18", "all-ages"}`); `covers_levels` non-empty subset of `{"2.0", "3.0", "4.0"}`; `url` optional for `{"book", "runbook", "sandbox", "internal"}` and required for `{"video", "guide", "interactive"}`; any non-empty `url` MUST start with `"https://"` with valid host, zero whitespace, zero userinfo (`user:pass@`), and zero ASCII control chars (when `WC_INTERNAL_RESOURCE_HOSTS` is set, `internal`/`runbook`/`sandbox` URLs must match the allowlisted host/wildcard suffix); optional `isbn` (string) and `co_review_recommended` (bool, default `false`). **Zero hallucinated titles or unverified URLs.**
 
 ### 5.5 `quiz.json` (Domain & Single-Skill Fast-Forward Check — Schema v2, Strictly Capped at `2.0`)
 Placement quizzes are **objective, criterion-referenced checks of Level `2.0` ONLY** (`0.0`–`2.0`; NEVER `3.0` or `4.0`, because `3.0` requires live real-world demonstration).
@@ -291,8 +294,7 @@ Placement quizzes are **objective, criterion-referenced checks of Level `2.0` ON
 ```
 - **Schema v2 Rules** (enforced by `lc_engine/graph.py` when `schema_version == 2` or `skill_checks` is present; legacy v1 `questions` files remain backward-compatible during migration and can be rejected via `python3 scripts/validate_packs.py --strict-v2`):
   - `max_level` MUST be `<= 2.0`. Hard-clamped to `<= 2.0` (`{0.0, 0.5, 1.0, 1.5, 2.0}`) across validator, API, ledger, and UI.
-  - **100% enabled skill coverage** in `skill_checks`; **3–4 questions per skill** (4 required whenever `scale["2.0"].criteria` has 4 bullets); every `criterion_index` (`0..k-1`) covered by at least one question.
-  - Each question has **3–4 non-unsure options** (with exactly 1 `"correct": true`) plus **exactly 1 `"is_unsure": true`** option (`"I'm not sure yet"`, pinned last while non-unsure options shuffle on render) and a non-empty 1-sentence `explanation`.
+  - **100% enabled skill coverage** in `skill_checks` by default, OR optional **`"partial_coverage": true`** on workplace packs to cover a non-empty subset of enabled skills (every covered skill still requires **3–4 questions**, 4 when `scale["2.0"].criteria` has 4 bullets, and every `criterion_index` `0..k-1` covered); **3–4 non-unsure options** + **1 `"is_unsure": true`** option + 1-sentence `explanation`.
   - **Deterministic Scoring**: 3-item (`0→0.0, 1→0.5, 2→1.5, 3→2.0`); 4-item (`0→0.0, 1→0.5, 2→1.0, 3→1.5, 4→2.0`). Any missed/unsure `"critical_safety": true` item caps that skill at **`min(computed, 1.0)`** and sets `safety_review_required: true`.
   - Submitting a placement check either queues a `"pending"` row in `placement_submissions` for Guide/Admin review (with per-proposal `score` & `safety_review_required` metadata) OR confirms immediately inline via Guide PIN (`approver_id` + `approver_pin`, or Admin `confirm_immediately: true`), writing Admin endorsement events directly into `endorsements`.
 
@@ -331,7 +333,7 @@ Placement quizzes are **objective, criterion-referenced checks of Level `2.0` ON
 
 ---
 
-## 7. SQLite Schema (`lc_engine/db.py`, `lc_engine/migrations.py` — `user_version = 3`)
+## 7. SQLite Schema (`lc_engine/db.py`, `lc_engine/migrations.py` — `user_version = 4`)
 
 ```sql
 users (
@@ -438,7 +440,8 @@ endorsements (
   approver_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
   approver_authority TEXT NOT NULL CHECK(approver_authority IN ('guide', 'line', 'peer')),
   created_at TEXT NOT NULL,
-  revoked_by_batch_id INTEGER REFERENCES revocation_batches(id)
+  revoked_by_batch_id INTEGER REFERENCES revocation_batches(id),
+  skill_hash TEXT DEFAULT NULL
 )
 
 signoff_requests (
@@ -521,11 +524,53 @@ user_tree_preferences (
   updated_at TEXT NOT NULL,
   PRIMARY KEY (user_id, tree_id)
 )
+
+db_packs (
+  pack_id TEXT PRIMARY KEY,
+  scope TEXT NOT NULL CHECK(scope IN ('shared_db', 'individual')),
+  owner_user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  version TEXT NOT NULL DEFAULT '1.0.0',
+  description TEXT NOT NULL DEFAULT '',
+  tree_id TEXT NOT NULL,
+  tree_name TEXT NOT NULL,
+  tree_description TEXT NOT NULL DEFAULT '',
+  ring_titles_json TEXT NOT NULL DEFAULT '{}',
+  ring_horizon_label TEXT NOT NULL DEFAULT '',
+  metadata_json TEXT NOT NULL DEFAULT '{}',
+  revision INTEGER NOT NULL DEFAULT 1,
+  disabled INTEGER NOT NULL DEFAULT 0 CHECK(disabled IN (0, 1)),
+  created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  updated_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+)
+
+db_pack_entities (
+  pack_id TEXT NOT NULL REFERENCES db_packs(pack_id) ON DELETE CASCADE,
+  entity_type TEXT NOT NULL CHECK(entity_type IN ('domain', 'skill', 'quiz', 'icon')),
+  entity_id TEXT NOT NULL,
+  payload_json TEXT NOT NULL,
+  content_hash TEXT NOT NULL,
+  disabled INTEGER NOT NULL DEFAULT 0 CHECK(disabled IN (0, 1)),
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (pack_id, entity_type, entity_id)
+)
+
+curriculum_assignments (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  pack_id TEXT NOT NULL REFERENCES db_packs(pack_id) ON DELETE CASCADE,
+  target_type TEXT NOT NULL CHECK(target_type IN ('org', 'user', 'subtree')),
+  target_user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+  assigned_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  created_at TEXT NOT NULL,
+  revoked_at TEXT DEFAULT NULL
+)
 ```
 
 ---
 
-## 8. REST API Contract (`server.py` — Milestone 2)
+## 8. REST API Contract (`server.py` — Milestones 2–4)
 
 All endpoints return JSON with `Cache-Control: no-store`. Errors return `{"error": "<message>"}` with appropriate HTTP status (`400`, `401`, `403`, `404`, `409`, `429`).
 
@@ -543,7 +588,7 @@ All endpoints return JSON with `Cache-Control: no-store`. Errors return `{"error
 - `PUT /api/me/preferences` `{themeId, theme, accentColor}` → saves current user's theme settings
 - `PUT /api/me/mentor-opt-in` `{opt_in: bool}` → opts in/out of Peer Mentor discovery chips
 - `PUT /api/me/password` `{current_password, new_password}` → updates local password (revokes other sessions)
-- `GET /api/me/mfa/totp` → returns `{totp_enabled: bool}` (or generates pending secret + `otpauth_uri` when `?setup=1`)
+- `GET /api/me/mfa/totp` → returns `{totp_enabled: bool}` (or generates pending `secret`, `otpauth_uri`, and offline ISO/IEC 18004 QR matrix `qr_rows` / `qr_size` when `?setup=1`)
 - `POST /api/me/mfa/totp` `{secret, code}` → verifies TOTP code, enables TOTP, returns one-time `recovery_codes: [...]`
 - `DELETE /api/me/mfa/totp` `{password, code}` → disables TOTP (blocked for local-only Super Admins if policy requires MFA)
 - `GET /api/themes` → auto-discovers `public/themes/*/theme.json` → `{"themes": [...]}`
@@ -586,7 +631,25 @@ All endpoints return JSON with `Cache-Control: no-store`. Errors return `{"error
 - `GET /api/admin/security-events` *(Super Admin only)* → recent PII-free security audit events.
 - `GET /api/admin/backup` *(Super Admin only)* → consistent live DB + local custom packs `.zip` download (`workcurriculum-backup-YYYYMMDD-HHMMSS.zip`).
 - `GET /api/admin/audit`, `POST /api/admin/rollbacks/preview`, `POST /api/admin/rollbacks`, `POST /api/admin/rollbacks/<batch_id>/undo` *(Super Admin only)*.
-- `GET /api/admin/curriculum`, `PUT /api/admin/curriculum/override`, `POST /api/admin/curriculum/custom-skill`, `POST /api/admin/packs/toggle`, `POST /api/admin/packs/remove`, `/api/admin/sync/*` *(Super Admin OR `can_author_curricula`)*.
+- `GET /api/admin/curriculum`, `PUT /api/admin/curriculum/override`, `POST /api/admin/curriculum/custom-skill`, `POST /api/admin/packs/toggle`, `POST /api/admin/packs/remove`, `/api/admin/sync/*` *(Super Admin OR `can_author_curricula`; `save_override` strictly rejects `ind-*` and DB-pack entities)*.
+
+### Scoped Encrypted DB Packs, Individual Clones & Bundle Import (`lc_engine/db_packs.py`)
+- **Per-Subject Resolution (`catalog_for(conn, subject_id)`)**: Merges filesystem packs + applicable enabled `shared_db` packs (`org`, `user`, or `subtree` assignments) + the subject's own enabled `individual` packs (`scope='individual', owner_user_id=subject_id`). User A's `individual` packs never appear in User B's catalog or `can_author_curricula` views. All `individual` packs use owner-namespaced `ind-u<owner_id>-*` pack IDs, `ind-*` entity IDs, and forced `peer_mentorable: false`.
+- **Optimistic Concurrency (`409 Conflict`)**: All DB-pack mutations (`PUT`/`DELETE` pack, `PUT` entity, explicit-pack clone, update import) require integer `expected_revision` (or `If-Match` header) and return `409` with `{"error": "...", "current_revision": N}` on mismatch.
+- **Authorization Matrix**:
+  - `shared_db` authoring/import/org-assignment: Super Admin OR `can_author_curricula` (zero people visibility; pure curriculum authors see only `org` assignments).
+  - `individual` authoring/import/cloning & `user`/`subtree` assignments: Super Admin OR ancestor Line Manager of the target user (never self-for-self for non-admins, never `can_author_curricula` alone). Unauthorized or missing `ind-*` probes return uniform `403` (zero existence/revision oracle).
+- Endpoints:
+  - `GET /api/curricula/db-packs?scope=<shared_db|individual>&owner_user_id=<optional>` → authz-filtered list of DB packs.
+  - `POST /api/curricula/db-packs` `{scope, owner_user_id?, pack_id?, name, version?, description?, tree_id?, tree_name?, ring_titles?, ring_horizon_label?}` → creates DB pack (`201`, `revision: 1`, rejects filesystem pack collisions).
+  - `GET /api/curricula/db-packs/<pack_id>` → pack metadata, entities, and authz-filtered `assignments`.
+  - `PUT /api/curricula/db-packs/<pack_id>` `{expected_revision, ...}` → updates metadata/disabled (`409` on mismatch).
+  - `DELETE /api/curricula/db-packs/<pack_id>` `{expected_revision}` (or `?expected_revision=` / `If-Match`) → deletes pack (`409` on mismatch).
+  - `PUT /api/curricula/db-packs/<pack_id>/entities` `{expected_revision, entity_type, entity_id, payload, disabled?}` → validates entity schema/DAG/cycles/SVG depth/collisions, upserts, bumps `revision`.
+  - `POST /api/curricula/db-packs/clone-skill` `{owner_user_id, source_skill_id, pack_id?, expected_revision?, overrides?}` → clones a shared skill into an immutable `ind-u<owner_id>-*` skill (`peer_mentorable: false`) without mutating the source skill.
+  - `GET/POST /api/curricula/assignments`, `DELETE /api/curricula/assignments/<id>` → manage `org`, `user`, and `subtree` pack assignments.
+  - `POST /api/curricula/import` `{bundle: {pack, domains, skills, quizzes?, icons?}, scope?, owner_user_id?, commit?, expected_revision?, assign_to?}` → full schema/DAG/SVG/collision validate+preview (`commit: false` makes zero DB writes; `commit: true` commits atomically or fails `400`/`409` and logs `curriculum_pack_imported`).
+- **Standalone Authoring Kit (`builder/`)**: Zero-dependency Python 3 stdlib kit (`builder/validate.py`, `builder/export_bundle.py`, Draft 2020-12 JSON schemas, templates, `AGENT_PROMPT.md`, and `builder/examples/incident-response-starter/`) exportable directly to `mile357/WorkCurriculumBuilder`.
 
 ---
 
@@ -609,15 +672,16 @@ export function createSkillTree(containerEl, callbacks)
   - **Locked**: subtle muted node + dashed prereq edges.
   - **Available / Unlocked (`0.0`)**: crisp outlined node with glow on hover (welcoming Day-1 starter highlight when `total_xp === 0`).
   - **In Progress (`0.5–2.5`)**: partial radial progress ring around node + numeric badge (`1.5`, `2.0`, etc.) + subtle indicator if marked **Working On**.
-  - **Proficient (`3.0–3.5`)**: solid accent fill + crisp ring.
-  - **Mastered (`4.0`)**: ornate double-ring / star halo (indicates peer-mentor status!).
+  - **Proficient / Entrusted (`3.0–3.5`)**: solid accent fill + crisp ring (labeled **`Entrusted`** for `work_activity` skills, **`Proficient`** for `capability`/`habit`; **`With review`** at `2.5` on `work_activity`).
+  - **Mastered (`4.0`)**: ornate double-ring / star halo (indicates peer-mentor status on shared skills!).
+  - **Bespoke Individual Track (`is_individual`)**: miniature non-colliding SVG lock glyph (`.node-individual-glyph`) on skill nodes, domain medallions, and portals plus `"Private track"` chip in detail/home/print views (clearly distinct from prerequisite-locked padlocks).
   - **Suspended (`locked_suspended`)**: warning amber dashed ring + pause/lock emblem + preserved level badge (hover/click clearly explains *"Paused at Level X.X — re-verify prerequisite"*).
   - **Pending Peer (`1/2`)**: subtle half-filled endorsement pip so learners see they're one peer away!
-- Hovering/selecting any node highlights its upstream prerequisites and downstream unlocks so the "web of life" feels alive and discoverable!
+- Hovering/selecting any node highlights its upstream prerequisites and downstream unlocks so the skill tree stays scannable and discoverable!
 
 ### `public/print.js` (Owned by `frontend-app`)
 Exported API:
 ```js
 export function printProficiencyScale(skill, domain, learnerName)
 ```
-- Opens a CSP-safe `blob:` HTML printable Marzano 0.0–4.0 proficiency scale worksheet with `2.0`, `3.0`, `4.0` checklists, tightened derived half-step guide (`0.5`–`3.5`), compact **"Recommended Study Resources"** footer box when `skill.resources` is non-empty, learner name/date header, and physical **Peer 1 / Peer 2 / Guide / Mentor (Admin)** sign-off lines so teams can print and take it camping/hiking!
+- Opens a CSP-safe `blob:` HTML printable Marzano 0.0–4.0 proficiency scale worksheet with `2.0`, `3.0` (*Proficient* / *Entrusted*), and `4.0` checklists, tightened derived half-step guide (`0.5`–`3.5`), **"Applied Work Contexts (2.0+)"** panel when `skill.work_context` is non-empty, `"Private individual track"` header badge when `skill.is_individual`, compact **"Recommended Study Resources"** footer box (supporting `runbook`/`sandbox`/`internal` modalities, `experience_level`, and URL-less internal resources), learner name/date header, and physical **Manager / Peer Mentor** sign-off lines (Manager-only when `peer_mentorable === false`).

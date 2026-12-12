@@ -9,8 +9,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
-from lc_engine import authz, db, ledger, org
-from lc_engine.errors import ForbiddenError
+from lc_engine import authz, db, db_packs, ledger, org
+from lc_engine.errors import ForbiddenError, NotFoundError, ValidationError
 
 
 def _scale():
@@ -545,6 +545,415 @@ class TestAuthzMatrix(unittest.TestCase):
         sa_item = next(r for r in sa_incoming if r["id"] == req_sa["id"])
         self.assertEqual(sa_item["relation"], "line")
         self.assertEqual(sa_item["max_level"], 4.0)
+
+    def test_m4_individual_shared_db_packs_assignments_and_import_authz_matrix(self) -> None:
+        # 1. can_author_individual_pack: Super Admin + ancestor Line Managers ONLY.
+        # Strictly False for can_author_curricula, siblings, unrelated managers, and self!
+        self.assertTrue(authz.can_author_individual_pack(self.conn, self.super_admin, self.ic_a1a["id"]))
+        self.assertTrue(authz.can_author_individual_pack(self.conn, self.mgr_a1, self.ic_a1a["id"]))
+        self.assertTrue(authz.can_author_individual_pack(self.conn, self.dir_a, self.ic_a1a["id"]))
+        self.assertTrue(authz.can_author_individual_pack(self.conn, self.vp, self.ic_a1a["id"]))
+        self.assertFalse(authz.can_author_individual_pack(self.conn, self.curr_author, self.ic_a1a["id"]))
+        self.assertFalse(authz.can_author_individual_pack(self.conn, self.dir_b, self.ic_a1a["id"]))
+        self.assertFalse(authz.can_author_individual_pack(self.conn, self.mgr_b1, self.ic_a1a["id"]))
+        self.assertFalse(authz.can_author_individual_pack(self.conn, self.ic_a1a, self.ic_a1a["id"]))
+        self.assertFalse(authz.can_author_individual_pack(self.conn, self.ic_a1b, self.ic_a1a["id"]))
+
+        # 2. can_view_individual_pack: matches can_view_progress (self, line chain, active grant, super admin)
+        self.assertTrue(authz.can_view_individual_pack(self.conn, self.ic_a1a, self.ic_a1a["id"]))
+        self.assertTrue(authz.can_view_individual_pack(self.conn, self.mgr_a1, self.ic_a1a["id"]))
+        self.assertTrue(authz.can_view_individual_pack(self.conn, self.dir_b, self.ic_a1a["id"]))  # active grant
+        self.assertFalse(authz.can_view_individual_pack(self.conn, self.curr_author, self.ic_a1a["id"]))
+        self.assertFalse(authz.can_view_individual_pack(self.conn, self.ic_a1b, self.ic_a1a["id"]))
+
+        # 3. can_assign_pack: 'org' requires can_manage_curriculum; 'user'/'subtree' requires Super Admin or ancestor
+        self.assertTrue(authz.can_assign_pack(self.conn, self.super_admin, "org", None))
+        self.assertTrue(authz.can_assign_pack(self.conn, self.curr_author, "org", None))
+        self.assertFalse(authz.can_assign_pack(self.conn, self.vp, "org", None))
+        self.assertFalse(authz.can_assign_pack(self.conn, self.curr_author, "user", self.ic_a1a["id"]))
+        self.assertFalse(authz.can_assign_pack(self.conn, self.curr_author, "subtree", self.dir_a["id"]))
+        self.assertTrue(authz.can_assign_pack(self.conn, self.dir_a, "subtree", self.mgr_a1["id"]))
+        self.assertTrue(authz.can_assign_pack(self.conn, self.mgr_a1, "user", self.ic_a1a["id"]))
+        self.assertFalse(authz.can_assign_pack(self.conn, self.dir_b, "user", self.ic_a1a["id"]))  # grant != assign
+
+        # 4. Curriculum Author creates shared_db pack, CANNOT create/list/read/import individual packs
+        shared = db_packs.create_db_pack(
+            self.conn,
+            self.curr_author,
+            {"pack_id": "sec-ops", "scope": "shared_db", "name": "SecOps Core"},
+        )
+        self.assertEqual(shared["scope"], "shared_db")
+        with self.assertRaises(ForbiddenError):
+            db_packs.create_db_pack(
+                self.conn,
+                self.curr_author,
+                {
+                    "pack_id": "ind-curr-fail",
+                    "scope": "individual",
+                    "owner_user_id": self.ic_a1a["id"],
+                    "name": "Unauthorized Track",
+                },
+            )
+
+        # Line Manager (Mgr A1) creates individual pack for IC A1a, CANNOT create shared_db pack
+        with self.assertRaises(ForbiddenError):
+            db_packs.create_db_pack(
+                self.conn,
+                self.mgr_a1,
+                {"pack_id": "mgr-shared-fail", "scope": "shared_db", "name": "Nope"},
+            )
+        ind_pack = db_packs.create_db_pack(
+            self.conn,
+            self.mgr_a1,
+            {
+                "pack_id": f"ind-u{self.ic_a1a['id']}-plan",
+                "scope": "individual",
+                "owner_user_id": self.ic_a1a["id"],
+                "name": "IC A1a Growth Plan",
+            },
+        )
+        self.assertTrue(ind_pack["pack_id"].startswith("ind-"))
+
+        # list_db_packs strictly hides individual packs from can_author_curricula non-admin!
+        author_listed = db_packs.list_db_packs(self.conn, self.curr_author)
+        self.assertEqual([p["pack_id"] for p in author_listed], ["sec-ops"])
+        with self.assertRaises(ForbiddenError):
+            db_packs.get_db_pack(self.conn, self.curr_author, ind_pack["pack_id"])
+
+        # Sibling IC A1b cannot view or mutate IC A1a's individual pack
+        with self.assertRaises(ForbiddenError):
+            db_packs.get_db_pack(self.conn, self.ic_a1b, ind_pack["pack_id"])
+        with self.assertRaises(ForbiddenError):
+            db_packs.update_db_pack(
+                self.conn, self.ic_a1a, ind_pack["pack_id"], {"name": "Self Edit"}, expected_revision=1
+            )
+
+        # Import authz: Curriculum Author cannot import individual pack; Dir B cannot import for IC A1a
+        ind_bundle = {
+            "scope": "individual",
+            "owner_user_id": self.ic_a1a["id"],
+            "commit": False,
+            "bundle": {
+                "pack": {"id": f"ind-u{self.ic_a1a['id']}-imp", "name": "Imported", "version": "1.0.0"},
+                "domains": [],
+                "skills": [],
+            },
+        }
+        with self.assertRaises(ForbiddenError):
+            db_packs.validate_and_import_bundle(self.conn, self.curr_author, ind_bundle)
+        with self.assertRaises(ForbiddenError):
+            db_packs.validate_and_import_bundle(self.conn, self.dir_b, ind_bundle)
+        # Mgr A1 CAN validate+preview individual import for IC A1a
+        preview = db_packs.validate_and_import_bundle(self.conn, self.mgr_a1, ind_bundle)
+        self.assertTrue(preview["valid"])
+        self.assertFalse(preview["committed"])
+
+    def test_m4_p1_assignment_filtering_endorsement_and_ind_pack_oracles_and_h_team_guard(self) -> None:
+        import server
+
+        # Setup: shared_db pack with org + user(IC A1a) + subtree(Mgr A1) + user(IC B1a) assignments
+        # plus individual pack for IC A1a
+        shared = db_packs.create_db_pack(
+            self.conn,
+            self.curr_author,
+            {"pack_id": "shared-sec", "scope": "shared_db", "name": "Shared Sec"},
+        )
+        r_dom = db_packs.upsert_db_pack_entity(
+            self.conn,
+            self.curr_author,
+            shared["pack_id"],
+            "domain",
+            "shared-sec-dom",
+            {"name": "Shared Sec", "short_name": "Sec", "ring": 1, "order": 1, "description": "Desc"},
+            expected_revision=1,
+        )
+        db_packs.upsert_db_pack_entity(
+            self.conn,
+            self.curr_author,
+            shared["pack_id"],
+            "skill",
+            "shared-sec-dom.s1",
+            {
+                "domain_id": "shared-sec-dom",
+                "name": "Shared Sec S1",
+                "summary": "S",
+                "order": 1,
+                "scale": _scale(),
+            },
+            expected_revision=r_dom["revision"],
+        )
+        a_org = db_packs.create_assignment(self.conn, self.curr_author, shared["pack_id"], "org")
+        a_a1a = db_packs.create_assignment(
+            self.conn, self.mgr_a1, shared["pack_id"], "user", self.ic_a1a["id"]
+        )
+        a_sub_a1 = db_packs.create_assignment(
+            self.conn, self.dir_a, shared["pack_id"], "subtree", self.mgr_a1["id"]
+        )
+        a_b1a = db_packs.create_assignment(
+            self.conn, self.mgr_b1, shared["pack_id"], "user", self.ic_b1a["id"]
+        )
+        # Also assign to curr_author directly to verify pure curriculum author ONLY sees org
+        a_author = db_packs.create_assignment(
+            self.conn, self.super_admin, shared["pack_id"], "user", self.curr_author["id"]
+        )
+
+        # --- P1 #1: get_db_pack & list_assignments filter identically ---
+        sa_pack = db_packs.get_db_pack(self.conn, self.super_admin, shared["pack_id"])
+        self.assertEqual(
+            {a["id"] for a in sa_pack["assignments"]},
+            {a_org["id"], a_a1a["id"], a_sub_a1["id"], a_b1a["id"], a_author["id"]},
+        )
+        self.assertEqual(
+            {a["id"] for a in db_packs.list_assignments(self.conn, self.super_admin, shared["pack_id"])},
+            {a["id"] for a in sa_pack["assignments"]},
+        )
+
+        # Pure curriculum author sees ONLY 'org' assignment in BOTH get_db_pack and list_assignments
+        auth_pack = db_packs.get_db_pack(self.conn, self.curr_author, shared["pack_id"])
+        self.assertEqual([a["id"] for a in auth_pack["assignments"]], [a_org["id"]])
+        self.assertEqual(
+            [a["id"] for a in db_packs.list_assignments(self.conn, self.curr_author, shared["pack_id"])],
+            [a_org["id"]],
+        )
+
+        # Mgr A1 sees 'org' + self ('subtree' Mgr A1) + descendant (IC A1a), NEVER IC B1a or author
+        mgr_a1_pack = db_packs.get_db_pack(self.conn, self.mgr_a1, shared["pack_id"])
+        self.assertEqual(
+            {a["id"] for a in mgr_a1_pack["assignments"]},
+            {a_org["id"], a_a1a["id"], a_sub_a1["id"]},
+        )
+        self.assertEqual(
+            {a["id"] for a in db_packs.list_assignments(self.conn, self.mgr_a1, shared["pack_id"])},
+            {a_org["id"], a_a1a["id"], a_sub_a1["id"]},
+        )
+
+        # Mgr B1 sees 'org' + descendant (IC B1a) ONLY
+        mgr_b1_pack = db_packs.get_db_pack(self.conn, self.mgr_b1, shared["pack_id"])
+        self.assertEqual(
+            {a["id"] for a in mgr_b1_pack["assignments"]},
+            {a_org["id"], a_b1a["id"]},
+        )
+
+        # Individual pack for IC A1a
+        ind_pack = db_packs.create_db_pack(
+            self.conn,
+            self.mgr_a1,
+            {
+                "pack_id": f"ind-u{self.ic_a1a['id']}-secret",
+                "scope": "individual",
+                "owner_user_id": self.ic_a1a["id"],
+                "name": "IC A1a Secret Track",
+            },
+        )
+        ir1 = db_packs.upsert_db_pack_entity(
+            self.conn,
+            self.mgr_a1,
+            ind_pack["pack_id"],
+            "domain",
+            f"ind-u{self.ic_a1a['id']}-dom",
+            {"name": "Secret Dom", "short_name": "Sec", "ring": 1, "order": 1, "description": "Desc"},
+            expected_revision=1,
+        )
+        secret_ind_sid = f"ind-u{self.ic_a1a['id']}-dom.secret"
+        db_packs.upsert_db_pack_entity(
+            self.conn,
+            self.mgr_a1,
+            ind_pack["pack_id"],
+            "skill",
+            secret_ind_sid,
+            {
+                "domain_id": f"ind-u{self.ic_a1a['id']}-dom",
+                "name": "Secret Goal",
+                "summary": "S",
+                "order": 1,
+                "scale": _scale(),
+            },
+            expected_revision=ir1["revision"],
+        )
+        # Owner IC A1a sees own assignment on individual pack
+        ic_own_pack = db_packs.get_db_pack(self.conn, self.ic_a1a, ind_pack["pack_id"])
+        self.assertEqual(len(ic_own_pack["assignments"]), 1)
+        self.assertEqual(ic_own_pack["assignments"][0]["target_user_id"], self.ic_a1a["id"])
+
+        # --- P1 #2: No cross-user ind-* or assigned shared_db skill existence oracle on endorse ---
+        cat_a1a = db_packs.catalog_for(self.conn, self.ic_a1a["id"])
+        cat_a1a["skills"]["d1.triage"] = self.catalog["skills"]["d1.triage"]
+        # Add a disabled skill for authorized 400 check
+        cat_a1a["skills"]["d1.disabled_sk"] = dict(self.catalog["skills"]["d1.reviews"], id="d1.disabled_sk", disabled=True)
+
+        for unauth in (self.ic_b1a, self.mgr_b1, self.curr_author, self.dir_b, self.mentor_opt_in):
+            # Existing ind-* vs non-existent ind-* -> identical ForbiddenError!
+            with self.assertRaises(ForbiddenError) as e_ind_real:
+                ledger.grant_endorsement(self.conn, self.ic_a1a["id"], secret_ind_sid, 2.0, unauth["id"], cat_a1a)
+            with self.assertRaises(ForbiddenError) as e_ind_fake:
+                ledger.grant_endorsement(
+                    self.conn, self.ic_a1a["id"], f"ind-u{self.ic_a1a['id']}-dom.nope", 2.0, unauth["id"], cat_a1a
+                )
+            self.assertEqual(str(e_ind_real.exception), str(e_ind_fake.exception))
+
+            # Existing assigned shared_db skill vs non-existent skill -> identical ForbiddenError!
+            with self.assertRaises(ForbiddenError) as e_sh_real:
+                ledger.grant_endorsement(self.conn, self.ic_a1a["id"], "shared-sec-dom.s1", 2.0, unauth["id"], cat_a1a)
+            with self.assertRaises(ForbiddenError) as e_sh_fake:
+                ledger.grant_endorsement(self.conn, self.ic_a1a["id"], "shared-sec-dom.nope", 2.0, unauth["id"], cat_a1a)
+            self.assertEqual(str(e_sh_real.exception), str(e_sh_fake.exception))
+
+        # Verify h_endorse fails with 403 BEFORE even loading target_learner_id's catalog
+        h_end = object.__new__(server.WorkCurriculumHandler)
+        h_end._read_json_body = lambda: {
+            "learner_id": self.ic_a1a["id"],
+            "skill_id": secret_ind_sid,
+            "level": 2.0,
+        }
+        cat_called = {"count": 0}
+        def _fail_if_called(*_args, **_kwargs):
+            cat_called["count"] += 1
+            raise AssertionError("_catalog_for should NOT be called for unauthorized endorse!")
+        h_end._catalog_for = _fail_if_called
+        with self.assertRaises(ForbiddenError):
+            h_end.h_endorse(
+                server.RequestContext(conn=self.conn, packs_dir=None, query={}, params={}, user=self.mgr_b1)
+            )
+        self.assertEqual(cat_called["count"], 0)
+
+        # Authorized line manager STILL gets 404 for missing skill and 400 for disabled skill
+        with self.assertRaises(NotFoundError):
+            ledger.grant_endorsement(self.conn, self.ic_a1a["id"], "does.not.exist", 2.0, self.mgr_a1["id"], cat_a1a)
+        with self.assertRaises(ValidationError):
+            ledger.grant_endorsement(self.conn, self.ic_a1a["id"], "d1.disabled_sk", 2.0, self.mgr_a1["id"], cat_a1a)
+
+        # --- P1 #4: Uniform 403 for foreign vs nonexistent ind-* packs, revoke_assignment, and import ---
+        real_ind = ind_pack["pack_id"]
+        fake_ind = f"ind-u{self.ic_a1a['id']}-nonexistent"
+
+        for caller in (self.curr_author, self.mgr_b1, self.ic_a1b):
+            with self.assertRaises(ForbiddenError) as g1:
+                db_packs.get_db_pack(self.conn, caller, real_ind)
+            with self.assertRaises(ForbiddenError) as g2:
+                db_packs.get_db_pack(self.conn, caller, fake_ind)
+            self.assertEqual(str(g1.exception), str(g2.exception))
+
+            with self.assertRaises(ForbiddenError) as u1:
+                db_packs.update_db_pack(self.conn, caller, real_ind, {"name": "X"}, expected_revision=1)
+            with self.assertRaises(ForbiddenError) as u2:
+                db_packs.update_db_pack(self.conn, caller, fake_ind, {"name": "X"}, expected_revision=1)
+            self.assertEqual(str(u1.exception), str(u2.exception))
+
+            with self.assertRaises(ForbiddenError) as d1:
+                db_packs.delete_db_pack(self.conn, caller, real_ind, expected_revision=1)
+            with self.assertRaises(ForbiddenError) as d2:
+                db_packs.delete_db_pack(self.conn, caller, fake_ind, expected_revision=1)
+            self.assertEqual(str(d1.exception), str(d2.exception))
+
+            with self.assertRaises(ForbiddenError) as e1:
+                db_packs.upsert_db_pack_entity(
+                    self.conn, caller, real_ind, "domain", "ind-x",
+                    {"name": "X", "short_name": "X", "ring": 1, "order": 1, "description": "D"},
+                    expected_revision=1,
+                )
+            with self.assertRaises(ForbiddenError) as e2:
+                db_packs.upsert_db_pack_entity(
+                    self.conn, caller, fake_ind, "domain", "ind-x",
+                    {"name": "X", "short_name": "X", "ring": 1, "order": 1, "description": "D"},
+                    expected_revision=1,
+                )
+            self.assertEqual(str(e1.exception), str(e2.exception))
+
+        # Mgr B1 probing create_assignment on IC B1a with foreign vs nonexistent ind-* -> uniform 403!
+        with self.assertRaises(ForbiddenError) as ca1:
+            db_packs.create_assignment(self.conn, self.mgr_b1, real_ind, "user", self.ic_b1a["id"])
+        with self.assertRaises(ForbiddenError) as ca2:
+            db_packs.create_assignment(self.conn, self.mgr_b1, fake_ind, "user", self.ic_b1a["id"])
+        self.assertEqual(str(ca1.exception), str(ca2.exception))
+
+        # Mgr B1 probing revoke_assignment on foreign assignment vs nonexistent assignment -> uniform 403!
+        with self.assertRaises(ForbiddenError) as ra1:
+            db_packs.revoke_assignment(self.conn, self.mgr_b1, a_a1a["id"])
+        with self.assertRaises(ForbiddenError) as ra2:
+            db_packs.revoke_assignment(self.conn, self.mgr_b1, 999999)
+        self.assertEqual(str(ra1.exception), str(ra2.exception))
+
+        # Mgr B1 probing validate_and_import_bundle against IC A1a's existing vs nonexistent ind-* pack
+        # MUST return identical non-oracle prefix validation errors (zero DB lookup, zero revision leak)!
+        probe_real = {
+            "scope": "individual",
+            "owner_user_id": self.ic_b1a["id"],
+            "commit": False,
+            "bundle": {
+                "pack": {"id": real_ind, "name": "Probe", "version": "1.0.0"},
+                "domains": [],
+                "skills": [],
+            },
+        }
+        probe_fake = {
+            "scope": "individual",
+            "owner_user_id": self.ic_b1a["id"],
+            "commit": False,
+            "bundle": {
+                "pack": {"id": fake_ind, "name": "Probe", "version": "1.0.0"},
+                "domains": [],
+                "skills": [],
+            },
+        }
+        res_probe_real = db_packs.validate_and_import_bundle(self.conn, self.mgr_b1, probe_real)
+        res_probe_fake = db_packs.validate_and_import_bundle(self.conn, self.mgr_b1, probe_fake)
+        self.assertFalse(res_probe_real["valid"])
+        self.assertFalse(res_probe_fake["valid"])
+        self.assertEqual(res_probe_real["errors"], res_probe_fake["errors"])
+        self.assertEqual(res_probe_real["preview"]["current_revision"], 0)
+        self.assertEqual(res_probe_fake["preview"]["current_revision"], 0)
+
+        # Pure curriculum author probing shared_db import with existing vs nonexistent ind-* pack_id
+        # MUST get identical prefix validation errors (zero DB lookup / 403 oracle)!
+        for probe_id in (real_ind, fake_ind):
+            res_auth_probe = db_packs.validate_and_import_bundle(
+                self.conn,
+                self.curr_author,
+                {
+                    "scope": "shared_db",
+                    "commit": False,
+                    "bundle": {
+                        "pack": {"id": probe_id, "name": "Probe", "version": "1.0.0"},
+                        "domains": [],
+                        "skills": [],
+                    },
+                },
+            )
+            self.assertFalse(res_auth_probe["valid"])
+            self.assertEqual(res_auth_probe["preview"]["current_revision"], 0)
+
+        # Mgr B1 cannot squat or probe IC A1a's ind-u{id}-* namespace via create_db_pack
+        for squat_id in (real_ind, f"ind-u{self.ic_a1a['id']}-track"):
+            with self.assertRaises(ValidationError):
+                db_packs.create_db_pack(
+                    self.conn,
+                    self.mgr_b1,
+                    {
+                        "pack_id": squat_id,
+                        "scope": "individual",
+                        "owner_user_id": self.ic_b1a["id"],
+                        "name": "Squat Attempt",
+                    },
+                )
+
+        # --- P3 #15: server.py:h_team checks visible_subject_ids BEFORE _catalog_for ---
+        h_team = object.__new__(server.WorkCurriculumHandler)
+        team_cat_called = {"count": 0}
+        def _fail_team_cat(*_args, **_kwargs):
+            team_cat_called["count"] += 1
+            raise AssertionError("_catalog_for should NOT be called for unauthorized /api/team root!")
+        h_team._catalog_for = _fail_team_cat
+        with self.assertRaises(ForbiddenError):
+            h_team.h_team(
+                server.RequestContext(
+                    conn=self.conn,
+                    packs_dir=None,
+                    query={"root": [str(self.dir_a["id"])]},
+                    params={},
+                    user=self.mgr_b1,
+                )
+            )
+        self.assertEqual(team_cat_called["count"], 0)
 
 
 if __name__ == "__main__":

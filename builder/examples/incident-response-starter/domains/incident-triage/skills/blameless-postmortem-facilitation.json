@@ -1,0 +1,82 @@
+{
+  "id": "incident-triage.blameless-postmortem-facilitation",
+  "domain_id": "incident-triage",
+  "name": "Blameless Postmortem Writing & Facilitation",
+  "summary": "Reconstruct an incident timeline factually and facilitate a blameless review that yields concrete systemic improvements.",
+  "order": 3,
+  "skill_type": "work_activity",
+  "work_context": [
+    "Post-incident review for a recently resolved SEV-2 or SEV-3 operational incident",
+    "Near-miss operational review following a caught staging or canary failure",
+    "Cross-team reliability retrospective completed within one 1-to-2-week review cycle"
+  ],
+  "peer_mentorable": true,
+  "experience_level": "practitioner",
+  "unlock_rules": {
+    "all_of": [
+      {
+        "type": "skill_min",
+        "skill_id": "incident-triage.initial-alert-triage",
+        "min_level": 2.0
+      }
+    ]
+  },
+  "scale": {
+    "2.0": {
+      "label": "Foundational Knowledge (Cleared for supervised work)",
+      "criteria": [
+        "Explains why blameless postmortems focus on contributing system conditions, missing guardrails, and observability gaps rather than individual human fault.",
+        "Identifies the core sections of an incident review document: customer impact, factual timeline, contributing factors, what went well, and prioritized systemic remediations.",
+        "Distinguishes weak individual-vigilance action items (such as 'be more careful next time') from durable engineering or process guardrails."
+      ]
+    },
+    "3.0": {
+      "label": "Entrusted (Target)",
+      "criteria": [
+        "Drafts a complete, factual postmortem document for one real incident or near-miss within a single 1-to-2-week review cycle using the team template.",
+        "Facilitates the review session constructively—redirecting blame into systemic questions, surfacing multiple perspectives via Active Listening, and keeping discussion anchored to evidence.",
+        "Produces clearly scoped, owner-agreed systemic follow-up actions (tracked in the team's external work tracker) with zero blaming language."
+      ]
+    },
+    "4.0": {
+      "label": "Advanced (Complete at least one)",
+      "criteria": [
+        "Synthesizes patterns across multiple recent incident reviews to identify a cross-cutting architectural or workflow vulnerability and proposes a concrete systemic safeguard.",
+        "Mentors a teammate facilitating their first postmortem review by co-reviewing the draft timeline and debriefing facilitation dynamics constructively afterward."
+      ]
+    }
+  },
+  "resources": [
+    {
+      "title": "Postmortem Culture: Learning from Failure",
+      "type": "guide",
+      "author_or_source": "Google SRE Book",
+      "url": "https://sre.google/sre-book/postmortem-culture/",
+      "experience_level": "practitioner",
+      "covers_levels": ["2.0", "3.0"],
+      "duration_or_scope": "15 min read",
+      "co_review_recommended": false,
+      "notes": "Foundational guide to psychological safety, blameless framing, and systemic follow-through in incident reviews."
+    },
+    {
+      "title": "Blameless Postmortem Template & Facilitation Checklist",
+      "type": "internal",
+      "author_or_source": "Internal Engineering Handbook",
+      "experience_level": "practitioner",
+      "covers_levels": ["2.0", "3.0"],
+      "duration_or_scope": "10 min template + guide",
+      "co_review_recommended": false,
+      "notes": "Standard document sections, neutral facilitation prompts, and systemic action-item checklist."
+    },
+    {
+      "title": "Post-Incident Review Facilitation Runbook",
+      "type": "runbook",
+      "author_or_source": "Internal Reliability Operations",
+      "experience_level": "practitioner",
+      "covers_levels": ["3.0"],
+      "duration_or_scope": "5 min session checklist",
+      "co_review_recommended": false,
+      "notes": "Prep steps, meeting agenda pacing, and follow-up handoff protocol for live review meetings."
+    }
+  ]
+}

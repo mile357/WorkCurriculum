@@ -2,9 +2,9 @@
  * WorkCurriculum — First-Run Setup, Microsoft Entra SSO, Local Password & TOTP Sign-In
  */
 
-import { apiFetch } from "./api.js?v=43";
-import { appHooks, appState, syncThemeFromUser, userDisplayName } from "./state.js?v=43";
-import { clear, el, showToast } from "./ui-kit.js?v=43";
+import { apiFetch } from "./api.js?v=44";
+import { appHooks, appState, syncThemeFromUser, userDisplayName } from "./state.js?v=44";
+import { clear, el, showToast } from "./ui-kit.js?v=44";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 

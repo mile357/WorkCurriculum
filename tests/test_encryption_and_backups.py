@@ -368,7 +368,7 @@ class TestEncryptionAndBackups(unittest.TestCase):
         ):
             migrated = db.init_db(db_path=db_path)
             try:
-                self.assertEqual(migrations.get_user_version(migrated), 3)
+                self.assertEqual(migrations.get_user_version(migrated), migrations.LATEST_VERSION)
                 users = migrated.execute("SELECT id, display_name, is_super_admin FROM users ORDER BY id").fetchall()
                 self.assertEqual([(u["id"], u["display_name"], u["is_super_admin"]) for u in users], [
                     (1, "Legacy Guide", 1),
@@ -381,7 +381,7 @@ class TestEncryptionAndBackups(unittest.TestCase):
             finally:
                 migrated.close()
 
-        snaps = list(self.data_dir.glob("*.pre-v3-*.bak"))
+        snaps = list(self.data_dir.glob(f"*.pre-v{migrations.LATEST_VERSION}-*.bak"))
         self.assertEqual(len(snaps), 1)
         snap = snaps[0]
         # Snapshot MUST be encrypted (NOT plaintext SQLite!) and 0o600
@@ -436,7 +436,7 @@ class TestEncryptionAndBackups(unittest.TestCase):
             self.assertTrue(filename.endswith(".zip"))
             self.assertEqual(manifest["format_version"], 2)
             self.assertTrue(manifest["encrypted"])
-            self.assertEqual(manifest["schema_version"], 3)
+            self.assertEqual(manifest["schema_version"], migrations.LATEST_VERSION)
             self.assertTrue(manifest["includes_local_custom_packs"])
             self.assertEqual(manifest["packs_files_count"], 1)
 
@@ -458,7 +458,9 @@ class TestEncryptionAndBackups(unittest.TestCase):
                 key_b_hex = crypto.load_raw_key_hex(self.key_b)
                 with self.assertRaises(RuntimeError):
                     crypto.open_sqlcipher_connection(extracted, key_a_hex, readonly=True)
-                vmeta = crypto.verify_encrypted_db(extracted, key_b_hex, expected_user_version=3)
+                vmeta = crypto.verify_encrypted_db(
+                    extracted, key_b_hex, expected_user_version=migrations.LATEST_VERSION
+                )
                 self.assertEqual(vmeta["integrity"], "ok")
 
             # Streaming to output_path returns None for bytes and sets 0o600
@@ -473,7 +475,7 @@ class TestEncryptionAndBackups(unittest.TestCase):
             self.assertEqual(out_name, "streamed.zip")
             self.assertTrue(out_zip.is_file())
             self.assertEqual(stat.S_IMODE(out_zip.stat().st_mode), 0o600)
-            self.assertEqual(out_manifest["schema_version"], 3)
+            self.assertEqual(out_manifest["schema_version"], migrations.LATEST_VERSION)
         finally:
             conn.close()
 
@@ -539,7 +541,7 @@ class TestEncryptionAndBackups(unittest.TestCase):
 
         conn_c = db.init_db(db_path=restored_db, key_file=self.key_c, require_encryption=True)
         try:
-            self.assertEqual(migrations.get_user_version(conn_c), 3)
+            self.assertEqual(migrations.get_user_version(conn_c), migrations.LATEST_VERSION)
             users = conn_c.execute("SELECT display_name FROM users ORDER BY id").fetchall()
             self.assertEqual([u["display_name"] for u in users], ["Org Admin", "Alex Engineer"])
             standings = ledger.get_learner_achieved_levels(conn_c, seeded["member_id"])
@@ -699,7 +701,7 @@ class TestEncryptionAndBackups(unittest.TestCase):
             db.get_connection(rot_db, key_file=self.key_a, require_encryption=True)
         conn_d = db.get_connection(rot_db, key_file=self.key_d, require_encryption=True)
         try:
-            self.assertEqual(migrations.get_user_version(conn_d), 3)
+            self.assertEqual(migrations.get_user_version(conn_d), migrations.LATEST_VERSION)
             standings = ledger.get_learner_achieved_levels(conn_d, seeded["member_id"])
             self.assertEqual(standings.get(seeded["skill_id"]), 3.0)
         finally:
@@ -752,7 +754,7 @@ class TestEncryptionAndBackups(unittest.TestCase):
 
         econn = db.get_connection(plain_db, key_file=self.key_c, require_encryption=True)
         try:
-            self.assertEqual(migrations.get_user_version(econn), 3)
+            self.assertEqual(migrations.get_user_version(econn), migrations.LATEST_VERSION)
             names = [r["display_name"] for r in econn.execute("SELECT display_name FROM users").fetchall()]
             self.assertEqual(names, ["Plain Admin"])
         finally:
@@ -897,7 +899,7 @@ class TestEncryptionAndBackups(unittest.TestCase):
             backup_key_file=self.key_b,
             target_key_file=self.key_c,
         )
-        self.assertEqual(res["schema_version"], 3)
+        self.assertEqual(res["schema_version"], migrations.LATEST_VERSION)
         self.assertEqual(list(restored_dir.glob("*.bak")), [])
 
         # 4. Oversized manifest in backup zip is rejected without OOM

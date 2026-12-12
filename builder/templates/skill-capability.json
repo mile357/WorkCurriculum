@@ -1,0 +1,59 @@
+{
+  "id": "my-domain.foundational-concept",
+  "domain_id": "my-domain",
+  "name": "Service Telemetry & Health Signal Reading",
+  "summary": "Interpret core latency, error-rate, saturation, and log signals to diagnose service health accurately.",
+  "order": 1,
+  "skill_type": "capability",
+  "peer_mentorable": true,
+  "experience_level": "foundational",
+  "unlock_rules": null,
+  "scale": {
+    "2.0": {
+      "label": "Foundational Knowledge",
+      "criteria": [
+        "Defines the four golden signals (latency, traffic, errors, saturation) and explains why p95/p99 latency reveals tail failures that averages hide.",
+        "Identifies how to scope a dashboard time window and filter structured logs by service, status code, and correlation ID.",
+        "Explains the difference between a transient single-node spike and a customer-impacting service degradation."
+      ]
+    },
+    "3.0": {
+      "label": "Proficient (Target)",
+      "criteria": [
+        "Navigates the team observability dashboards and log queries independently (using saved queries or personal cheat sheets as needed) to isolate an injected or recent service anomaly.",
+        "Correlates at least two telemetry signals (such as error-rate jump plus upstream latency) to identify the likely failing component in a single working session.",
+        "Produces a concise, factual summary of findings—timeline, blast radius, and supporting links—with zero major omissions."
+      ]
+    },
+    "4.0": {
+      "label": "Advanced (Complete at least one)",
+      "criteria": [
+        "Designs or refactors a noisy dashboard or alert rule to cut false positives while preserving detection of customer-visible failures.",
+        "Coaches a newer teammate through tracing a real or simulated anomaly from alert to root signal using open-ended diagnostic questions."
+      ]
+    }
+  },
+  "resources": [
+    {
+      "title": "Monitoring Distributed Systems — The Four Golden Signals",
+      "type": "guide",
+      "author_or_source": "Google SRE Book",
+      "url": "https://sre.google/sre-book/monitoring-distributed-systems/",
+      "experience_level": "foundational",
+      "covers_levels": ["2.0", "3.0"],
+      "duration_or_scope": "15 min read",
+      "co_review_recommended": false,
+      "notes": "Clear industry reference defining latency, traffic, errors, and saturation with practical alert principles."
+    },
+    {
+      "title": "Observability Dashboard Orientation Doc",
+      "type": "internal",
+      "author_or_source": "Internal Engineering Wiki",
+      "experience_level": "foundational",
+      "covers_levels": ["2.0", "3.0"],
+      "duration_or_scope": "10 min walkthrough",
+      "co_review_recommended": false,
+      "notes": "Maps team services to their primary dashboards, log indexes, and saved query templates."
+    }
+  ]
+}

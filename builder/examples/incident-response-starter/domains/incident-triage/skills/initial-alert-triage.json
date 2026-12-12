@@ -1,0 +1,82 @@
+{
+  "id": "incident-triage.initial-alert-triage",
+  "domain_id": "incident-triage",
+  "name": "Initial Live Alert Triage & Stabilization",
+  "summary": "Respond to an incoming operational alert, verify customer impact against live telemetry, and execute safe runbook mitigation.",
+  "order": 2,
+  "skill_type": "work_activity",
+  "work_context": [
+    "Primary or shadow triage responder during a scheduled 1-week daytime alert shift",
+    "Staged game-day alert drill in the team chaos/incident sandbox",
+    "Active SEV-2 or SEV-3 customer-facing degradation with an existing service runbook"
+  ],
+  "peer_mentorable": true,
+  "experience_level": "foundational",
+  "unlock_rules": {
+    "all_of": [
+      {
+        "type": "skill_min",
+        "skill_id": "incident-triage.severity-classification",
+        "min_level": 2.0
+      }
+    ]
+  },
+  "scale": {
+    "2.0": {
+      "label": "Foundational Knowledge (Cleared for supervised work)",
+      "criteria": [
+        "Explains the triage priority order: acknowledge alert, assess live customer impact, stabilize service first, and preserve evidence before deep root-cause debugging.",
+        "Identifies where to locate service runbooks, recent deployment logs, and dependency health dashboards.",
+        "Recognizes when a mitigation step exceeds runbook scope or risks data corruption and requires pausing to pull in a subject-matter specialist."
+      ]
+    },
+    "3.0": {
+      "label": "Entrusted (Target)",
+      "criteria": [
+        "Leads initial triage across one bounded 1-week alert rotation or game-day simulation using team runbooks and personal checklists to verify impact and isolate recent changes.",
+        "Executes a safe stabilization action (such as traffic drain, feature-flag disable, or safe rollback) with zero unverified destructive commands against production state.",
+        "Posts concise, factual status updates in the incident channel and captures a clean timestamped handoff or resolution summary."
+      ]
+    },
+    "4.0": {
+      "label": "Advanced (Complete at least one)",
+      "criteria": [
+        "Stabilizes a multi-symptom or undocumented incident where no existing runbook applies, then authors a reusable runbook update that closes the gap for future responders.",
+        "Pairs with a shadow responder during a live shift or game-day drill, coaching them through hypothesis testing and safe runbook execution using Active Listening without taking over."
+      ]
+    }
+  },
+  "resources": [
+    {
+      "title": "Service Alert Triage & Rollback Runbook",
+      "type": "runbook",
+      "author_or_source": "Internal Platform Operations",
+      "experience_level": "foundational",
+      "covers_levels": ["2.0", "3.0"],
+      "duration_or_scope": "10 min read + checklist",
+      "co_review_recommended": false,
+      "notes": "Canonical step-by-step stabilization commands, dashboard links, and safety stop-conditions."
+    },
+    {
+      "title": "Incident Game-Day Fault-Injection Sandbox",
+      "type": "sandbox",
+      "author_or_source": "Internal Reliability Engineering",
+      "experience_level": "foundational",
+      "covers_levels": ["3.0"],
+      "duration_or_scope": "45 min guided simulation",
+      "co_review_recommended": false,
+      "notes": "Isolated staging environment with safe synthetic alerts for practicing triage and rollback."
+    },
+    {
+      "title": "Effective Troubleshooting",
+      "type": "guide",
+      "author_or_source": "Google SRE Book",
+      "url": "https://sre.google/sre-book/effective-troubleshooting/",
+      "experience_level": "foundational",
+      "covers_levels": ["2.0", "3.0"],
+      "duration_or_scope": "20 min read",
+      "co_review_recommended": false,
+      "notes": "Structured hypothesis-driven triage workflow separating immediate mitigation from root-cause analysis."
+    }
+  ]
+}

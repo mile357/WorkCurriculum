@@ -6,8 +6,8 @@
  * - Exposes manual launchers for both Quick Tour and Comprehensive Help from Settings (•••).
  */
 
-import { appState, canSeeTeamNav, isSuperAdmin } from "./state.js?v=43";
-import { clear, el, modalStack, openDialogModal } from "./ui-kit.js?v=43";
+import { appState, canSeeTeamNav, isSuperAdmin } from "./state.js?v=44";
+import { clear, el, modalStack, openDialogModal } from "./ui-kit.js?v=44";
 
 const TOUR_STORAGE_PREFIX = "lc_tour_seen_v1_";
 

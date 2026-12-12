@@ -2,7 +2,9 @@
  * WorkCurriculum — DOM Primitives, Modals, Confirmation Dialogs & Shared UI Components
  */
 
-import { registerSessionResetHook } from "./state.js?v=43";
+import { registerSessionResetHook } from "./state.js?v=44";
+
+const SVG_NS = "http://www.w3.org/2000/svg";
 
 const FOCUSABLE_SELECTOR =
   'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
@@ -268,4 +270,48 @@ export function buildCalmCheckTip() {
       }),
     ]),
   ]);
+}
+
+// ============================================================================
+// Bespoke Individual-Track Lock Glyph & Chip (CSP-safe inline SVG)
+// ============================================================================
+
+export function createLockGlyphSvg({ size = 12, className = "private-track-lock-svg" } = {}) {
+  const svg = document.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("viewBox", "0 0 16 16");
+  svg.setAttribute("width", String(size));
+  svg.setAttribute("height", String(size));
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", "1.6");
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+  svg.setAttribute("aria-hidden", "true");
+  if (className) svg.setAttribute("class", className);
+
+  const shackle = document.createElementNS(SVG_NS, "path");
+  shackle.setAttribute("d", "M5 7V5a3 3 0 0 1 6 0v2");
+  const lockBody = document.createElementNS(SVG_NS, "rect");
+  lockBody.setAttribute("x", "3.2");
+  lockBody.setAttribute("y", "7");
+  lockBody.setAttribute("width", "9.6");
+  lockBody.setAttribute("height", "7");
+  lockBody.setAttribute("rx", "1.6");
+
+  svg.append(shackle, lockBody);
+  return svg;
+}
+
+export function buildPrivateTrackChip({
+  label = "Private track",
+  title = "Individual bespoke track — visible only to this member and their reporting chain; manager sign-off only",
+} = {}) {
+  return el(
+    "span",
+    {
+      class: "badge private-track-chip",
+      title,
+    },
+    [createLockGlyphSvg({ size: 12 }), el("span", { text: label })]
+  );
 }

@@ -2,11 +2,16 @@
  * WorkCurriculum — Home Dashboard (Progress band, Focus slots & calm recognition)
  */
 
-import { createBadgeSvg, formatBadgeTitle } from "../badges.js?v=43";
-import { apiFetch } from "./api.js?v=43";
-import { formatLevel, formatModalityLabel, isSafeHttpsUrl } from "./constants.js?v=43";
-import { openDomainModal, openSignoffModal, openSkillModal } from "./modals.js?v=43";
-import { extractSkillMinRefs, openQuizModal } from "./quiz-modal.js?v=43";
+import { createBadgeSvg, formatBadgeTitle } from "../badges.js?v=44";
+import { apiFetch } from "./api.js?v=44";
+import {
+  formatLevel,
+  formatModalityLabel,
+  isIndividualTrack,
+  isSafeHttpsUrl,
+} from "./constants.js?v=44";
+import { openDomainModal, openSignoffModal, openSkillModal } from "./modals.js?v=44";
+import { extractSkillMinRefs, openQuizModal } from "./quiz-modal.js?v=44";
 import {
   appHooks,
   appState,
@@ -18,8 +23,16 @@ import {
   prefersReducedMotion,
   registerSessionResetHook,
   userDisplayName,
-} from "./state.js?v=43";
-import { buildViewingBanner, clear, el, iconActionButton, openDialogModal, showToast } from "./ui-kit.js?v=43";
+} from "./state.js?v=44";
+import {
+  buildPrivateTrackChip,
+  buildViewingBanner,
+  clear,
+  el,
+  iconActionButton,
+  openDialogModal,
+  showToast,
+} from "./ui-kit.js?v=44";
 
 export async function acknowledgeCelebrations(scope, sourceSkillIds = null) {
   if (!isViewingOwnLearnerState()) return;
@@ -144,11 +157,15 @@ export function playHomeCelebration(shine, refs) {
     showShineToast(domKey ? badgeByKey.get(domKey) || null : null, `Domain complete: ${names}`);
   } else if (matched.length > 0) {
     const first = badgeByKey.get(matched[0].key) || null;
+    const matchedSkill = first && first.id ? getSkillById(first.id) : null;
+    const isMatchedWork = matchedSkill && matchedSkill.skill_type === "work_activity";
     const tierWord = matched[0].key.endsWith(":gold")
       ? "Advanced (4.0)"
       : matched[0].key.endsWith(":preview")
         ? "Foundations (2.0)"
-        : "Proficient (3.0)";
+        : isMatchedWork
+          ? "Entrusted (3.0)"
+          : "Proficient (3.0)";
     const skillName = (first && first.name) || "";
     showShineToast(
       first,
@@ -469,7 +486,10 @@ export function getNextTargetInfo(skill) {
       isMastered: true,
       targetKey: "4.0",
       heading: "Advanced (4.0)",
-      sub: "You can sign off peers up to 3.0 in this skill.",
+      sub:
+        skill.peer_mentorable === false
+          ? "Advanced transfer, system improvement, or mentoring."
+          : "You can sign off peers up to 3.0 in this skill.",
       criteria: [],
     };
   }
@@ -477,16 +497,17 @@ export function getNextTargetInfo(skill) {
     return {
       isMastered: false,
       targetKey: "4.0",
-      heading: `Proficient (${formatLevel(lvl)}) \u00b7 Next: Advanced (4.0)`,
+      heading: `${isWork ? "Entrusted" : "Proficient"} (${formatLevel(lvl)}) \u00b7 Next: Advanced (4.0)`,
       sub: "Transfer, synthesis, or mentoring",
       criteria: tierCriteria("4.0"),
     };
   }
   if (lvl >= 2.0) {
+    const currentLabel = isWork && lvl === 2.5 ? "With review" : "Foundations";
     return {
       isMastered: false,
       targetKey: "3.0",
-      heading: `Foundations (${formatLevel(lvl)}) \u00b7 Next: ${isWork ? "Entrusted" : "Proficient"} (3.0)`,
+      heading: `${currentLabel} (${formatLevel(lvl)}) \u00b7 Next: ${isWork ? "Entrusted" : "Proficient"} (3.0)`,
       sub: isWork ? "Do the real work end-to-end" : "Do it independently",
       criteria: tierCriteria("3.0"),
     };
@@ -702,6 +723,28 @@ export function renderHomeView() {
         text: source === "pinned" ? "★ Focused" : "Recent progress",
       })
     );
+    if (isIndividualTrack(skill)) {
+      statusBadges.appendChild(buildPrivateTrackChip());
+    }
+    const isWorkActivity = skill.skill_type === "work_activity";
+    const effLvl = Number(skill.effective_level || 0);
+    const hasWorkContexts = Array.isArray(skill.work_context) && skill.work_context.length > 0;
+    if (skill.status !== "locked_suspended" && isWorkActivity && effLvl === 2.5) {
+      statusBadges.appendChild(el("span", { class: "badge info", text: "With review" }));
+    }
+    if (
+      skill.status !== "locked_suspended" &&
+      isWorkActivity &&
+      effLvl >= 2.0 &&
+      hasWorkContexts
+    ) {
+      statusBadges.appendChild(
+        el("span", {
+          class: effLvl >= 3.0 ? "badge success" : "badge accent",
+          text: effLvl >= 3.0 ? "Entrusted" : "Cleared for supervised work",
+        })
+      );
+    }
     if (skill.status === "locked_suspended") {
       statusBadges.appendChild(
         el("span", { class: "badge warning", text: `Paused at ${formatLevel(skill.achieved_level)}` })
@@ -899,6 +942,7 @@ export function renderHomeView() {
         ]
       ),
       el("div", { class: "chip-list" }, [
+        d && isIndividualTrack(d) ? buildPrivateTrackChip() : null,
         d ? el("span", { class: "badge", text: `Ring ${d.ring}` }) : null,
         el("span", {
           class: "badge tabular",

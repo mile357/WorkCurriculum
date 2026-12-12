@@ -794,6 +794,54 @@
   fill: var(--info-color);
 }
 
+/* 9. Bespoke Individual-Track Lock Glyph (distinct from prerequisite-locked state) */
+.node-individual-glyph {
+  pointer-events: auto;
+}
+
+.node-individual-glyph-bg {
+  fill: var(--bg-surface-elevated);
+  stroke: var(--accent-text);
+  stroke-width: 1.4;
+}
+
+.node-individual-glyph-icon {
+  fill: none;
+  stroke: var(--accent-text);
+  stroke-width: 1.25;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.lc-tree-tooltip-domain-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.lc-tree-tooltip-private-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  border-radius: var(--radius-badge, 6px);
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--border-color));
+  background: color-mix(in srgb, var(--accent) 12%, var(--bg-tile));
+  color: var(--accent-text);
+  font-size: 10.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.lc-tree-tooltip-work-cue {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--accent-text);
+  margin-top: 2px;
+}
+
 /* Inner Level Badge / Glyph */
 .lc-node-level-text {
   fill: var(--text-primary);
