@@ -2,8 +2,8 @@
  * WorkCurriculum — Team: Unified Installed Packs, Inline Domain/Skill Editor & GitHub Sync
  */
 
-import { apiFetch, importCurriculumBundle } from "../api.js?v=44";
-import { formatDate } from "../constants.js?v=44";
+import { apiFetch, importCurriculumBundle } from "../api.js?v=45";
+import { formatDate } from "../constants.js?v=45";
 import {
   buildPrivateTrackChip,
   clear,
@@ -11,7 +11,7 @@ import {
   el,
   openDialogModal,
   showToast,
-} from "../ui-kit.js?v=44";
+} from "../ui-kit.js?v=45";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 

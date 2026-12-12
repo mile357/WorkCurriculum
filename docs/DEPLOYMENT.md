@@ -242,9 +242,20 @@ Verify the resulting file is encrypted (not plaintext `SQLite format 3`), remove
 | `WC_PUBLIC_ORIGIN` | *(unset)* | Exact external origin (`https://workcurriculum.internal`, no path/query/fragment). Drives CSRF `Origin` checks, OIDC `redirect_uri`, Secure cookies, and HSTS. |
 | `TRUST_PROXY` | `0` (`1` in Docker Compose) | Trust `X-Forwarded-Proto`, `X-Forwarded-Host`, and `X-Forwarded-For` from the reverse proxy. Keep `0` when exposed directly. |
 | `WC_SECURE_COOKIES` | `0` | Force `__Host-wc_session` `Secure` cookies and HSTS regardless of proxy headers. |
-| `WC_OIDC_TENANT_ID` | *(unset)* | Microsoft Entra ID single-tenant UUID for OIDC SSO. |
+| `WC_OIDC_TENANT_ID` | *(unset)* | Microsoft Entra ID single-tenant UUID for OIDC SSO (callback: `/api/auth/oidc/entra/callback` or legacy `/api/auth/oidc/callback`). |
 | `WC_OIDC_CLIENT_ID` | *(unset)* | Microsoft Entra ID application client ID. |
 | `WC_OIDC_CLIENT_SECRET_FILE` | *(unset)* | Secret file containing the Entra OIDC client secret (preferred over `WC_OIDC_CLIENT_SECRET`). |
+| `WC_OIDC_LABEL` | `Microsoft` | Optional button label override for Entra SSO. |
+| `WC_GOOGLE_CLIENT_ID` | *(unset)* | Google OAuth/OIDC client ID (callback: `/api/auth/oidc/google/callback`). Can be enabled alongside Entra ID. |
+| `WC_GOOGLE_CLIENT_SECRET_FILE` | *(unset)* | Secret file containing the Google OIDC client secret (preferred over `WC_GOOGLE_CLIENT_SECRET`). |
+| `WC_GOOGLE_HOSTED_DOMAIN` | *(unset)* | Comma-separated Google Workspace domain(s) enforced via the `hd` ID-token claim (e.g. `corp.example.com`) to reject personal `@gmail.com` accounts. |
+| `WC_GOOGLE_LABEL` | `Google` | Optional button label override for Google SSO. |
+| `WC_GENERIC_OIDC_ISSUER` | *(unset)* | Generic OIDC issuer `https://` URL (Okta, Keycloak, Authentik, Auth0, etc.; callback: `/api/auth/oidc/oidc/callback`). |
+| `WC_GENERIC_OIDC_AUTHORIZE_URL` | *(unset)* | Generic OIDC authorization endpoint (`https://`). |
+| `WC_GENERIC_OIDC_TOKEN_URL` | *(unset)* | Generic OIDC token endpoint (`https://`). |
+| `WC_GENERIC_OIDC_CLIENT_ID` | *(unset)* | Generic OIDC client ID. |
+| `WC_GENERIC_OIDC_CLIENT_SECRET_FILE` | *(unset)* | Secret file containing the generic OIDC client secret (preferred over `WC_GENERIC_OIDC_CLIENT_SECRET`). |
+| `WC_GENERIC_OIDC_LABEL` | `SSO` | Button label for the generic OIDC provider (e.g. `Okta`, `Keycloak`). |
 | `WC_LOCAL_AUTH` | `enabled` | Local password login mode: `enabled`, `admins-only`, or `disabled` (break-glass Super Admin always allowed). |
 | `WC_ADMIN_MFA_REQUIRED` | `1` | Require TOTP MFA for local-only Super Admins (prevents disabling TOTP). |
 | `WC_SESSION_IDLE_MINUTES` | `60` | Sliding session idle timeout in minutes. |

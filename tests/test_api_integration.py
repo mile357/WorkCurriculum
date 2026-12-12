@@ -145,7 +145,7 @@ class TestApiIntegration(unittest.TestCase):
         m_ver = re.search(r'ASSET_VERSION\s*=\s*"(\d+)"', theme_engine_js)
         self.assertIsNotNone(m_ver)
         ver = m_ver.group(1)
-        self.assertEqual(ver, "44")
+        self.assertEqual(ver, "45")
         self.assertIn(f'/theme-boot.js?v={ver}', html)
         self.assertIn(f'/styles.css?v={ver}', html)
         self.assertIn(f'/tree.css?v={ver}', html)
@@ -202,7 +202,10 @@ class TestApiIntegration(unittest.TestCase):
         st, hdrs, bs = admin_client.request("GET", "/api/auth/bootstrap-status")
         self.assertEqual(st, 200)
         self.assertEqual(hdrs.get("cache-control"), "no-store")
-        self.assertEqual(set(bs.keys()), {"needs_setup", "oidc_enabled", "local_auth_mode"})
+        self.assertEqual(
+            set(bs.keys()), {"needs_setup", "oidc_enabled", "oidc_providers", "local_auth_mode"}
+        )
+        self.assertEqual(bs["oidc_providers"], [])
         self.assertTrue(bs["needs_setup"])
 
         # Bad setup token rejected (401)
@@ -448,6 +451,29 @@ class TestApiIntegration(unittest.TestCase):
         st, _, sec_events = admin_client.request("GET", "/api/admin/security-events")
         self.assertEqual(st, 200)
         self.assertTrue(any(e["event"] == "user_purged" for e in sec_events["events"]))
+
+        # Multi-provider OIDC bootstrap-status & provider-specific Google redirect
+        with mock.patch.dict(
+            os.environ,
+            {
+                "WC_OIDC_TENANT_ID": "t-1",
+                "WC_OIDC_CLIENT_ID": "c-entra",
+                "WC_OIDC_CLIENT_SECRET": "s-entra",
+                "WC_GOOGLE_CLIENT_ID": "c-google",
+                "WC_GOOGLE_CLIENT_SECRET": "s-google",
+                "WC_GOOGLE_HOSTED_DOMAIN": "corp.example",
+            },
+        ):
+            st_mp, _, bs_mp = admin_client.request("GET", "/api/auth/bootstrap-status")
+            self.assertEqual(st_mp, 200)
+            self.assertTrue(bs_mp["oidc_enabled"])
+            self.assertEqual([p["id"] for p in bs_mp["oidc_providers"]], ["entra", "google"])
+            st_gl, hdrs_gl, _ = admin_client.request("GET", "/api/auth/oidc/google/login")
+            self.assertEqual(st_gl, 302)
+            loc = hdrs_gl.get("location", "")
+            self.assertTrue(loc.startswith("https://accounts.google.com/o/oauth2/v2/auth?"))
+            self.assertIn("hd=corp.example", loc)
+            self.assertIn("%2Fapi%2Fauth%2Foidc%2Fgoogle%2Fcallback", loc)
 
         # Logout clears cookie
         st, _, _ = sam_client.request("POST", "/api/auth/logout")

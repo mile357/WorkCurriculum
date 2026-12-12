@@ -51,7 +51,7 @@ SCHEMA_STATEMENTS = [
     """,
     """
     CREATE TABLE IF NOT EXISTS user_identities (
-      provider TEXT NOT NULL CHECK(provider IN ('entra', 'local')),
+      provider TEXT NOT NULL CHECK(provider IN ('entra', 'google', 'oidc', 'local')),
       subject TEXT NOT NULL,
       user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       created_at TEXT NOT NULL,
@@ -93,6 +93,7 @@ SCHEMA_STATEMENTS = [
     """
     CREATE TABLE IF NOT EXISTS oidc_auth_states (
       state TEXT PRIMARY KEY,
+      provider TEXT NOT NULL DEFAULT 'entra',
       nonce TEXT NOT NULL,
       code_verifier TEXT NOT NULL,
       created_at REAL NOT NULL,

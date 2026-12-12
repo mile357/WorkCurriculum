@@ -2,9 +2,9 @@
  * WorkCurriculum — First-Run Setup, Microsoft Entra SSO, Local Password & TOTP Sign-In
  */
 
-import { apiFetch } from "./api.js?v=44";
-import { appHooks, appState, syncThemeFromUser, userDisplayName } from "./state.js?v=44";
-import { clear, el, showToast } from "./ui-kit.js?v=44";
+import { apiFetch } from "./api.js?v=45";
+import { appHooks, appState, syncThemeFromUser, userDisplayName } from "./state.js?v=45";
+import { clear, el, showToast } from "./ui-kit.js?v=45";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
@@ -26,6 +26,64 @@ function microsoftLogoSvg() {
     svg.appendChild(r);
   }
   return svg;
+}
+
+function googleLogoSvg() {
+  const svg = document.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("width", "18");
+  svg.setAttribute("height", "18");
+  svg.setAttribute("aria-hidden", "true");
+  const paths = [
+    {
+      fill: "#4285F4",
+      d: "M23.49 12.27c0-.79-.07-1.54-.2-2.27H12v4.51h6.47a5.54 5.54 0 0 1-2.4 3.63v3h3.88c2.27-2.09 3.54-5.17 3.54-8.87z",
+    },
+    {
+      fill: "#34A853",
+      d: "M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3c-1.08.72-2.45 1.15-4.05 1.15-3.12 0-5.77-2.11-6.72-4.96H1.29v3.09A12 12 0 0 0 12 24z",
+    },
+    {
+      fill: "#FBBC05",
+      d: "M5.28 14.28a7.2 7.2 0 0 1 0-4.56V6.63H1.29a12 12 0 0 0 0 10.74l3.99-3.09z",
+    },
+    {
+      fill: "#EA4335",
+      d: "M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0A12 12 0 0 0 1.29 6.63l3.99 3.09c.95-2.85 3.6-4.97 6.72-4.97z",
+    },
+  ];
+  for (const attrs of paths) {
+    const p = document.createElementNS(SVG_NS, "path");
+    for (const [k, v] of Object.entries(attrs)) p.setAttribute(k, v);
+    svg.appendChild(p);
+  }
+  return svg;
+}
+
+function genericSsoLogoSvg() {
+  const svg = document.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("width", "18");
+  svg.setAttribute("height", "18");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", "2");
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+  svg.setAttribute("aria-hidden", "true");
+  const shield = document.createElementNS(SVG_NS, "path");
+  shield.setAttribute("d", "M12 3l7 3v6c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6l7-3z");
+  const check = document.createElementNS(SVG_NS, "path");
+  check.setAttribute("d", "M9.5 12.2l1.8 1.8 3.6-3.8");
+  svg.appendChild(shield);
+  svg.appendChild(check);
+  return svg;
+}
+
+function ssoProviderLogoSvg(providerId) {
+  if (providerId === "entra") return microsoftLogoSvg();
+  if (providerId === "google") return googleLogoSvg();
+  return genericSsoLogoSvg();
 }
 
 function consumeUrlAuthError() {
@@ -211,7 +269,14 @@ export function renderLoginView() {
   const container = document.getElementById("loginView");
   clear(container);
 
-  const oidcEnabled = Boolean(appState.oidcEnabled);
+  const configuredProviders = Array.isArray(appState.oidcProviders) ? appState.oidcProviders : [];
+  const ssoProviders =
+    configuredProviders.length > 0
+      ? configuredProviders
+      : appState.oidcEnabled
+        ? [{ id: "entra", label: "Microsoft", login_url: "/api/auth/oidc/login" }]
+        : [];
+  const oidcEnabled = ssoProviders.length > 0;
   const localAuthMode = appState.localAuthMode || "enabled";
   const isBreakGlassOnly = localAuthMode === "disabled";
 
@@ -323,18 +388,31 @@ export function renderLoginView() {
     }
 
     if (oidcEnabled) {
-      const ssoBtn = el(
-        "button",
-        {
-          type: "button",
-          class: "metro-btn accent sso-microsoft-btn",
-          onClick: () => {
-            window.location.assign("/api/auth/oidc/login");
-          },
-        },
-        [microsoftLogoSvg(), el("span", { text: "Sign in with Microsoft" })]
-      );
-      stack.appendChild(ssoBtn);
+      const ssoStack = el("div", { class: "sso-btn-stack" });
+      ssoProviders.forEach((prov, idx) => {
+        const pid = String(prov.id || "oidc");
+        const label = String(prov.label || "SSO");
+        const rawUrl = String(prov.login_url || `/api/auth/oidc/${encodeURIComponent(pid)}/login`);
+        const safeUrl = rawUrl.startsWith("/api/auth/oidc/") ? rawUrl : "/api/auth/oidc/login";
+        const btnClass =
+          idx === 0
+            ? "metro-btn accent sso-provider-btn"
+            : "metro-btn sso-provider-btn";
+        ssoStack.appendChild(
+          el(
+            "button",
+            {
+              type: "button",
+              class: btnClass,
+              onClick: () => {
+                window.location.assign(safeUrl);
+              },
+            },
+            [ssoProviderLogoSvg(pid), el("span", { text: `Sign in with ${label}` })]
+          )
+        );
+      });
+      stack.appendChild(ssoStack);
     } else if (isBreakGlassOnly) {
       stack.appendChild(
         el("p", {

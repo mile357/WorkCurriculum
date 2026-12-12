@@ -32,10 +32,14 @@ from lc_engine.identity.local import (
     verify_totp_code,
 )
 from lc_engine.identity.oidc import (
+    SUPPORTED_OIDC_PROVIDERS,
     complete_oidc_callback,
     decode_and_validate_id_token,
+    decode_and_validate_oidc_id_token,
     get_oidc_config,
     is_oidc_enabled,
+    is_provider_configured,
+    list_enabled_oidc_providers,
     start_oidc_login,
 )
 from lc_engine.identity.qr import encode_qr_matrix
@@ -70,6 +74,7 @@ __all__ = [
     "SESSION_COOKIE_NAME_DEV",
     "SESSION_COOKIE_NAME_HTTPS",
     "SETUP_TOKEN_META_KEY",
+    "SUPPORTED_OIDC_PROVIDERS",
     "THROTTLE_COOLDOWN_STEP_SECONDS",
     "THROTTLE_MAX_ATTEMPTS",
     "THROTTLE_MAX_STRIKES",
@@ -85,6 +90,7 @@ __all__ = [
     "create_mfa_challenge",
     "create_session",
     "decode_and_validate_id_token",
+    "decode_and_validate_oidc_id_token",
     "disable_totp",
     "enable_totp",
     "encode_qr_matrix",
@@ -102,6 +108,8 @@ __all__ = [
     "hash_token",
     "is_admin_mfa_required",
     "is_oidc_enabled",
+    "is_provider_configured",
+    "list_enabled_oidc_providers",
     "login_with_password",
     "pre_verify_throttle",
     "reset_auth_throttle",

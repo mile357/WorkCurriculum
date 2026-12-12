@@ -6,12 +6,13 @@ import {
   CANONICAL_THEME_ID,
   DEFAULT_ACCENT_HEX,
   applyThemeAndAccent,
-} from "../theme-engine.js?v=44";
+} from "../theme-engine.js?v=45";
 
 export const appState = {
   user: null,
   needsSetup: false,
   oidcEnabled: false,
+  oidcProviders: [],
   localAuthMode: "enabled", // "enabled" | "admins-only" | "disabled"
   mfaSetupRecommended: false,
   view: "loading", // loading | setup | login | home | tree | admin

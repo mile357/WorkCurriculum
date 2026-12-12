@@ -372,11 +372,17 @@ def list_admin_users_with_stats(
         cred_rows = conn.execute(
             "SELECT user_id, username FROM local_credentials"
         ).fetchall()
+        sso_rows = conn.execute(
+            "SELECT user_id, provider FROM user_identities WHERE provider != 'local' ORDER BY provider ASC"
+        ).fetchall()
 
     grants_by_user = {r["approver_id"]: r["cnt"] for r in grant_rows}
     active_by_user = {r["user_id"]: r["cnt"] for r in active_rows}
     pending_by_user = {r["learner_id"]: r["cnt"] for r in pending_rows}
     username_by_user = {r["user_id"]: r["username"] for r in cred_rows}
+    sso_providers_by_user: Dict[int, List[str]] = {}
+    for sr in sso_rows:
+        sso_providers_by_user.setdefault(int(sr["user_id"]), []).append(str(sr["provider"]))
 
     return [
         {
@@ -394,6 +400,8 @@ def list_admin_users_with_stats(
             "username": username_by_user.get(u["id"]),
             "totp_enabled": u["totp_enabled"],
             "entra_linked": u["entra_linked"],
+            "sso_linked": bool(u.get("sso_linked") or u["entra_linked"] or sso_providers_by_user.get(u["id"])),
+            "sso_providers": sso_providers_by_user.get(u["id"], []),
             "archived_at": u.get("archived_at"),
             "created_at": u.get("created_at"),
             "updated_at": u.get("updated_at"),

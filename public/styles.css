@@ -624,7 +624,14 @@ a {
   gap: 14px;
 }
 
-.sso-microsoft-btn {
+.sso-btn-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.sso-microsoft-btn,
+.sso-provider-btn {
   width: 100%;
   display: inline-flex;
   align-items: center;

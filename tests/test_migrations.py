@@ -27,7 +27,6 @@ class TestMigrationsAndDbPath(unittest.TestCase):
         db_path = self.tmp / "fresh.db"
         conn = db.init_db(db_path=db_path)
         try:
-            self.assertEqual(migrations.get_user_version(conn), 4)
             self.assertEqual(migrations.get_user_version(conn), migrations.LATEST_VERSION)
             baks = list(self.tmp.glob("*.bak"))
             self.assertEqual(baks, [])
@@ -150,8 +149,8 @@ class TestMigrationsAndDbPath(unittest.TestCase):
         # First upgrade: automatic pre-migration .bak snapshot created, v1 + v2 + v3 + v4 run.
         conn = db.init_db(db_path=db_path)
         try:
-            self.assertEqual(migrations.get_user_version(conn), 4)
-            baks = list(self.tmp.glob("legacy.db.pre-v4-*.bak"))
+            self.assertEqual(migrations.get_user_version(conn), migrations.LATEST_VERSION)
+            baks = list(self.tmp.glob(f"legacy.db.pre-v{migrations.LATEST_VERSION}-*.bak"))
             self.assertEqual(len(baks), 1)
             self.assertGreater(baks[0].stat().st_size, 0)
 
@@ -255,7 +254,7 @@ class TestMigrationsAndDbPath(unittest.TestCase):
 
         conn2 = db.init_db(db_path=db_path)
         try:
-            self.assertEqual(migrations.get_user_version(conn2), 4)
+            self.assertEqual(migrations.get_user_version(conn2), migrations.LATEST_VERSION)
             cel = json.loads(
                 conn2.execute("SELECT celebrations_json FROM users WHERE id = 2").fetchone()[0]
             )
@@ -314,7 +313,7 @@ class TestMigrationsAndDbPath(unittest.TestCase):
 
         upgraded = db.init_db(db_path=db_path)
         try:
-            self.assertEqual(migrations.get_user_version(upgraded), 4)
+            self.assertEqual(migrations.get_user_version(upgraded), migrations.LATEST_VERSION)
             end_cols = {r[1] for r in upgraded.execute("PRAGMA table_info(endorsements)").fetchall()}
             self.assertIn("skill_hash", end_cols)
             for tbl in ("db_packs", "db_pack_entities", "curriculum_assignments"):
@@ -325,6 +324,78 @@ class TestMigrationsAndDbPath(unittest.TestCase):
                 )
             # Re-running _migration_v4 directly is idempotent
             migrations._migration_v4(upgraded)
+            self.assertEqual(upgraded.execute("PRAGMA foreign_key_check").fetchall(), [])
+        finally:
+            upgraded.close()
+
+    def test_v4_db_upgrades_cleanly_to_v5_and_supports_multi_provider_oidc(self) -> None:
+        db_path = self.tmp / "v4_only.db"
+        conn = db.init_db(db_path=db_path)
+        try:
+            with conn:
+                conn.execute(
+                    """
+                    INSERT INTO users (id, display_name, email, job_title, created_at, updated_at)
+                    VALUES (1, 'Alice', 'alice@corp.example', 'Eng', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')
+                    """
+                )
+                # Simulate v4 user_identities (entra/local only) and v4 oidc_auth_states (no provider col)
+                conn.execute("DROP TABLE user_identities")
+                conn.execute(
+                    """
+                    CREATE TABLE user_identities (
+                      provider TEXT NOT NULL CHECK(provider IN ('entra', 'local')),
+                      subject TEXT NOT NULL,
+                      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                      created_at TEXT NOT NULL,
+                      last_login_at TEXT,
+                      PRIMARY KEY (provider, subject)
+                    )
+                    """
+                )
+                conn.execute(
+                    """
+                    INSERT INTO user_identities (provider, subject, user_id, created_at)
+                    VALUES ('entra', 't1:oid1', 1, '2026-01-01T00:00:00Z')
+                    """
+                )
+                conn.execute("DROP TABLE oidc_auth_states")
+                conn.execute(
+                    """
+                    CREATE TABLE oidc_auth_states (
+                      state TEXT PRIMARY KEY,
+                      nonce TEXT NOT NULL,
+                      code_verifier TEXT NOT NULL,
+                      created_at REAL NOT NULL,
+                      expires_at REAL NOT NULL
+                    )
+                    """
+                )
+                conn.execute("PRAGMA user_version = 4")
+        finally:
+            conn.close()
+
+        upgraded = db.init_db(db_path=db_path)
+        try:
+            self.assertEqual(migrations.get_user_version(upgraded), migrations.LATEST_VERSION)
+            cols = {r[1] for r in upgraded.execute("PRAGMA table_info(oidc_auth_states)").fetchall()}
+            self.assertIn("provider", cols)
+            # Existing entra identity preserved, AND google + oidc identities now accepted!
+            with upgraded:
+                upgraded.execute(
+                    """
+                    INSERT INTO user_identities (provider, subject, user_id, created_at)
+                    VALUES ('google', 'gsub-1', 1, '2026-01-02T00:00:00Z'),
+                           ('oidc', 'https://okta.example:osub-1', 1, '2026-01-02T00:00:00Z')
+                    """
+                )
+            provs = [
+                r[0]
+                for r in upgraded.execute(
+                    "SELECT provider FROM user_identities WHERE user_id = 1 ORDER BY provider"
+                ).fetchall()
+            ]
+            self.assertEqual(provs, ["entra", "google", "oidc"])
             self.assertEqual(upgraded.execute("PRAGMA foreign_key_check").fetchall(), [])
         finally:
             upgraded.close()

@@ -353,6 +353,226 @@ class TestIdentityAndOrg(unittest.TestCase):
         finally:
             oidc._CLOCK = orig_clock
 
+    def test_multi_provider_oidc_entra_google_generic_and_mixup_defense(self) -> None:
+        alice = org.create_user(self.conn, "Alice Multi", email="alice@corp.example")
+        env = {
+            "WC_OIDC_TENANT_ID": "tenant-123",
+            "WC_OIDC_CLIENT_ID": "entra-client",
+            "WC_OIDC_CLIENT_SECRET": "entra-secret",
+            "WC_GOOGLE_CLIENT_ID": "google-client.apps.googleusercontent.com",
+            "WC_GOOGLE_CLIENT_SECRET": "google-secret",
+            "WC_GOOGLE_HOSTED_DOMAIN": "corp.example",
+            "WC_GENERIC_OIDC_CLIENT_ID": "okta-client",
+            "WC_GENERIC_OIDC_CLIENT_SECRET": "okta-secret",
+            "WC_GENERIC_OIDC_ISSUER": "https://corp.okta.com/oauth2/default",
+            "WC_GENERIC_OIDC_AUTHORIZE_URL": "https://corp.okta.com/oauth2/default/v1/authorize",
+            "WC_GENERIC_OIDC_TOKEN_URL": "https://corp.okta.com/oauth2/default/v1/token",
+            "WC_GENERIC_OIDC_LABEL": "Okta",
+        }
+        orig_clock = oidc._CLOCK
+        now = 1_750_000_000.0
+        oidc._CLOCK = lambda: now
+        try:
+            with mock.patch.dict(os.environ, env, clear=False):
+                providers = oidc.list_enabled_oidc_providers()
+                self.assertEqual([p["id"] for p in providers], ["entra", "google", "oidc"])
+                self.assertEqual([p["label"] for p in providers], ["Microsoft", "Google", "Okta"])
+
+                # 1. Google login: URL includes PKCE S256 & hd hint; links immutable sub to Alice
+                g_redir = "https://learn.corp.example/api/auth/oidc/google/callback"
+                g_url = oidc.start_oidc_login(self.conn, g_redir, provider="google")
+                self.assertTrue(g_url.startswith("https://accounts.google.com/o/oauth2/v2/auth?"))
+                self.assertIn("hd=corp.example", g_url)
+                self.assertIn("code_challenge_method=S256", g_url)
+                g_row = self.conn.execute(
+                    "SELECT state, provider, nonce, code_verifier FROM oidc_auth_states WHERE provider = 'google'"
+                ).fetchone()
+                self.assertIsNotNone(g_row)
+
+                # Cross-provider mix-up attack: submitting Google state to Entra callback MUST fail & burn state
+                with self.assertRaises(AuthError):
+                    oidc.complete_oidc_callback(
+                        self.conn,
+                        code="mixup-code",
+                        state=g_row["state"],
+                        redirect_uri="https://learn.corp.example/api/auth/oidc/entra/callback",
+                        provider="entra",
+                        token_fetcher=lambda _u, _f: self.fail("Token endpoint must not be called on provider mismatch"),
+                    )
+                self.assertIsNone(
+                    self.conn.execute("SELECT 1 FROM oidc_auth_states WHERE state = ?", (g_row["state"],)).fetchone()
+                )
+
+                # Reject Google account with wrong/missing hd (personal Gmail)
+                oidc.start_oidc_login(self.conn, g_redir, provider="google")
+                g_bad_hd = self.conn.execute(
+                    "SELECT state, nonce FROM oidc_auth_states WHERE provider = 'google'"
+                ).fetchone()
+                with self.assertRaises(AuthError):
+                    oidc.complete_oidc_callback(
+                        self.conn,
+                        code="g-bad-hd",
+                        state=g_bad_hd["state"],
+                        redirect_uri=g_redir,
+                        provider="google",
+                        token_fetcher=lambda _u, _f: {
+                            "id_token": _fake_jwt(
+                                {
+                                    "iss": "https://accounts.google.com",
+                                    "aud": "google-client.apps.googleusercontent.com",
+                                    "sub": "google-sub-999",
+                                    "email": "alice@corp.example",
+                                    "email_verified": True,
+                                    "hd": "evil.example",
+                                    "nonce": g_bad_hd["nonce"],
+                                    "exp": now + 600,
+                                }
+                            )
+                        },
+                    )
+
+                # Reject Google account with email_verified != True
+                oidc.start_oidc_login(self.conn, g_redir, provider="google")
+                g_unver = self.conn.execute(
+                    "SELECT state, nonce FROM oidc_auth_states WHERE provider = 'google'"
+                ).fetchone()
+                with self.assertRaises(AuthError):
+                    oidc.complete_oidc_callback(
+                        self.conn,
+                        code="g-unver",
+                        state=g_unver["state"],
+                        redirect_uri=g_redir,
+                        provider="google",
+                        token_fetcher=lambda _u, _f: {
+                            "id_token": _fake_jwt(
+                                {
+                                    "iss": "https://accounts.google.com",
+                                    "aud": "google-client.apps.googleusercontent.com",
+                                    "sub": "google-sub-001",
+                                    "email": "alice@corp.example",
+                                    "email_verified": False,
+                                    "hd": "corp.example",
+                                    "nonce": g_unver["nonce"],
+                                    "exp": now + 600,
+                                }
+                            )
+                        },
+                    )
+
+                # Valid Google Workspace login pins ('google', 'google-sub-001') to Alice
+                oidc.start_oidc_login(self.conn, g_redir, provider="google")
+                g_ok = self.conn.execute(
+                    "SELECT state, nonce FROM oidc_auth_states WHERE provider = 'google'"
+                ).fetchone()
+                u_google, tok_google = oidc.complete_oidc_callback(
+                    self.conn,
+                    code="g-ok",
+                    state=g_ok["state"],
+                    redirect_uri=g_redir,
+                    provider="google",
+                    token_fetcher=lambda url, _f: (
+                        self.assertEqual(url, "https://oauth2.googleapis.com/token")
+                        or {
+                            "id_token": _fake_jwt(
+                                {
+                                    "iss": "https://accounts.google.com",
+                                    "aud": "google-client.apps.googleusercontent.com",
+                                    "sub": "google-sub-001",
+                                    "email": "alice@corp.example",
+                                    "email_verified": True,
+                                    "hd": "corp.example",
+                                    "nonce": g_ok["nonce"],
+                                    "exp": now + 600,
+                                }
+                            )
+                        }
+                    ),
+                )
+                self.assertEqual(u_google["id"], alice["id"])
+                self.assertTrue(u_google["sso_linked"])
+                self.assertEqual(sessions.get_session_user(self.conn, tok_google)["auth_method"], "google")
+
+                # 2. Same user (Alice) ALSO links Microsoft Entra ID simultaneously!
+                e_redir = "https://learn.corp.example/api/auth/oidc/entra/callback"
+                oidc.start_oidc_login(self.conn, e_redir, provider="entra")
+                e_ok = self.conn.execute(
+                    "SELECT state, nonce FROM oidc_auth_states WHERE provider = 'entra'"
+                ).fetchone()
+                u_entra, tok_entra = oidc.complete_oidc_callback(
+                    self.conn,
+                    code="e-ok",
+                    state=e_ok["state"],
+                    redirect_uri=e_redir,
+                    provider="entra",
+                    token_fetcher=lambda _u, _f: {
+                        "id_token": _fake_jwt(
+                            {
+                                "iss": "https://login.microsoftonline.com/tenant-123/v2.0",
+                                "aud": "entra-client",
+                                "tid": "tenant-123",
+                                "oid": "entra-oid-001",
+                                "email": "alice@corp.example",
+                                "nonce": e_ok["nonce"],
+                                "exp": now + 600,
+                            }
+                        )
+                    },
+                )
+                self.assertEqual(u_entra["id"], alice["id"])
+                self.assertTrue(u_entra["entra_linked"])
+                self.assertTrue(u_entra["sso_linked"])
+                self.assertEqual(sessions.get_session_user(self.conn, tok_entra)["auth_method"], "entra")
+
+                # 3. Same user ALSO links Generic OIDC (Okta)
+                o_redir = "https://learn.corp.example/api/auth/oidc/oidc/callback"
+                oidc.start_oidc_login(self.conn, o_redir, provider="oidc")
+                o_ok = self.conn.execute(
+                    "SELECT state, nonce FROM oidc_auth_states WHERE provider = 'oidc'"
+                ).fetchone()
+                u_okta, tok_okta = oidc.complete_oidc_callback(
+                    self.conn,
+                    code="o-ok",
+                    state=o_ok["state"],
+                    redirect_uri=o_redir,
+                    provider="oidc",
+                    token_fetcher=lambda url, _f: (
+                        self.assertEqual(url, "https://corp.okta.com/oauth2/default/v1/token")
+                        or {
+                            "id_token": _fake_jwt(
+                                {
+                                    "iss": "https://corp.okta.com/oauth2/default",
+                                    "aud": "okta-client",
+                                    "sub": "okta-sub-001",
+                                    "email": "alice@corp.example",
+                                    "email_verified": True,
+                                    "nonce": o_ok["nonce"],
+                                    "exp": now + 600,
+                                }
+                            )
+                        }
+                    ),
+                )
+                self.assertEqual(u_okta["id"], alice["id"])
+                self.assertEqual(sessions.get_session_user(self.conn, tok_okta)["auth_method"], "oidc")
+
+                # All 3 identities live cleanly on Alice's single account
+                linked = [
+                    r["provider"]
+                    for r in self.conn.execute(
+                        "SELECT provider FROM user_identities WHERE user_id = ? ORDER BY provider",
+                        (alice["id"],),
+                    ).fetchall()
+                ]
+                self.assertEqual(linked, ["entra", "google", "oidc"])
+
+                # Generic OIDC rejects non-HTTPS endpoints cleanly
+                with mock.patch.dict(
+                    os.environ, {"WC_GENERIC_OIDC_TOKEN_URL": "http://insecure.okta.example/token"}
+                ):
+                    self.assertFalse(oidc.is_provider_configured("oidc"))
+        finally:
+            oidc._CLOCK = orig_clock
+
     def test_session_idle_and_absolute_timeouts(self) -> None:
         u = org.create_user(self.conn, "Session User")
         fake_now = [1_750_000_000.0]

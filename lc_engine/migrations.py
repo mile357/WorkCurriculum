@@ -31,7 +31,7 @@ from lc_engine.crypto import (
     resolve_db_key_file,
 )
 
-LATEST_VERSION = 4
+LATEST_VERSION = 5
 
 # Keys that only ever fed the retired XP / Character Level / Rank celebration engine
 # (plus the 24h "Celebrate" replay record, retired with it).
@@ -543,11 +543,48 @@ def _migration_v4(conn: sqlite3.Connection) -> None:
         conn.execute(stmt)
 
 
+def _migration_v5(conn: sqlite3.Connection) -> None:
+    """Multi-provider OIDC: widen user_identities.provider and bind oidc_auth_states to provider."""
+    if _table_exists(conn, "user_identities"):
+        conn.execute(
+            """
+            CREATE TABLE user_identities_new (
+              provider TEXT NOT NULL CHECK(provider IN ('entra', 'google', 'oidc', 'local')),
+              subject TEXT NOT NULL,
+              user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+              created_at TEXT NOT NULL,
+              last_login_at TEXT,
+              PRIMARY KEY (provider, subject)
+            )
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO user_identities_new (provider, subject, user_id, created_at, last_login_at)
+            SELECT provider, subject, user_id, created_at, last_login_at
+            FROM user_identities
+            """
+        )
+        conn.execute("DROP TABLE user_identities")
+        conn.execute("ALTER TABLE user_identities_new RENAME TO user_identities")
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_user_identities_user ON user_identities(user_id)"
+        )
+
+    if _table_exists(conn, "oidc_auth_states"):
+        cols = _column_names(conn, "oidc_auth_states")
+        if "provider" not in cols:
+            conn.execute(
+                "ALTER TABLE oidc_auth_states ADD COLUMN provider TEXT NOT NULL DEFAULT 'entra'"
+            )
+
+
 MIGRATIONS: List[Tuple[int, Callable[[sqlite3.Connection], None]]] = [
     (1, _migration_v1),
     (2, _migration_v2),
     (3, _migration_v3),
     (4, _migration_v4),
+    (5, _migration_v5),
 ]
 
 
@@ -665,18 +702,18 @@ def run_migrations(
             continue
         if conn.in_transaction:
             conn.commit()
-        if version == 3:
+        if version in (3, 5):
             # SQLite ignores PRAGMA foreign_keys changes inside a transaction.
             conn.execute("PRAGMA foreign_keys = OFF")
         try:
             conn.execute("BEGIN IMMEDIATE")
             try:
                 fn(conn)
-                if version == 3:
+                if version in (3, 5):
                     fk_violations = conn.execute("PRAGMA foreign_key_check").fetchall()
                     if fk_violations:
                         raise RuntimeError(
-                            f"Foreign key check failed after migration v3: {[tuple(r) for r in fk_violations]}"
+                            f"Foreign key check failed after migration v{version}: {[tuple(r) for r in fk_violations]}"
                         )
                 _set_user_version(conn, version)
                 conn.commit()

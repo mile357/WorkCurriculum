@@ -2,10 +2,10 @@
  * WorkCurriculum — Super Admin: Directory & Visibility Grants (People CRUD, CSV Import, Grants, Archive/Purge)
  */
 
-import { apiFetch } from "../api.js?v=44";
-import { formatDate } from "../constants.js?v=44";
-import { appState, userDisplayName } from "../state.js?v=44";
-import { clear, confirmActionDialog, el, openDialogModal, showToast } from "../ui-kit.js?v=44";
+import { apiFetch } from "../api.js?v=45";
+import { formatDate } from "../constants.js?v=45";
+import { appState, userDisplayName } from "../state.js?v=45";
+import { clear, confirmActionDialog, el, openDialogModal, showToast } from "../ui-kit.js?v=45";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
@@ -659,8 +659,20 @@ export async function renderDirectoryAndGrantsTab(container, { onRefreshHub } = 
         u.can_author_curricula ? el("span", { class: "badge info", text: "Author" }) : null,
       ].filter(Boolean);
 
+      const ssoLinked = Boolean(u.sso_linked || u.entra_linked);
+      const ssoProvNames = Array.isArray(u.sso_providers) && u.sso_providers.length
+        ? u.sso_providers
+            .map((p) => (p === "entra" ? "Microsoft" : p === "google" ? "Google" : "OIDC"))
+            .join(", ")
+        : "";
       const authChips = [
-        u.entra_linked ? el("span", { class: "badge subtle", text: "SSO" }) : null,
+        ssoLinked
+          ? el("span", {
+              class: "badge subtle",
+              text: "SSO",
+              title: ssoProvNames ? `Linked SSO: ${ssoProvNames}` : "SSO linked",
+            })
+          : null,
         u.has_local_credentials ? el("span", { class: "badge subtle", text: "Local" }) : null,
         u.totp_enabled ? el("span", { class: "badge success", text: "2FA" }) : null,
       ].filter(Boolean);

@@ -94,6 +94,7 @@ def get_session_user(conn: sqlite3.Connection, raw_token: Optional[str]) -> Opti
                    EXISTS(SELECT 1 FROM local_credentials lc WHERE lc.user_id = u.id) AS has_local_credentials,
                    EXISTS(SELECT 1 FROM local_credentials lc WHERE lc.user_id = u.id AND lc.totp_enabled_at IS NOT NULL) AS totp_enabled,
                    EXISTS(SELECT 1 FROM user_identities ui WHERE ui.user_id = u.id AND ui.provider = 'entra') AS entra_linked,
+                   EXISTS(SELECT 1 FROM user_identities ui WHERE ui.user_id = u.id AND ui.provider != 'local') AS sso_linked,
                    EXISTS(SELECT 1 FROM users r WHERE r.manager_id = u.id AND r.archived_at IS NULL) AS has_reports
             FROM sessions s
             JOIN users u ON u.id = s.user_id

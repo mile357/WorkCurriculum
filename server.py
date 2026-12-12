@@ -70,6 +70,7 @@ from lc_engine.identity import (
     get_session_absolute_hours,
     get_session_user,
     is_oidc_enabled,
+    list_enabled_oidc_providers,
     login_with_password,
     revoke_all_user_sessions,
     revoke_session,
@@ -434,6 +435,8 @@ ROUTES: Tuple[Route, ...] = (
     _r("POST", "/api/auth/mfa/verify", "h_mfa_verify", AUTH_PUBLIC),
     _r("GET", "/api/auth/oidc/login", "h_oidc_login", AUTH_PUBLIC),
     _r("GET", "/api/auth/oidc/callback", "h_oidc_callback", AUTH_PUBLIC),
+    _r("GET", "/api/auth/oidc/{provider}/login", "h_oidc_login", AUTH_PUBLIC),
+    _r("GET", "/api/auth/oidc/{provider}/callback", "h_oidc_callback", AUTH_PUBLIC),
     _r("POST", "/api/auth/logout", "h_logout", AUTH_PUBLIC),
     _r("POST", "/api/auth/logout-all", "h_logout_all", AUTH_SESSION),
     _r("GET", "/api/auth/me", "h_me", AUTH_SESSION),
@@ -951,10 +954,15 @@ class WorkCurriculumHandler(BaseHTTPRequestHandler):
             )
         return headers
 
-    def _oidc_redirect_uri(self) -> str:
+    def _oidc_redirect_uri(self, provider: Optional[str] = None) -> str:
+        callback_path = (
+            f"/api/auth/oidc/{urllib.parse.quote(provider, safe='')}/callback"
+            if provider
+            else "/api/auth/oidc/callback"
+        )
         public_origin = get_public_origin()
         if public_origin:
-            return f"{public_origin}/api/auth/oidc/callback"
+            return f"{public_origin}{callback_path}"
         scheme = "https" if self._is_https_request() else "http"
         host = ""
         if is_trust_proxy_enabled():
@@ -963,7 +971,7 @@ class WorkCurriculumHandler(BaseHTTPRequestHandler):
             host = _sanitize_host_header(self.headers.get("Host"))
         if not host:
             host = "127.0.0.1:8080"
-        return f"{scheme}://{host}/api/auth/oidc/callback"
+        return f"{scheme}://{host}{callback_path}"
 
     def _handle_exception(self, exc: Exception) -> None:
         if isinstance(exc, RateLimitError):
@@ -1159,11 +1167,13 @@ class WorkCurriculumHandler(BaseHTTPRequestHandler):
             count = ctx.conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]
         if count == 0:
             ensure_setup_token(ctx.conn, print_banner=True)
+        providers = list_enabled_oidc_providers()
         self._send_json(
             200,
             {
                 "needs_setup": count == 0,
-                "oidc_enabled": is_oidc_enabled(),
+                "oidc_enabled": bool(providers),
+                "oidc_providers": providers,
                 "local_auth_mode": get_local_auth_mode(),
             },
         )
@@ -1248,17 +1258,31 @@ class WorkCurriculumHandler(BaseHTTPRequestHandler):
         )
 
     def h_oidc_login(self, ctx: RequestContext) -> None:
-        auth_url = start_oidc_login(ctx.conn, self._oidc_redirect_uri())
+        raw_provider = ctx.params.get("provider")
+        provider = raw_provider or "entra"
+        auth_url = start_oidc_login(
+            ctx.conn,
+            self._oidc_redirect_uri(raw_provider),
+            provider=provider,
+        )
         self._send_redirect(auth_url)
 
     def h_oidc_callback(self, ctx: RequestContext) -> None:
+        raw_provider = ctx.params.get("provider")
+        provider = raw_provider or "entra"
+        idp_error = (ctx.q("error") or "").strip()
+        if idp_error:
+            msg = urllib.parse.quote("Sign-in was cancelled or denied by your identity provider.")
+            self._send_redirect(f"/?auth_error={msg}")
+            return
         code = ctx.q("code") or ""
         state = ctx.q("state") or ""
         user, token = complete_oidc_callback(
             ctx.conn,
             code=code,
             state=state,
-            redirect_uri=self._oidc_redirect_uri(),
+            redirect_uri=self._oidc_redirect_uri(raw_provider),
+            provider=provider,
         )
         revoke_session(ctx.conn, self._read_cookie_token())
         self._req_user = user

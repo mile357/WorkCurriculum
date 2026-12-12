@@ -6,7 +6,7 @@
  *   - Curated personal accent hues + invariant semantic status colors
  */
 
-export const ASSET_VERSION = "44";
+export const ASSET_VERSION = "45";
 export const THEME_CACHE_KEY = "lifecurriculum_active_theme_cache_v1";
 export const CANONICAL_THEME_ID = "atlas";
 export const DEFAULT_ACCENT_HEX = "#1F8A88";

@@ -2,16 +2,16 @@
  * WorkCurriculum — Home Dashboard (Progress band, Focus slots & calm recognition)
  */
 
-import { createBadgeSvg, formatBadgeTitle } from "../badges.js?v=44";
-import { apiFetch } from "./api.js?v=44";
+import { createBadgeSvg, formatBadgeTitle } from "../badges.js?v=45";
+import { apiFetch } from "./api.js?v=45";
 import {
   formatLevel,
   formatModalityLabel,
   isIndividualTrack,
   isSafeHttpsUrl,
-} from "./constants.js?v=44";
-import { openDomainModal, openSignoffModal, openSkillModal } from "./modals.js?v=44";
-import { extractSkillMinRefs, openQuizModal } from "./quiz-modal.js?v=44";
+} from "./constants.js?v=45";
+import { openDomainModal, openSignoffModal, openSkillModal } from "./modals.js?v=45";
+import { extractSkillMinRefs, openQuizModal } from "./quiz-modal.js?v=45";
 import {
   appHooks,
   appState,
@@ -23,7 +23,7 @@ import {
   prefersReducedMotion,
   registerSessionResetHook,
   userDisplayName,
-} from "./state.js?v=44";
+} from "./state.js?v=45";
 import {
   buildPrivateTrackChip,
   buildViewingBanner,
@@ -32,7 +32,7 @@ import {
   iconActionButton,
   openDialogModal,
   showToast,
-} from "./ui-kit.js?v=44";
+} from "./ui-kit.js?v=45";
 
 export async function acknowledgeCelebrations(scope, sourceSkillIds = null) {
   if (!isViewingOwnLearnerState()) return;

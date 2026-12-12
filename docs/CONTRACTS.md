@@ -21,7 +21,7 @@
   - Auth verification (`/api/auth/login`, `/api/auth/mfa/verify`) enforces atomic pre-verify throttling persisted in SQLite (`auth_throttle`, surviving restarts, keyed by both `acct:<username>` and `ip:<client_ip>` using the rightmost `X-Forwarded-For` entry only when `TRUST_PROXY=1`), with escalating cooldown (`429 Too Many Requests` + `Retry-After`) and generic `401 Invalid credentials.` responses (zero account-existence oracle).
   - All `/api/*` responses MUST include `Cache-Control: no-store`.
   - Container hardening (`Dockerfile`, `docker-compose.yml`, `docs/DEPLOYMENT.md`): pinned `python:3.12.8-slim-bookworm`, deterministic non-root UID/GID `10001:10001`, `read_only: true`, `tmpfs: /tmp:rw,noexec,nosuid,size=64m`, `cap_drop: [ALL]`, `no-new-privileges:true`, loopback-only `127.0.0.1:8080:8080`, Docker `secrets` for `/run/secrets/wc_db_key` & `/run/secrets/wc_backup_key`.
-  - All static asset references (`styles.css`, `tree.css`, `app.js`, `js/*.js`, `js/guide/*.js`, `tree.js`, `print.js`, `badges.js`, `theme-boot.js`, `theme-engine.js`, `manifest.webmanifest`) use `?v=44` matching `ASSET_VERSION = "44"` in `public/theme-engine.js`.
+  - All static asset references (`styles.css`, `tree.css`, `app.js`, `js/*.js`, `js/guide/*.js`, `tree.js`, `print.js`, `badges.js`, `theme-boot.js`, `theme-engine.js`, `manifest.webmanifest`) use `?v=45` matching `ASSET_VERSION = "45"` in `public/theme-engine.js`.
 - **Bounded Invalidation-Safe Performance Cache (`lc_engine/perf_cache.py`)**: Per-DB-identity bounded LRU caches for base filesystem catalogs (`64`), subject-scoped catalogs (`512`), and pure graph evaluations (`1024`), with fresh copy materialization (`TrackedCatalogDict` + `MappingProxyType` metadata), batched endorsement/active-skill lookups, and explicit generation-counter invalidation across every catalog/org/endorsement mutation. Verified at **300 users × 150-skill `CyberCurriculum` under SQLCipher AES-256** (`GET /api/state` p95 ≈ 25 ms, `GET /api/team` p95 ≈ 86 ms, mentor search p95 ≈ 8 ms — all well under the 250 ms target).
 - **Target Form Factors**: Personal desktop/laptop browsers (employees picking their next skill, or a manager sitting alongside a report) and printed offline 1-on-1 / desk-side skill sheets (`public/print.js`).
 
@@ -73,7 +73,7 @@
 ### 3.1 Users, Capability Flags & Org Hierarchy (`lc_engine/org.py`, `lc_engine/authz.py`)
 - **Identity fields**: `display_name` (non-unique), `email` (optional, `COLLATE NOCASE`), `job_title`, `manager_id` (single direct manager adjacency list, cycle-checked on write), `is_super_admin` (`0|1`), `can_author_curricula` (`0|1` — grants curriculum catalog/pack editing with **zero** people progress visibility), `mentor_listing_opt_in` (`0|1`).
 - **Downward Subtree Visibility**: Resolved via recursive CTE (`WITH RECURSIVE ... UNION`) over active users + active, non-revoked, unexpired `visibility_grants(viewer_id, subject_root_id, include_subtree, granted_by, expires_at, revoked_at)`. Super Admins see all users. Every subject-bearing route passes through central deny-by-default `lc_engine/authz.py`.
-- **Primary Auth — Microsoft Entra ID OIDC (Authorization Code + PKCE)**: Single-tenant, `response_mode=query`, scopes `openid profile email`, state + nonce persisted in `oidc_auth_states`, ID token validated over direct TLS token endpoint (OIDC Core §3.1.3.7; checks `iss`, `aud`, `tid`, `exp/nbf`, `nonce`). Keyed immutably by `(provider='entra', subject=f"{tid}:{oid}")` — never mutable email/UPN. First SSO login links a pre-created user by email once within the tenant, then pins `(tid, oid)` forever.
+- **Primary Auth — Multi-Provider OpenID Connect SSO (Microsoft Entra ID, Google Workspace, Generic OIDC)**: One or more OIDC providers may be active simultaneously (`lc_engine/identity/oidc.py`). All use Authorization Code + PKCE (`S256`), bind `oidc_auth_states.provider` to prevent cross-provider mix-up attacks, validate ID tokens over the direct TLS token endpoint (OIDC Core §3.1.3.7), and pin immutable `(provider, subject)` identities (`entra` → `tid:oid`; `google` → `sub` with strict `email_verified: true` and optional `WC_GOOGLE_HOSTED_DOMAIN` `hd` enforcement; `oidc` → `issuer:sub` with strict `https://` endpoints and `email_verified: true`). First SSO login per provider links a pre-created active user by email once; the same user account may link multiple providers simultaneously.
 - **Backup Auth — Local Username + Password + Optional TOTP**: Controlled by `WC_LOCAL_AUTH` (`enabled` [default] | `admins-only` | `disabled`; break-glass local Super Admin always permitted). Passwords enforce NIST SP 800-63B-4 (`>= 12` chars min; `>= 15` chars when single-factor without MFA; common-password blocklist; zero arbitrary composition rules) hashed with PBKDF2-HMAC-SHA256 (`600,000` iterations, versioned `pbkdf2_sha256$600000$<salt>$<hash>`, run outside `DB_LOCK`). RFC 6238 TOTP (30s step, ±1 window, replay-protected via `totp_last_step`, 10 hashed single-use recovery codes) is optional for members and mandatory (`mfa_setup_required` prompt) for local Super Admins.
 - **First-Run Bootstrap**: Protected by a one-time setup token (`WC_SETUP_TOKEN` or auto-generated token logged once on boot when `users` is empty, verified via `hmac.compare_digest`) or CLI `scripts/create_admin.py`. `GET /api/auth/bootstrap-status` returns **only** `{"needs_setup", "oidc_enabled", "local_auth_mode"}` — zero user names or badges.
 - **Sessions**: Rotated on login; `HttpOnly; SameSite=Lax; Path=/` cookie (`__Host-wc_session` with `Secure` over HTTPS, `wc_session` on local HTTP dev). Idle timeout (`WC_SESSION_IDLE_MINUTES`, default `60`) + absolute timeout (`WC_SESSION_ABSOLUTE_HOURS`, default `12`).
@@ -333,7 +333,7 @@ Placement quizzes are **objective, criterion-referenced checks of Level `2.0` ON
 
 ---
 
-## 7. SQLite Schema (`lc_engine/db.py`, `lc_engine/migrations.py` — `user_version = 4`)
+## 7. SQLite Schema (`lc_engine/db.py`, `lc_engine/migrations.py` — `user_version = 5`)
 
 ```sql
 users (
@@ -355,7 +355,7 @@ users (
 )
 
 user_identities (
-  provider TEXT NOT NULL CHECK(provider IN ('entra', 'local')),
+  provider TEXT NOT NULL CHECK(provider IN ('entra', 'google', 'oidc', 'local')),
   subject TEXT NOT NULL,
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   created_at TEXT NOT NULL,
@@ -393,6 +393,7 @@ auth_throttle (
 
 oidc_auth_states (
   state TEXT PRIMARY KEY,
+  provider TEXT NOT NULL DEFAULT 'entra',
   nonce TEXT NOT NULL,
   code_verifier TEXT NOT NULL,
   created_at REAL NOT NULL,
@@ -576,12 +577,12 @@ All endpoints return JSON with `Cache-Control: no-store`. Errors return `{"error
 
 ### Health, Auth & Account Security
 - `GET /api/health` → lightweight liveness/DB check (`{"ok": true}`)
-- `GET /api/auth/bootstrap-status` → `{"needs_setup": bool, "oidc_enabled": bool, "local_auth_mode": "enabled"|"admins-only"|"disabled"}` *(zero user names, profiles, or badges)*
+- `GET /api/auth/bootstrap-status` → `{"needs_setup": bool, "oidc_enabled": bool, "oidc_providers": [{"id", "label", "login_url"}], "local_auth_mode": "enabled"|"admins-only"|"disabled"}` *(zero user names, profiles, or badges)*
 - `POST /api/auth/bootstrap` `{setup_token, display_name, username, password, email?}` → verifies one-time setup token (`WC_SETUP_TOKEN` or boot-generated token), creates first local Super Admin, sets session cookie → `{"user": {...}, "mfa_setup_recommended": true}`
 - `POST /api/auth/login` `{username, password}` → enforces `WC_LOCAL_AUTH` and atomic pre-verify throttle; returns either `{"user": {...}, "active_skill_count": int, "default_view": "team"|"home"|"tree", "mfa_setup_recommended": bool}` (with session cookie) OR `{"mfa_required": true, "mfa_token": "<short-lived token>"}` (no session cookie yet)
 - `POST /api/auth/mfa/verify` `{mfa_token, code}` → verifies 6-digit TOTP (with replay check) or single-use recovery code, rotates session cookie → `{"user": {...}, "active_skill_count": int, "default_view": ...}`
-- `GET /api/auth/oidc/login` → redirects (`302`) to Microsoft Entra ID authorize endpoint with PKCE (`S256`), `state`, `nonce`
-- `GET /api/auth/oidc/callback` → validates `state` + exchanges code over TLS + verifies `iss`/`aud`/`tid`/`exp`/`nbf`/`nonce`, links/looks up `(entra, tid:oid)`, sets session cookie, redirects to `/`
+- `GET /api/auth/oidc/<provider>/login` (plus legacy `/api/auth/oidc/login` alias for `entra`) → redirects (`302`) to the configured provider (`entra`, `google`, or `oidc`) authorize endpoint with PKCE (`S256`), `state` (bound to `provider`), and `nonce`
+- `GET /api/auth/oidc/<provider>/callback` (plus legacy `/api/auth/oidc/callback` alias for `entra`) → validates `state` + provider binding + exchanges code over TLS + verifies claims + links/looks up `(provider, subject)`, sets session cookie, redirects to `/`
 - `POST /api/auth/logout` → revokes current session and clears cookie
 - `POST /api/auth/logout-all` → revokes all sessions for current user and clears cookie
 - `GET /api/auth/me` → current user + capabilities (`is_super_admin`, `can_author_curricula`, `has_reports`, `incoming_request_count`, `has_local_credentials`, `totp_enabled`, `mentor_listing_opt_in`, `auth_method`) + theme prefs + `active_skill_count` + `default_view`

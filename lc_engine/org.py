@@ -129,6 +129,9 @@ def serialize_user(row: sqlite3.Row) -> Dict[str, Any]:
         "has_local_credentials": bool(row["has_local_credentials"]) if "has_local_credentials" in keys else False,
         "totp_enabled": bool(row["totp_enabled"]) if "totp_enabled" in keys else False,
         "entra_linked": bool(row["entra_linked"]) if "entra_linked" in keys else False,
+        "sso_linked": bool(row["sso_linked"])
+        if "sso_linked" in keys
+        else (bool(row["entra_linked"]) if "entra_linked" in keys else False),
         "theme_id": theme_id,
         "theme_mode": theme_mode,
         "accent_color": accent_color,
@@ -146,6 +149,7 @@ SELECT u.*,
        EXISTS(SELECT 1 FROM local_credentials lc WHERE lc.user_id = u.id) AS has_local_credentials,
        EXISTS(SELECT 1 FROM local_credentials lc WHERE lc.user_id = u.id AND lc.totp_enabled_at IS NOT NULL) AS totp_enabled,
        EXISTS(SELECT 1 FROM user_identities ui WHERE ui.user_id = u.id AND ui.provider = 'entra') AS entra_linked,
+       EXISTS(SELECT 1 FROM user_identities ui WHERE ui.user_id = u.id AND ui.provider != 'local') AS sso_linked,
        EXISTS(SELECT 1 FROM users r WHERE r.manager_id = u.id AND r.archived_at IS NULL) AS has_reports
 FROM users u
 """
