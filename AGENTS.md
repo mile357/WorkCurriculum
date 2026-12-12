@@ -33,9 +33,11 @@
 Before finishing any change, run the relevant checks:
 
 ```bash
-# Full automated test suite
+# Full automated test suite (includes UI Day-1 journey & companion parity suite)
 python3 -m unittest discover -s tests -v
 ```
+
+- **On-Demand Persona Simulation Gate (Milestone / New Curriculum Packs)**: Run `python3 scripts/persona_sim_brief.py --pack <pack-dir>` and follow [`docs/playbooks/persona-simulation.md`](docs/playbooks/persona-simulation.md) with 5 fresh parallel personas before rolling out major UX changes or new curricula.
 
 **Whenever files under `packs/` are created or edited**, run the full curriculum test gate:
 
