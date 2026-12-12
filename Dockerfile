@@ -4,7 +4,9 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     HOST=0.0.0.0 \
     PORT=8080 \
-    LC_DB_PATH=/app/data/lifecurriculum.db
+    WC_DB_PATH=/app/data/workcurriculum.db \
+    WC_PACKS_CORE_DIR=/app/packs-core \
+    WC_PACKS_LOCAL_DIR=/app/packs-local
 
 WORKDIR /app
 
@@ -12,9 +14,14 @@ RUN groupadd --system appgroup && useradd --system --gid appgroup --create-home 
 
 COPY . /app
 
-RUN mkdir -p /app/data /app/packs && chown -R appuser:appgroup /app/data /app/packs
+# Core packs ship read-only with the image (root-owned); local packs + data live on writable volumes.
+RUN mv /app/packs /app/packs-core \
+    && chown -R root:root /app/packs-core \
+    && chmod -R a+rX,go-w /app/packs-core \
+    && mkdir -p /app/data /app/packs-local \
+    && chown -R appuser:appgroup /app/data /app/packs-local
 
-VOLUME ["/app/data"]
+VOLUME ["/app/data", "/app/packs-local"]
 
 EXPOSE 8080
 

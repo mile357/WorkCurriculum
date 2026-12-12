@@ -1,75 +1,66 @@
-# LifeCurriculum — Architecture & Schema Contracts
+# WorkCurriculum — Architecture & Schema Contracts
 
 > **Single Source of Truth** for all platform modules, UI modules, tests, and curriculum packs.
 > Every module communicates strictly across these contracts. Do not invent ad-hoc field names or reach across module internals.
+> *(During the M1–M4 workplace transition, see [`docs/ACTIVE_PLAN.md`](ACTIVE_PLAN.md) for upcoming M2–M4 contracts; this file tracks the **live implemented contracts** at each milestone.)*
 
 ---
 
 ## 1. Tech Stack & Runtime Invariants
 
-- **Backend**: Python 3.9+ standard library only (`http.server.ThreadingHTTPServer`, `sqlite3`, `hashlib`, `hmac`, `secrets`, `urllib.request`, `zipfile`, `json`, `pathlib`, `threading`). Zero third-party pip packages.
-- **Database**: SQLite in WAL mode (`data/lifecurriculum.db`, configurable via `LC_DB_PATH` env var for tests/Docker). Guard writes with a module-level `DB_LOCK = threading.RLock()`. Keep PBKDF2 PIN hashing **outside** `DB_LOCK`.
+- **Backend**: Python 3.9+ standard library (`http.server.ThreadingHTTPServer` with bounded worker concurrency, `sqlite3`, `hashlib`, `hmac`, `secrets`, `urllib.request`, `zipfile`, `json`, `pathlib`, `threading`), plus `sqlcipher3` as the sole planned third-party runtime dependency (M3). Zero web frameworks or ORMs.
+- **Database**: SQLite in WAL mode (`data/workcurriculum.db`, configurable via `WC_DB_PATH` or legacy `LC_DB_PATH` env var for tests/Docker), with ordered `PRAGMA user_version` migrations (`lc_engine/migrations.py`) and automatic pre-migration snapshots. Guard writes with a module-level `DB_LOCK = threading.RLock()`. Keep PBKDF2 hashing **outside** `DB_LOCK`.
+- **Logging**: Structured JSON-line access logs (`lc_engine/logging_setup.py`) recording timestamp, method, route template, HTTP status, duration ms, actor user ID, and request ID — **never** raw query strings, display names, or mastery levels.
+- **Pack Storage Split**: Supports `WC_PACKS_CORE_DIR` (read-only core packs in image) + `WC_PACKS_LOCAL_DIR` (mutable local packs volume), falling back seamlessly to `packs/` for direct-run dev setups.
 - **Frontend**: Vanilla ES modules (`type="module"`), vanilla CSS & SVG, zero bundler.
 - **Security & Caching**:
   - Strict CSP header on HTML responses: `Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'self'` (no inline `<script>` tags or `onclick=` handlers anywhere!).
   - Mutating API requests (`POST`, `PUT`, `DELETE`) enforce same-origin `Origin` checks (when `Origin` header is present) and `Content-Type: application/json` for non-empty bodies (`415 Unsupported Media Type` otherwise).
-  - PIN verification (`/api/auth/login`, inline sign-off, inline Guide quiz confirm) enforces an escalating per-user cooldown persisted in SQLite (`pin_rate_limits`, surviving restarts): 5 consecutive wrong PINs trigger a 1-minute cooldown (`429 Too Many Requests` + `Retry-After`), adding +1 minute for each additional 5-error streak up to a 10-minute cap, resetting immediately on a valid PIN, Admin PIN reset, CLI PIN reset, or user archive.
+  - PIN verification (`/api/auth/login`, inline sign-off, inline confirm — replaced by Entra OIDC + local password/TOTP in M2) enforces an escalating per-user cooldown persisted in SQLite (`pin_rate_limits`, surviving restarts): 5 consecutive wrong PINs trigger a 1-minute cooldown (`429 Too Many Requests` + `Retry-After`), adding +1 minute for each additional 5-error streak up to a 10-minute cap, resetting immediately on a valid PIN, Admin PIN reset, CLI PIN reset, or user archive.
   - All `/api/*` responses MUST include `Cache-Control: no-store`.
-  - All static asset references (`styles.css`, `tree.css`, `app.js`, `js/*.js`, `js/guide/*.js`, `tree.js`, `print.js`, `badges.js`, `theme-boot.js`, `theme-engine.js`) use `?v=41` matching `ASSET_VERSION = "41"` in `public/theme-engine.js`.
-- **Target Form Factors**: Desktop browsers, tablets, and shared wall touchscreens (minimum `44px` touch targets for PIN keys, skill actions, and nav buttons). No offline queue; every skill provides a **Print Proficiency Scale** button (`public/print.js`) that renders a clean printable Marzano 0–4 sheet with paper sign-off lines.
+  - All static asset references (`styles.css`, `tree.css`, `app.js`, `js/*.js`, `js/guide/*.js`, `tree.js`, `print.js`, `badges.js`, `theme-boot.js`, `theme-engine.js`) use `?v=42` matching `ASSET_VERSION = "42"` in `public/theme-engine.js`.
+- **Target Form Factors**: Personal desktop/laptop browsers (employees picking their next skill, or a manager sitting alongside a report) and printed offline 1-on-1 / desk-side skill sheets (`public/print.js`).
 
 ---
 
-## 2. Marzano 0.0–4.0 Half-Point Scale & RPG XP Rules
+## 2. Marzano 0.0–4.0 Half-Point Scale & Non-Fungible Recognition
 
 ### 2.1 Scale Representation
 - Valid mastery scores are `0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0`.
 - In SQLite, store integer `level_x2` in `0..8` (`level = level_x2 / 2.0`) to avoid floating-point drift.
 - In JSON APIs, accept and return float `level` (`0.0` .. `4.0`), strictly validated as a multiple of `0.5` in `[0.5, 4.0]` for endorsements.
-- **Authoring rule**: Every skill file authors ONLY explicit criteria for **`2.0`** (Foundational/Declarative), **`3.0`** (Target/Performative), and **`4.0`** (Advanced/Passion). All other scores are derived uniformly by the engine (clearly separating human coaching at `0.5`/`1.0` from self-chosen tools/checklists at `3.0`):
-  - `0.0`: Not started yet, or no success yet even with coaching.
-  - `0.5`: With coaching, recognizes or completes some 2.0 basics (building initial vocabulary/rules).
-  - `1.0`: With coaching, succeeds on 2.0 foundations and/or completes 3.0 steps with step-by-step guidance.
-  - `1.5`: Independently meets some (not all) 2.0 foundational criteria.
-  - `2.0`: Independently meets all 2.0 foundational criteria (Pre-Flight Ready).
-  - `2.5`: Independently meets all 2.0 criteria + partial success on 3.0 (some 3.0 bullets met, minor prompting, or a safety/major error requiring safe re-practice before 3.0).
-  - `3.0`: Independently meets all 3.0 target criteria with no major errors or omissions (self-chosen checklists/tools allowed unless unassisted recall is safety-critical).
-  - `3.5`: Independently meets all 3.0 criteria + partial success on 4.0 advanced criteria.
-  - `4.0`: Independently meets 4.0 advanced transfer/synthesis/mentoring criteria (unlocks peer-mentor authority up to 3.0).
+- **Authoring rule**: Every skill file authors ONLY explicit criteria for **`2.0`** (Foundations), **`3.0`** (Proficient / Entrusted Target), and **`4.0`** (Advanced / Transfer & Mentoring). All other scores are derived uniformly by the engine:
+  - `0.0`: Not started yet, or observing only.
+  - `0.5`: With coaching, recognizes core vocabulary, concepts, or risk boundaries (`2.0` basics).
+  - `1.0`: With direct pairing or step-by-step coaching, applies `2.0` foundations and/or executes parts of `3.0`.
+  - `1.5`: Independently meets some (not all) `2.0` foundational criteria.
+  - `2.0`: Independently meets all `2.0` foundational criteria (**Foundations** — cleared for supervised execution).
+  - `2.5`: Independently meets all `2.0` criteria + partial execution of `3.0` with review/prompting, or a reversible error requiring another pass before solo sign-off.
+  - `3.0`: Independently meets all `3.0` target criteria with no major errors or omissions (**Proficient** — self-chosen checklists, runbooks, and tools count as full independence unless unassisted recall is critical).
+  - `3.5`: Independently meets all `3.0` criteria + partial progress on `4.0` transfer, system improvement, or coaching.
+  - `4.0`: Independently meets `4.0` advanced transfer, system improvement, or mentoring criteria (**Advanced** — unlocks Peer Mentor authority up to `3.0`).
 
-### 2.2 Uniform RPG XP & Level Curve
-- Every skill grants the **exact same XP** per active, unlocked effective level (recomputed live from the ledger—never stored as mutable counters, never double-counted after rollback/re-earn, and paused cleanly while a skill is `locked_suspended`):
-
-| Effective Level | `0.0` | `0.5` | `1.0` | `1.5` | `2.0` | `2.5` | `3.0` | `3.5` | `4.0` |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| **Skill XP** | `0` | `15` | `30` | `50` | `75` | `105` | `150` | `200` | `275` |
-
-- **Character Level Formula**:
-  - Level `1` starts at `0` XP.
-  - XP needed to advance from Level `L` to `L + 1` is `step_xp(L) = 100 + 40 * (L - 1)`.
-  - Cumulative XP threshold for Level `L` (`L >= 1`): `threshold(L) = sum_{k=1}^{L-1} (100 + 40 * (k - 1)) = 20 * (L - 1) * (L + 3)`.
-  - Return in learner summary:
+### 2.2 Non-Fungible Recognition & Per-Tree Progress Summary (No XP / Character Levels / Ranks)
+- **Zero Scalar Points Economy**: WorkCurriculum intentionally omits Skill XP, global Character Levels, RPG Rank Titles, and XP velocity sparklines from both API responses and UI views to prevent Goodhart's Law quota-gaming and comparative ranking.
+- **Derived Badges & Progress Summary** (computed live from `evaluate_learner_graph()`'s `effective_level`, never stored as mutable counters, and paused cleanly while `locked_suspended`):
+  - **Skill Badges**: `2.0` outline (Foundations), `3.0–3.5` solid (Proficient), `4.0` gold (Advanced / Peer Mentor).
+  - **Domain Completion Badges**: `3.0+` solid only (all enabled skills in the domain at `>= 3.0`; no Gold domain badge grind).
+  - **Per-Tree Progress Summary (`progress_summary.by_tree` in `GET /api/state`, rendered on self-Home only — never on Manager Team roster cards)**:
     ```json
-    {
-      "total_xp": 485,
-      "level": 4,
-      "rank_title": "Apprentice",
-      "current_level_xp": 420,
-      "next_level_xp": 640,
-      "xp_into_level": 65,
-      "xp_for_next_level": 220,
-      "progress_pct": 29.5
+    "progress_summary": {
+      "by_tree": {
+        "<tree_id>": {
+          "foundations_count": 4,
+          "proficient_count": 3,
+          "advanced_count": 1,
+          "domains_complete_count": 1,
+          "domains_total": 5,
+          "skills_total": 45
+        }
+      }
     }
     ```
-- **RPG Rank Titles**:
-  - `1–3`: `"Initiate"`
-  - `4–7`: `"Apprentice"`
-  - `8–12`: `"Pathfinder"`
-  - `13–18`: `"Wayfarer"`
-  - `19–25`: `"Artisan"`
-  - `26–33`: `"Steward"`
-  - `34–41`: `"Master"`
-  - `42+`: `"Polymath"`
+  - **Celebrations Watermark (`celebrations_json` / `POST /api/me/celebrations/ack`)**: Tracks only real capability events (new `3.0` Proficient / `4.0` Advanced badges, Domain Completion badges, Peer Mentor unlocks, and newly unlocked map nodes/domains). Legacy `home_seen_level` / `home_seen_rank_title` keys are tolerated on read and stripped by Migration v2.
 
 ---
 
@@ -467,7 +458,18 @@ All endpoints return JSON with `Cache-Control: no-store`. Errors return `{"error
   ```json
   {
     "learner": {"id": 2, "name": "Sam", "role": "learner"},
-    "rpg": { "total_xp": 485, "level": 4, "rank_title": "Apprentice", ... },
+    "progress_summary": {
+      "by_tree": {
+        "life-curriculum": {
+          "foundations_count": 4,
+          "proficient_count": 3,
+          "advanced_count": 1,
+          "domains_complete_count": 1,
+          "domains_total": 5,
+          "skills_total": 45
+        }
+      }
+    },
     "ring_breadth": {
       "1": {
         "core_domains_total": 5,
@@ -485,30 +487,30 @@ All endpoints return JSON with `Cache-Control: no-store`. Errors return `{"error
     "visible_tree_ids": ["life-curriculum"],
     "trees": [ { "id": "life-curriculum", "name": "Life Curriculum", "description": "...", "pack_ids": ["life-ring-1", "life-ring-2", "life-ring-3"], "domain_ids": [...], "domain_count": 15, "skill_count": 151, "visible": true, "earned_skill_count": 0, "earned_badge_count": 0, "ring_titles": {"1": "...", "2": "...", "3": "..."}, "ring_horizon_label": "Adulthood Domains Ahead" } ],
     "domains": [ { "id", "name", "short_name", "ring", "order", "icon", "accent_hint", "description", "pack_id", "unlocked", "unmet_requirements", "stats": {"total", "unlocked", "proficient", "mastered"}, "has_quiz", "quiz_schema_version", "pending_quiz_submission_id" } ],
-    "skills": [ { "id", "domain_id", "pack_id", "name", "summary", "order", "skill_type", "scale", "resources", "has_quiz_check", "unlock_rules", "status": "unlocked"|"locked"|"locked_suspended", "achieved_level", "effective_level", "xp_earned", "unmet_requirements", "pending_peer_endorsement", "endorsements": [{"id","level","approver_id","approver_name","approver_was_admin","created_at"}], "is_active": bool, "is_overridden": bool } ],
+    "skills": [ { "id", "domain_id", "pack_id", "name", "summary", "order", "skill_type", "scale", "resources", "has_quiz_check", "unlock_rules", "status": "unlocked"|"locked"|"locked_suspended", "achieved_level", "effective_level", "unmet_requirements", "pending_peer_endorsement", "endorsements": [{"id","level","approver_id","approver_name","approver_was_admin","created_at"}], "is_active": bool, "is_overridden": bool } ],
     "eligible_approvers_by_skill": { "<skill_id>": [{"id", "name", "role"}] }
   }
   ```
-- `POST /api/active-skills/toggle` `{skill_id}` → toggles pinned/working-on status for current learner (auto-restoring owner tree visibility if pinned from an earned badge on a hidden tree) → `{"active_skill_ids": [...], "is_active": bool}`
-- `PUT /api/me/trees` `{tree_id, visible, learner_id?}` → non-destructively adds (`visible: true`) or removes (`visible: false`) an installed skill tree from the learner's workspace (`learner_id` Admin-only when inspecting another learner). Refuses hiding the final visible tree (`400`), unpins `active_skills` in a hidden tree so focus slots stay clean, and preserves 100% of endorsements, XP, badges, and Level-4 mentoring authority → `{"tree_id", "visible", "visible_tree_ids": [...], "active_skill_ids": [...], "unpinned_count": int}`
-- `POST /api/me/celebrations/ack` `{scope: "home"|"map"|"both", source_skill_ids?}` → advances celebration watermark for the current learner → `{"celebrations": {...}}`
+- `POST /api/active-skills/toggle` `{skill_id}` → toggles pinned/working-on status for current user (auto-restoring owner tree visibility if pinned from an earned badge on a hidden tree) → `{"active_skill_ids": [...], "is_active": bool}`
+- `PUT /api/me/trees` `{tree_id, visible, learner_id?}` → non-destructively adds (`visible: true`) or removes (`visible: false`) an installed skill tree from the user's workspace (`learner_id` Admin-only when inspecting another user). Refuses hiding the final visible tree (`400`), unpins `active_skills` in a hidden tree so focus slots stay clean, and preserves 100% of endorsements, badges, and Level-4 mentoring authority → `{"tree_id", "visible", "visible_tree_ids": [...], "active_skill_ids": [...], "unpinned_count": int}`
+- `POST /api/me/celebrations/ack` `{scope: "home"|"map"|"both", source_skill_ids?}` → advances celebration watermark for the current user → `{"celebrations": {...}}`
 - `POST /api/endorsements` `{learner_id, skill_id, level, approver_id, approver_pin}`:
-  - Supports **both** inline shared-screen PIN sign-off (verifies `approver_id + approver_pin` directly without switching sessions!) **and** logged-in Admin sign-off (if current session is Admin and `approver_id` omitted).
+  - Supports **both** inline PIN sign-off (replaced by `signoff_requests` in M2) **and** logged-in Admin sign-off (if current session is Admin and `approver_id` omitted).
   - Enforces: `level > 3.0` strictly Admin-only; peer must hold active unlocked `4.0` on `skill_id` and `approver_id != learner_id`.
-  - Returns updated `skill` state + updated `rpg` summary!
+  - Returns updated `skill` state + updated `progress_summary` (no `rpg` / XP payload).
 
 ### Placement Quizzes (Strict Level `2.0` Cap)
 - `GET /api/domains/<domain_id>/quiz` → returns `quiz.json` payload for that domain including `schema_version` (`1` or `2`), `max_level: 2.0`, and `latest_submission`.
 - `POST /api/domains/<domain_id>/quiz/submit` `{proposals: [{"skill_id", "proposed_level", "score"?, "safety_review_required"?}], approver_id?, approver_pin?, confirm_immediately?}`:
   - Hard-clamps every `proposed_level <= 2.0` (`{0.0, 0.5, 1.0, 1.5, 2.0}`) and preserves optional per-proposal `score` (e.g. `"3/3"`) and `safety_review_required` (`bool`) in `proposals_json`.
-  - **Standard (Pending) Flow**: When `approver_id`/`approver_pin` and `confirm_immediately` are omitted, queues `"pending"` submission for Guide/Admin review and returns `{"submission": ..., "confirmed": false}`.
-  - **Inline Guide PIN Confirmation**: When `approver_id` + `approver_pin` are supplied (or `confirm_immediately: true` from an active Admin session), verifies PBKDF2 PIN **outside `DB_LOCK`** and confirms approver is an active Admin, then atomically records the submission as `status='reviewed'` AND inserts Admin endorsements for every proposal with `proposed_level > 0`, returning `{"submission": ..., "confirmed": true, "endorsed_count": N, "rpg": ...}`.
-- `GET /api/admin/placements` → lists pending placement submissions with learner name, domain name, and proposals (including `score` and `safety_review_required` when present).
-- `POST /api/admin/placements/<id>/review` `{decisions: [{"skill_id", "approved_level"}]}` (`approved_level: 0` skips/rejects) → writes Admin endorsement events for approved items and marks submission `"reviewed"`. Learner-submitted proposals remain strictly hard-clamped to `<= 2.0`, while Guides may intentionally select a **Direct Guide Override (`2.5–4.0`)** during review when they have already observed live mastery.
+  - **Standard (Pending) Flow**: When `approver_id`/`approver_pin` and `confirm_immediately` are omitted, queues `"pending"` submission for review and returns `{"submission": ..., "confirmed": false}`.
+  - **Inline Confirmation**: When `approver_id` + `approver_pin` are supplied (or `confirm_immediately: true` from an active Admin session), verifies PBKDF2 PIN **outside `DB_LOCK`** and confirms approver is an active Admin, then atomically records the submission as `status='reviewed'` AND inserts Admin endorsements for every proposal with `proposed_level > 0`, returning `{"submission": ..., "confirmed": true, "endorsed_count": N, "progress_summary": ...}`.
+- `GET /api/admin/placements` → lists pending placement submissions with user name, domain name, and proposals (including `score` and `safety_review_required` when present).
+- `POST /api/admin/placements/<id>/review` `{decisions: [{"skill_id", "approved_level"}]}` (`approved_level: 0` skips/rejects) → writes Admin endorsement events for approved items and marks submission `"reviewed"`. Learner-submitted proposals remain strictly hard-clamped to `<= 2.0`, while Managers/Admins may intentionally select a **Direct Override (`2.5–4.0`)** during review when they have already observed live mastery.
 
 ### Admin: Users, Backup, Audit & Rollbacks
-- `GET /api/admin/backup` → Admin-only one-click backup download: takes a consistent live SQLite snapshot via `sqlite3.Connection.backup()` under `DB_LOCK`, bundles `lifecurriculum.db` plus `packs/local-custom/` (if present) into a `.zip`, and returns `200 application/zip` with `Content-Disposition: attachment; filename="lifecurriculum-backup-YYYYMMDD-HHMMSS.zip"` and `Cache-Control: no-store`
-- `GET /api/admin/users` → all users (active + archived) + summary stats (XP, level, L4 count, endorsements granted)
+- `GET /api/admin/backup` → Admin-only one-click backup download: takes a consistent live SQLite snapshot via `sqlite3.Connection.backup()` under `DB_LOCK`, bundles the DB plus local custom packs (if present) into a `.zip`, and returns `200 application/zip` with `Content-Disposition: attachment; filename="workcurriculum-backup-YYYYMMDD-HHMMSS.zip"` and `Cache-Control: no-store`
+- `GET /api/admin/users` → all users (active + archived) + operational stats (`active_skill_count`, `endorsements_granted`, `pending_placements_count` — zero XP/level/rank or comparative mastery counts)
 - `POST /api/admin/users` `{name, role, pin}` → creates user
 - `PUT /api/admin/users/<id>` `{name?, role?, pin?}` → updates user (prevents demoting the last active Admin; invalidates sessions on PIN change or Admin demotion)
 - `DELETE /api/admin/users/<id>` → soft-archives user (`archived_at`, preserving historical ledger; prevents archiving last active Admin or self)

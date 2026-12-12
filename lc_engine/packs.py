@@ -31,10 +31,21 @@ except ImportError:
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 _DEFAULT_PACKS_DIR = ROOT_DIR / "packs"
-PACKS_DIR = (
-    Path(os.environ["LC_PACKS_DIR"].strip())
-    if os.environ.get("LC_PACKS_DIR", "").strip()
-    else _DEFAULT_PACKS_DIR
+# Writable packs dir precedence: WC_PACKS_LOCAL_DIR > legacy LC_PACKS_DIR > ./packs
+_WRITABLE_PACKS_ENV_VARS = ("WC_PACKS_LOCAL_DIR", "LC_PACKS_DIR")
+_CORE_PACKS_ENV_VAR = "WC_PACKS_CORE_DIR"
+STORAGE_CORE = "core"
+STORAGE_LOCAL = "local"
+
+
+def _env_dir(var: str) -> Optional[Path]:
+    raw = os.environ.get(var, "").strip()
+    return Path(raw) if raw else None
+
+
+PACKS_DIR = next(
+    (p for p in (_env_dir(v) for v in _WRITABLE_PACKS_ENV_VARS) if p is not None),
+    _DEFAULT_PACKS_DIR,
 )
 
 _REQUIRED_SCALE_KEYS = ("2.0", "3.0", "4.0")
@@ -50,13 +61,58 @@ def _utc_now_iso() -> str:
 
 
 def get_packs_dir(packs_dir: Optional[Union[str, Path]] = None) -> Path:
-    """Resolve the active packs directory, respecting explicit arg and LC_PACKS_DIR."""
+    """Resolve the single *writable* packs directory.
+
+    Precedence: explicit arg > ``WC_PACKS_LOCAL_DIR`` > legacy ``LC_PACKS_DIR`` > ``./packs``.
+    Custom skills, installed packs, and synced packs are only ever written here.
+    """
     if packs_dir is not None:
         return Path(packs_dir)
-    env_dir = os.environ.get("LC_PACKS_DIR", "").strip()
-    if env_dir:
-        return Path(env_dir)
+    for var in _WRITABLE_PACKS_ENV_VARS:
+        env_dir = _env_dir(var)
+        if env_dir is not None:
+            return env_dir
     return _DEFAULT_PACKS_DIR
+
+
+def get_packs_core_dir() -> Optional[Path]:
+    """Return the read-only core packs directory from ``WC_PACKS_CORE_DIR`` (or None when unset)."""
+    return _env_dir(_CORE_PACKS_ENV_VAR)
+
+
+def _resolved_key(path: Path) -> str:
+    try:
+        return str(path.resolve())
+    except OSError:
+        return str(path.absolute())
+
+
+def _search_dirs_with_storage(
+    packs_dir: Optional[Union[str, Path]] = None,
+) -> list[tuple[Path, str]]:
+    """Return ordered ``(dir, storage)`` pairs: core (read-only) first, then the writable dir."""
+    writable = get_packs_dir(packs_dir)
+    writable_key = _resolved_key(writable)
+    out: list[tuple[Path, str]] = []
+    core = get_packs_core_dir()
+    if core is not None and (
+        packs_dir is None or writable_key == _resolved_key(get_packs_dir(None))
+    ):
+        # A core dir that is the same as the writable dir is treated as writable/local.
+        if _resolved_key(core) != writable_key:
+            out.append((core, STORAGE_CORE))
+    out.append((writable, STORAGE_LOCAL))
+    return out
+
+
+def get_pack_search_dirs(packs_dir: Optional[Union[str, Path]] = None) -> list[Path]:
+    """Return the ordered pack search dirs ``[core, writable]`` (deduped by resolved path).
+
+    The core dir (``WC_PACKS_CORE_DIR``) is included only when set AND ``packs_dir`` is None or
+    resolves to the default writable dir, so explicit temp dirs (tests, validation) stay isolated.
+    Core comes first so core pack/entity ids win collisions.
+    """
+    return [d for d, _ in _search_dirs_with_storage(packs_dir)]
 
 
 def compute_content_hash(obj: Any) -> str:
@@ -341,13 +397,26 @@ def _iter_pack_dirs(base_dir: Path) -> list[Path]:
     return sorted(candidates, key=_sort_key)
 
 
+def _iter_search_pack_dirs(search_dirs: list[tuple[Path, str]]) -> list[tuple[Path, str, int]]:
+    """Return ``(pack_dir, storage, dir_index)`` across all search dirs, ``local-custom`` last overall."""
+    regular: list[tuple[Path, str, int]] = []
+    custom: list[tuple[Path, str, int]] = []
+    for idx, (base_dir, storage) in enumerate(search_dirs):
+        for pdir in _iter_pack_dirs(base_dir):
+            (custom if pdir.name == "local-custom" else regular).append((pdir, storage, idx))
+    return regular + custom
+
+
 def _find_entity_disk_hash(
-    base_dir: Path,
+    base_dir: Union[Path, list[Path]],
     entity_type: str,
     entity_id: str,
     pack_id: Optional[str] = None,
 ) -> Optional[str]:
-    pack_dirs = _iter_pack_dirs(base_dir)
+    base_dirs = list(base_dir) if isinstance(base_dir, (list, tuple)) else [base_dir]
+    pack_dirs = [
+        pdir for pdir, _, _ in _iter_search_pack_dirs([(Path(b), STORAGE_LOCAL) for b in base_dirs])
+    ]
     if pack_id:
         pack_dirs = [p for p in pack_dirs if p.name == pack_id or _safe_pack_id(p) == pack_id] + [
             p for p in pack_dirs if p.name != pack_id and _safe_pack_id(p) != pack_id
@@ -394,6 +463,7 @@ def _safe_pack_id(pack_dir: Path) -> str:
 
 _RAW_CATALOG_CACHE_LOCK = threading.Lock()
 _RAW_CATALOG_CACHE: dict[str, tuple[tuple[tuple[str, int, int], ...], dict[str, Any]]] = {}
+_SearchDirs = list[tuple[Path, str]]
 _RAW_CATALOG_CACHE_MAX_DIRS = 16
 
 
@@ -403,10 +473,11 @@ def clear_catalog_cache() -> None:
         _RAW_CATALOG_CACHE.clear()
 
 
-def _compute_packs_fingerprint(base_dir: Path) -> tuple[tuple[str, int, int], ...]:
+def _compute_packs_fingerprint(search_dirs: _SearchDirs) -> tuple[tuple[str, int, int], ...]:
     """Return a fast os.stat() fingerprint (path, mtime_ns, size) for all pack JSON files."""
     entries: list[tuple[str, int, int]] = []
-    for pdir in _iter_pack_dirs(base_dir):
+    for pdir, _storage, idx in _iter_search_pack_dirs(search_dirs):
+        base_dir = search_dirs[idx][0]
         candidates: list[Path] = [pdir / "pack.json"]
         domains_root = pdir / "domains"
         if domains_root.is_dir():
@@ -434,25 +505,43 @@ def _compute_packs_fingerprint(base_dir: Path) -> tuple[tuple[str, int, int], ..
                 st = fpath.stat()
             except OSError:
                 continue
-            entries.append((str(fpath.relative_to(base_dir)), st.st_mtime_ns, st.st_size))
+            entries.append(
+                (f"{idx}:{fpath.relative_to(base_dir)}", st.st_mtime_ns, st.st_size)
+            )
     return tuple(entries)
 
 
-def _scan_raw_packs_from_disk(base_dir: Path) -> dict[str, Any]:
+def _scan_raw_packs_from_disk(search_dirs: _SearchDirs) -> dict[str, Any]:
     """Read and parse all pack JSON files from disk once (no SQLite state)."""
     parsed_packs: list[dict[str, Any]] = []
     warnings: list[dict[str, Any]] = []
     seen_domains: dict[str, str] = {}
     seen_quizzes: dict[str, str] = {}
     seen_skills: dict[str, str] = {}
+    seen_pack_dir_idx: dict[str, int] = {}
 
-    for pdir in _iter_pack_dirs(base_dir):
+    for pdir, storage, dir_idx in _iter_search_pack_dirs(search_dirs):
         try:
             pack_raw = _read_json_file(pdir / "pack.json")
             if not isinstance(pack_raw, dict):
                 raise ValueError("pack.json must be a JSON object.")
             pack_id = str(pack_raw.get("id") or pdir.name)
             pack_hash = compute_content_hash(pack_raw)
+            prior_idx = seen_pack_dir_idx.get(pack_id)
+            if pack_id != "local-custom" and prior_idx is not None and prior_idx != dir_idx:
+                # Same pack id in an earlier search dir (core wins): skip the shadowed copy.
+                warnings.append(
+                    {
+                        "code": "pack_id_collision",
+                        "pack_id": pack_id,
+                        "entity_id": pack_id,
+                        "message": (
+                            f"Skipped {storage} pack '{pack_id}' at '{pdir}' "
+                            f"(already provided by {search_dirs[prior_idx][1]} packs)."
+                        ),
+                    }
+                )
+                continue
 
             # Stage pack items first so a malformed pack never leaves partial data
             staged_domains: list[tuple[str, dict[str, Any], str]] = []
@@ -582,6 +671,7 @@ def _scan_raw_packs_from_disk(base_dir: Path) -> dict[str, Any]:
             )
             continue
 
+        seen_pack_dir_idx.setdefault(pack_id, dir_idx)
         for did in staged_domain_ids:
             seen_domains[did] = pack_id
         for qid in staged_quiz_ids:
@@ -593,6 +683,7 @@ def _scan_raw_packs_from_disk(base_dir: Path) -> dict[str, Any]:
             {
                 "pack_id": pack_id,
                 "dir_name": pdir.name,
+                "storage": storage,
                 "pack_raw": pack_raw,
                 "pack_hash": pack_hash,
                 "domains": staged_domains,
@@ -606,15 +697,15 @@ def _scan_raw_packs_from_disk(base_dir: Path) -> dict[str, Any]:
     return {"packs": parsed_packs, "warnings": warnings}
 
 
-def _load_raw_packs_cached(base_dir: Path) -> dict[str, Any]:
+def _load_raw_packs_cached(search_dirs: _SearchDirs) -> dict[str, Any]:
     """Return cached parsed pack JSONs when filesystem mtime/size fingerprint is unchanged."""
-    cache_key = str(base_dir.resolve())
-    fingerprint = _compute_packs_fingerprint(base_dir)
+    cache_key = "|".join(f"{storage}={_resolved_key(d)}" for d, storage in search_dirs)
+    fingerprint = _compute_packs_fingerprint(search_dirs)
     with _RAW_CATALOG_CACHE_LOCK:
         cached = _RAW_CATALOG_CACHE.get(cache_key)
         if cached is not None and cached[0] == fingerprint:
             return cached[1]
-    raw_data = _scan_raw_packs_from_disk(base_dir)
+    raw_data = _scan_raw_packs_from_disk(search_dirs)
     with _RAW_CATALOG_CACHE_LOCK:
         if len(_RAW_CATALOG_CACHE) >= _RAW_CATALOG_CACHE_MAX_DIRS and cache_key not in _RAW_CATALOG_CACHE:
             _RAW_CATALOG_CACHE.pop(next(iter(_RAW_CATALOG_CACHE)))
@@ -627,12 +718,16 @@ def load_catalog(
     packs_dir: Optional[Union[str, Path]] = None,
     include_disabled: bool = False,
 ) -> dict[str, Any]:
-    """Auto-discover packs, domains, skills, and quizzes, merging SQLite overrides."""
-    base_dir = get_packs_dir(packs_dir)
+    """Auto-discover packs, domains, skills, and quizzes, merging SQLite overrides.
+
+    Packs are read from ``get_pack_search_dirs(packs_dir)`` (core first, then writable);
+    each pack entry carries ``storage``: ``"core"`` (read-only image packs) or ``"local"``.
+    """
+    search_dirs = _search_dirs_with_storage(packs_dir)
     overrides = _load_overrides_map(conn)
     pack_settings = _load_pack_settings_map(conn)
 
-    raw_data = _load_raw_packs_cached(base_dir)
+    raw_data = _load_raw_packs_cached(search_dirs)
     packs_all: dict[str, dict[str, Any]] = {}
     domains_raw: dict[str, dict[str, Any]] = {}
     skills_raw: dict[str, dict[str, Any]] = {}
@@ -695,6 +790,7 @@ def load_catalog(
         pack_entry["id"] = pack_id
         pack_entry["pack_id"] = pack_id
         pack_entry["dir_name"] = pinfo["dir_name"]
+        pack_entry["storage"] = pinfo.get("storage") or STORAGE_LOCAL
         pack_entry["default_disabled"] = default_disabled
         pack_entry["disabled"] = pack_disabled
         pack_entry["requires"] = normalize_pack_deps(pack_raw.get("requires"))
@@ -925,7 +1021,7 @@ def save_override(
             new_base_hash = existing[3]
         else:
             new_base_hash = _find_entity_disk_hash(
-                get_packs_dir(packs_dir), entity_type, entity_id, pack_id=pack_id
+                get_pack_search_dirs(packs_dir), entity_type, entity_id, pack_id=pack_id
             )
 
         if new_disabled == 0 and new_override_json is None:

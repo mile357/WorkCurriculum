@@ -1,17 +1,16 @@
 /**
- * LifeCurriculum — First-Run Setup, Profile Login & Guide Profile Lookup
+ * WorkCurriculum — First-Run Setup, Sign-In (PIN, Phase 0) & Manager Profile Lookup
  */
 
-import { createBadgeSvg, formatBadgeTitle } from "../badges.js?v=41";
-import { apiFetch } from "./api.js?v=41";
-import { appHooks, appState, syncThemeFromUser } from "./state.js?v=41";
-import { clear, createPinPad, el, showToast } from "./ui-kit.js?v=41";
+import { apiFetch } from "./api.js?v=42";
+import { appHooks, appState, syncThemeFromUser } from "./state.js?v=42";
+import { clear, createPinPad, el, showToast } from "./ui-kit.js?v=42";
 
 export async function getGuideProfiles() {
   const byId = new Map();
   const addAdmin = (u) => {
     if (u && u.role === "admin" && u.id != null) {
-      byId.set(Number(u.id), { id: Number(u.id), name: u.name || `Guide #${u.id}`, role: "admin" });
+      byId.set(Number(u.id), { id: Number(u.id), name: u.name || `Manager #${u.id}`, role: "admin" });
     }
   };
   (appState.profiles || []).forEach(addAdmin);
@@ -41,7 +40,7 @@ export function renderSetupView() {
     id: "setupNameInput",
     type: "text",
     class: "metro-input",
-    placeholder: "e.g., Alex or Mom",
+    placeholder: "e.g., Alex Rivera",
     maxlength: "64",
     autocomplete: "off",
   });
@@ -58,7 +57,7 @@ export function renderSetupView() {
   const submitBtn = el("button", {
     type: "submit",
     class: "metro-btn accent",
-    text: "Create First Guide",
+    text: "Create administrator",
   });
 
   const form = el(
@@ -91,27 +90,27 @@ export function renderSetupView() {
           appState.user = data.user;
           appState.needsSetup = false;
           syncThemeFromUser(data.user);
-          showToast(`Welcome, ${data.user.name}!`);
+          showToast(`Welcome, ${data.user.name}.`);
           await appHooks.navigateTo("admin");
         } catch (err) {
           errorEl.textContent = err.message;
           errorEl.hidden = false;
           submitBtn.disabled = false;
-          submitBtn.textContent = "Create First Guide";
+          submitBtn.textContent = "Create administrator";
         }
       },
     },
     [
       el("p", {
         class: "muted-copy",
-        text: "Create the first Guide account to add learners, review Level Checks, and sign off mastery.",
+        text: "Create the first administrator account to add team members, review knowledge checks, and sign off skills.",
       }),
       el("div", { class: "field-group" }, [
-        el("label", { class: "field-label", for: "setupNameInput", text: "Your Name" }),
+        el("label", { class: "field-label", for: "setupNameInput", text: "Your name" }),
         nameInput,
       ]),
       el("div", { class: "field-group" }, [
-        el("label", { class: "field-label", for: "setupPinInput", text: "4-Digit PIN" }),
+        el("label", { class: "field-label", for: "setupPinInput", text: "4-digit PIN" }),
         pinInput,
       ]),
       errorEl,
@@ -123,8 +122,8 @@ export function renderSetupView() {
     el("div", { class: "metro-slot setup-card" }, [
       el("div", { class: "slot-header" }, [
         el("div", { class: "slot-title-group" }, [
-          el("span", { class: "eyebrow", text: "First-Run Setup" }),
-          el("h2", { class: "slot-title", text: "Create First Guide" }),
+          el("span", { class: "eyebrow", text: "First-run setup" }),
+          el("h2", { class: "slot-title", text: "Set up WorkCurriculum" }),
         ]),
       ]),
       form,
@@ -138,14 +137,15 @@ export function renderLoginView() {
   clear(container);
 
   const profiles = appState.profiles || [];
-  const guideProfiles = profiles.filter((p) => p.role === "admin");
-  const learnerProfiles = profiles.filter((p) => p.role !== "admin");
-  const defaultProfile = learnerProfiles[0] || guideProfiles[0] || null;
+  const sortedProfiles = [...profiles].sort((a, b) =>
+    String(a.name || "").localeCompare(String(b.name || ""))
+  );
+  const defaultProfile = sortedProfiles[0] || null;
   let selectedId = defaultProfile ? defaultProfile.id : null;
 
   const selectedLabel = el("p", {
     class: "muted-copy",
-    text: defaultProfile ? `Enter 4-digit PIN for ${defaultProfile.name}` : "No profiles found.",
+    text: defaultProfile ? `Enter 4-digit PIN for ${defaultProfile.name}` : "No people found.",
   });
 
   const pinPad = createPinPad({
@@ -179,32 +179,12 @@ export function renderLoginView() {
     });
   }
 
-  const allProfiles = [...learnerProfiles, ...guideProfiles];
+  const allProfiles = sortedProfiles;
   if (allProfiles.length > 0) {
     const sashGrid = el("div", { class: "profile-sash-grid" });
     for (const p of allProfiles) {
-      const isGuide = p.role === "admin";
+      const isOrgAdmin = p.role === "admin";
       const initial = (p.name || "?").trim().charAt(0).toUpperCase();
-      const recentBadges = Array.isArray(p.recent_badges) ? p.recent_badges.slice(0, 12) : [];
-      const totalBadgeCount = Number(p.total_badge_count || recentBadges.length);
-      const extraCount = Math.max(0, totalBadgeCount - recentBadges.length);
-
-      const sashSlots = el("div", {
-        class: `profile-sash-rack${recentBadges.length === 0 ? " profile-sash-rack--empty" : ""}`,
-        "aria-label":
-          recentBadges.length > 0
-            ? `${totalBadgeCount} earned badge${totalBadgeCount === 1 ? "" : "s"}`
-            : "No earned badges yet",
-      });
-
-      for (const b of recentBadges) {
-        const badgeWrap = el("span", {
-          class: "profile-sash-badge",
-          title: formatBadgeTitle(b),
-        });
-        badgeWrap.appendChild(createBadgeSvg(b, { size: 28, compact: true }));
-        sashSlots.appendChild(badgeWrap);
-      }
 
       const tile = el(
         "button",
@@ -219,22 +199,13 @@ export function renderLoginView() {
             el("span", { class: "profile-avatar", text: initial }),
             el("div", { class: "profile-sash-identity" }, [
               el("div", { class: "profile-name", text: p.name }),
-              el("div", { class: "profile-sash-sub" }, [
-                el("span", {
-                  class: `badge${isGuide ? " accent" : ""}`,
-                  text: isGuide ? "Guide" : "Learner",
-                }),
-                extraCount > 0
-                  ? el("span", {
-                      class: "profile-sash-more tabular",
-                      title: `${totalBadgeCount} total badges earned`,
-                      text: `+${extraCount}`,
-                    })
-                  : null,
-              ]),
+              isOrgAdmin
+                ? el("div", { class: "profile-sash-sub" }, [
+                    el("span", { class: "badge accent", text: "Org Admin" }),
+                  ])
+                : null,
             ]),
           ]),
-          el("div", { class: "profile-sash-body" }, [sashSlots]),
         ]
       );
       tileButtons.push({ id: p.id, btn: tile });
@@ -247,18 +218,18 @@ export function renderLoginView() {
     el("div", { class: "metro-slot auth-card" }, [
       el("div", { class: "slot-header" }, [
         el("div", { class: "slot-title-group" }, [
-          el("span", { class: "eyebrow", text: "Shared Team & Community Sign-In" }),
-          el("h2", { class: "slot-title", text: "Who is learning today?" }),
+          el("span", { class: "eyebrow", text: "Sign in" }),
+          el("h2", { class: "slot-title", text: "Sign in to WorkCurriculum" }),
         ]),
       ]),
       el("div", { class: "slot-body" }, [
         el("div", { class: "login-layout" }, [
           el("div", { class: "field-group" }, [
-            el("span", { class: "field-label", text: "Select Profile" }),
+            el("span", { class: "field-label", text: "Select your name" }),
             profilePickerWrap,
           ]),
           el("div", { class: "field-group" }, [
-            el("span", { class: "field-label", text: "4-Digit PIN" }),
+            el("span", { class: "field-label", text: "4-digit PIN" }),
             selectedLabel,
             pinPad.el,
           ]),

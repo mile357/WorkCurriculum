@@ -6,21 +6,21 @@
   <meta name="theme-color" content="#0B111A">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-  <meta name="apple-mobile-web-app-title" content="LifeCurriculum">
-  <title>LifeCurriculum</title>
-  <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=41">
-  <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png?v=41">
-  <link rel="apple-touch-icon" sizes="180x180" href="/icons/apple-touch-icon.png?v=41">
-  <link rel="manifest" href="/manifest.webmanifest?v=41">
-  <script src="/theme-boot.js?v=41"></script>
-  <link rel="stylesheet" href="/styles.css?v=41">
-  <link rel="stylesheet" href="/tree.css?v=41">
+  <meta name="apple-mobile-web-app-title" content="WorkCurriculum">
+  <title>WorkCurriculum</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=42">
+  <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png?v=42">
+  <link rel="apple-touch-icon" sizes="180x180" href="/icons/apple-touch-icon.png?v=42">
+  <link rel="manifest" href="/manifest.webmanifest?v=42">
+  <script src="/theme-boot.js?v=42"></script>
+  <link rel="stylesheet" href="/styles.css?v=42">
+  <link rel="stylesheet" href="/tree.css?v=42">
 </head>
 <body>
   <div id="appShell" class="app-shell">
     <header id="appHeader" class="panorama-header">
       <div class="panorama-brand">
-        <h1 id="appTitle" class="panorama-title">LifeCurriculum</h1>
+        <h1 id="appTitle" class="panorama-title">WorkCurriculum</h1>
         <span id="headerContext" class="panorama-subtitle" hidden></span>
       </div>
       <div class="header-actions">
@@ -29,8 +29,8 @@
           id="headerLogoutBtn"
           class="icon-action-btn header-logout-btn"
           type="button"
-          aria-label="Switch User / Log Out"
-          title="Switch User / Log Out"
+          aria-label="Sign out"
+          title="Sign out"
           hidden
         >
           <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -54,7 +54,7 @@
       <section id="loadingView" class="center-stage" aria-live="polite">
         <div class="metro-slot loading-card">
           <div class="slot-body">
-            <p class="muted-copy">Loading LifeCurriculum…</p>
+            <p class="muted-copy">Loading WorkCurriculum…</p>
           </div>
         </div>
       </section>
@@ -87,13 +87,13 @@
     </div>
   </div>
 
-  <!-- Inline Approver Sign-Off Modal -->
+  <!-- Approver Sign-Off Modal -->
   <div id="signoffModalBackdrop" class="modal-backdrop" hidden>
     <div id="signoffModal" class="modal-panel modal-medium metro-slot" role="dialog" aria-modal="true" aria-labelledby="signoffModalTitle">
       <div class="slot-header modal-header">
         <div class="slot-title-group">
-          <span class="modal-eyebrow">In-Person Sign-Off</span>
-          <h2 id="signoffModalTitle" class="slot-title">Sign Off Skill</h2>
+          <span class="modal-eyebrow">Sign-off</span>
+          <h2 id="signoffModalTitle" class="slot-title">Sign off skill</h2>
         </div>
         <button id="signoffModalClose" class="metro-btn subtle icon-close-btn" type="button" aria-label="Close sign-off dialog">✕</button>
       </div>
@@ -101,15 +101,15 @@
     </div>
   </div>
 
-  <!-- Domain Level Check Modal -->
+  <!-- Domain Knowledge Check Modal -->
   <div id="quizModalBackdrop" class="modal-backdrop" hidden>
     <div id="quizModal" class="modal-panel modal-wide metro-slot" role="dialog" aria-modal="true" aria-labelledby="quizModalTitle">
       <div class="slot-header modal-header">
         <div class="slot-title-group">
-          <span id="quizModalEyebrow" class="modal-eyebrow">Level Check</span>
-          <h2 id="quizModalTitle" class="slot-title">Where should we start?</h2>
+          <span id="quizModalEyebrow" class="modal-eyebrow">Knowledge check</span>
+          <h2 id="quizModalTitle" class="slot-title">Find your starting point</h2>
         </div>
-        <button id="quizModalClose" class="metro-btn subtle icon-close-btn" type="button" aria-label="Close level check">✕</button>
+        <button id="quizModalClose" class="metro-btn subtle icon-close-btn" type="button" aria-label="Close knowledge check">✕</button>
       </div>
       <div id="quizModalBody" class="slot-body modal-scroll-body"></div>
     </div>
@@ -142,6 +142,6 @@
   <div id="toastContainer" class="toast-container" aria-live="polite" aria-atomic="false"></div>
   <div id="printFallbackRoot" class="print-fallback-root" aria-hidden="true"></div>
 
-  <script type="module" src="/app.js?v=41"></script>
+  <script type="module" src="/app.js?v=42"></script>
 </body>
 </html>

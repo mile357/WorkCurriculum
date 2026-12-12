@@ -1,9 +1,9 @@
 /**
- * LifeCurriculum — Domain Placement Check & Instant Shine Modal
+ * WorkCurriculum — Domain Knowledge Check & Results Modal
  */
 
-import { apiFetch } from "./api.js?v=41";
-import { getGuideProfiles } from "./auth-views.js?v=41";
+import { apiFetch } from "./api.js?v=42";
+import { getGuideProfiles } from "./auth-views.js?v=42";
 import {
   QUIZ_LEVELS,
   clampQuizLevel,
@@ -11,17 +11,16 @@ import {
   getQuestionOptionKey,
   scoreSkillCheck,
   shuffleQuestionOptions,
-  xpForLevel,
-} from "./constants.js?v=41";
-import { renderHomeView } from "./home-view.js?v=41";
-import { openSkillModal } from "./modals.js?v=41";
+} from "./constants.js?v=42";
+import { renderHomeView } from "./home-view.js?v=42";
+import { openSkillModal } from "./modals.js?v=42";
 import {
   appHooks,
   appState,
   getDomainById,
   getSkillById,
   isViewingOwnLearnerState,
-} from "./state.js?v=41";
+} from "./state.js?v=42";
 import {
   clear,
   closeModal,
@@ -29,15 +28,15 @@ import {
   el,
   openModal,
   showToast,
-} from "./ui-kit.js?v=41";
+} from "./ui-kit.js?v=42";
 
 export function getShineTierLabel(level) {
   const lvl = clampQuizLevel(level);
-  if (lvl >= 2.0) return "Pre-Flight Ready for Level 2.0";
-  if (lvl >= 1.5) return "Strong Foundations — Level 1.5";
-  if (lvl >= 1.0) return "Developing Foundations — Level 1.0";
-  if (lvl >= 0.5) return "Getting Started — Level 0.5";
-  return "Fresh Start at Level 0.0";
+  if (lvl >= 2.0) return "Foundations (2.0)";
+  if (lvl >= 1.5) return "Strong start (1.5)";
+  if (lvl >= 1.0) return "Developing (1.0)";
+  if (lvl >= 0.5) return "Getting started (0.5)";
+  return "Not started (0.0)";
 }
 
 export function evaluateSkillUnlockRule(rule, getProjectedLevel, opts = {}) {
@@ -154,14 +153,14 @@ export async function openQuizModal(domainId, { focusSkillId = null } = {}) {
 
   if (eyebrowEl) {
     eyebrowEl.textContent = focusSkillId
-      ? "Level Check · Up to 2.0 (No Grade)"
-      : "Level Check · Find Your Starting Point (Up to 2.0)";
+      ? "Knowledge check · up to 2.0"
+      : "Knowledge check · find your starting point (up to 2.0)";
   }
   titleEl.textContent = focusSkill
-    ? `${focusSkill.name} — Level Check`
+    ? `${focusSkill.name} \u2014 Knowledge check`
     : domain
-      ? `${domain.name} — Level Check`
-      : "Level Check";
+      ? `${domain.name} \u2014 Knowledge check`
+      : "Knowledge check";
 
   let activeQuizPinPad = null;
   function deactivateQuizPinPad() {
@@ -205,13 +204,10 @@ export async function openQuizModal(domainId, { focusSkillId = null } = {}) {
     await appHooks.refreshLearnerState();
     if (appState.view === "home") renderHomeView();
     if (appState.view === "tree" && appState.treeController) {
-      appHooks.renderTreeView();
-      if (confirmed && isViewingOwnLearnerState()) {
-        if (!document.getElementById("skillModalBackdrop").hidden) {
-          closeModal("skillModalBackdrop");
-        }
-        appHooks.maybePlayMapCelebration(sourceSkillIds);
+      if (confirmed && isViewingOwnLearnerState() && !document.getElementById("skillModalBackdrop").hidden) {
+        closeModal("skillModalBackdrop");
       }
+      appHooks.renderTreeView(confirmed && isViewingOwnLearnerState() ? { sourceSkillIds } : {});
     }
     if (focusSkillId && !document.getElementById("skillModalBackdrop").hidden) {
       openSkillModal(focusSkillId);
@@ -255,14 +251,14 @@ export async function openQuizModal(domainId, { focusSkillId = null } = {}) {
     if (res && res.confirmed) {
       const count = res.endorsed_count || cleanProposals.length;
       await refreshAfterQuizAction(
-        `Confirmed! ${count} skill${count === 1 ? "" : "s"} updated — XP awarded!`,
+        `Confirmed. ${count} skill${count === 1 ? "" : "s"} updated.`,
         { confirmed: true, sourceSkillIds: cleanProposals.map((p) => p.skill_id) }
       );
     } else {
       await refreshAfterQuizAction(
         latestSub && latestSub.status === "pending"
-          ? "Level Check updated and sent for Guide confirmation."
-          : "Level Check sent to your Guide for quick confirmation!"
+          ? "Knowledge check updated and sent for manager confirmation."
+          : "Knowledge check sent to your manager for confirmation."
       );
     }
   }
@@ -302,7 +298,7 @@ export async function openQuizModal(domainId, { focusSkillId = null } = {}) {
       if (!expanded) return;
 
       if (guides.length === 0) {
-        panelSlot.appendChild(el("p", { class: "muted-copy", text: "Loading Guides…" }));
+        panelSlot.appendChild(el("p", { class: "muted-copy", text: "Loading managers…" }));
         guides = await getGuideProfiles();
         const backdrop = document.getElementById("quizModalBackdrop");
         if (!expanded || !backdrop || backdrop.hidden) return;
@@ -313,7 +309,7 @@ export async function openQuizModal(domainId, { focusSkillId = null } = {}) {
         panelSlot.appendChild(
           el("p", {
             class: "form-error",
-            text: "No Guide profiles found. Use Submit for Guide Review instead.",
+            text: "No managers found. Use Submit for manager review instead.",
           })
         );
         return;
@@ -330,7 +326,7 @@ export async function openQuizModal(domainId, { focusSkillId = null } = {}) {
           el("button", {
             type: "button",
             class: `metro-btn sm${Number(g.id) === Number(selectedGuideId) ? " active" : " subtle"}`,
-            text: `${g.name} (Guide)`,
+            text: `${g.name} (Manager)`,
             onClick: () => {
               selectedGuideId = g.id;
               renderPinPanel();
@@ -341,7 +337,7 @@ export async function openQuizModal(domainId, { focusSkillId = null } = {}) {
 
       const chosen = guides.find((g) => Number(g.id) === Number(selectedGuideId)) || guides[0];
       activeQuizPinPad = createPinPad({
-        submitLabel: "Confirm & Award XP",
+        submitLabel: "Confirm",
         autoSubmit: true,
         onSubmit: async (pin) => {
           await submitQuizProposals(proposals, {
@@ -351,7 +347,7 @@ export async function openQuizModal(domainId, { focusSkillId = null } = {}) {
         },
         onCancel: () => {
           expanded = false;
-          toggleBtn.textContent = "Confirm Now with Guide PIN";
+          toggleBtn.textContent = "Confirm now with manager PIN";
           renderPinPanel();
         },
       });
@@ -359,16 +355,16 @@ export async function openQuizModal(domainId, { focusSkillId = null } = {}) {
       panelSlot.appendChild(
         el("div", { class: "quiz-inline-confirm-box" }, [
           el("div", {}, [
-            el("span", { class: "section-label", text: "Instant Guide Confirmation" }),
+            el("span", { class: "section-label", text: "Confirm now" }),
             el("p", {
               class: "muted-copy",
-              text: "Pick a nearby Guide and enter their 4-digit PIN to confirm right now and bloom unlocked skills immediately.",
+              text: "Pick a manager and have them enter their 4-digit PIN to confirm now.",
             }),
           ]),
           guideButtons,
           el("span", {
             class: "field-label",
-            text: `${chosen.name}'s 4-Digit PIN (Learner stays signed in)`,
+            text: `${chosen.name}'s 4-digit PIN`,
           }),
           activeQuizPinPad.el,
         ])
@@ -379,10 +375,10 @@ export async function openQuizModal(domainId, { focusSkillId = null } = {}) {
     const toggleBtn = el("button", {
       type: "button",
       class: "metro-btn accent",
-      text: "Confirm Now with Guide PIN",
+      text: "Confirm now with manager PIN",
       onClick: () => {
         expanded = !expanded;
-        toggleBtn.textContent = expanded ? "Hide Guide PIN Pad" : "Confirm Now with Guide PIN";
+        toggleBtn.textContent = expanded ? "Hide PIN pad" : "Confirm now with manager PIN";
         renderPinPanel();
       },
     });
@@ -392,7 +388,7 @@ export async function openQuizModal(domainId, { focusSkillId = null } = {}) {
     return container;
   }
 
-  // ---- Branch 1: Level Check v2 (`schema_version === 2` / `skill_checks`) ----
+  // ---- Branch 1: Knowledge check v2 (`schema_version === 2` / `skill_checks`) ----
   const isV2 = quiz.schema_version === 2 || Array.isArray(quiz.skill_checks);
 
   if (isV2) {
@@ -422,7 +418,7 @@ export async function openQuizModal(domainId, { focusSkillId = null } = {}) {
       if (!match) {
         clear(body);
         body.appendChild(
-          el("p", { class: "muted-copy", text: "No Level Check questions found for this skill yet." })
+          el("p", { class: "muted-copy", text: "No knowledge check questions found for this skill yet." })
         );
         return;
       }
@@ -569,9 +565,9 @@ export async function openQuizModal(domainId, { focusSkillId = null } = {}) {
         if (latestSub && latestSub.status === "pending") {
           body.appendChild(
             el("div", { class: "banner-info" }, [
-              el("strong", { text: "Pending Guide Confirmation" }),
+              el("strong", { text: "Awaiting manager confirmation" }),
               el("span", {
-                text: " — You have a previous Level Check waiting for Guide confirmation. Completing a new one will update it cleanly.",
+                text: " \u2014 A previous knowledge check is waiting for manager confirmation. Completing a new one replaces it.",
               }),
             ])
           );
@@ -586,8 +582,8 @@ export async function openQuizModal(domainId, { focusSkillId = null } = {}) {
             class: "muted-copy",
             text:
               reachableChecks.length < allChecks.length
-                ? "Start with the foundation skills you already know — checking a skill reveals the connected skills that build on it."
-                : "Tap any skills you already know a bit about — everything else starts cleanly at 0.0.",
+                ? "Start with the foundation skills you already know. Checking a skill reveals the connected skills that build on it."
+                : "Select any skills you already know a bit about. Everything else starts at 0.0.",
           })
         );
 
@@ -758,14 +754,14 @@ export async function openQuizModal(domainId, { focusSkillId = null } = {}) {
               class: "muted-copy",
               text:
                 selectedSkillIds.size === 0
-                  ? "Tap at least one skill to check, or close to start fresh at 0.0."
+                  ? "Select at least one skill to check, or close to start at 0.0."
                   : "Short, zero-pressure check — prerequisites are checked first.",
             }),
             el("button", {
               type: "button",
               class: "metro-btn accent",
               disabled: selectedSkillIds.size === 0,
-              text: `Start Level Check (${selectedQuestionTotal} Qs) →`,
+              text: `Start knowledge check (${selectedQuestionTotal} Qs) \u2192`,
               onClick: () => {
                 prepareAttempt();
                 step = "questions";
@@ -828,7 +824,7 @@ export async function openQuizModal(domainId, { focusSkillId = null } = {}) {
                   text: (entry.skill && entry.skill.name) || entry.skillCheck.skill_id,
                 }),
                 q.critical_safety === true
-                  ? el("span", { class: "badge warning", text: "Key Safety Rule" })
+                  ? el("span", { class: "badge warning", text: "Critical" })
                   : null,
               ]),
             ]),
@@ -935,7 +931,7 @@ export async function openQuizModal(domainId, { focusSkillId = null } = {}) {
                     const parentName =
                       (entry.skill && entry.skill.name) || entry.skillCheck.skill_id;
                     const scored = scoreSkillCheck(entry.skillCheck.questions, answersByQId);
-                    skipBannerMessage = `Nice start on ${parentName} (${formatLevel(scored.proposed_level)}) — reach 2.0 there first and ${newlySkipped.length} connected skill${newlySkipped.length === 1 ? "" : "s"} will open right up!`;
+                    skipBannerMessage = `${parentName} is at ${formatLevel(scored.proposed_level)}. Reach 2.0 there first and ${newlySkipped.length} connected skill${newlySkipped.length === 1 ? "" : "s"} will open.`;
                   }
                   const updatedTotalQs = updated.eligibleChecks.reduce(
                     (sum, sc) => sum + sc.questions.length,
@@ -959,7 +955,7 @@ export async function openQuizModal(domainId, { focusSkillId = null } = {}) {
         return;
       }
 
-      // Step 3: Instant Shine Results + Explanations + Inline Guide PIN Confirm
+      // Step 3: Results + Explanations + Inline manager PIN confirm
       const results = eligibleChecks.map((sc) => {
         const sk = getSkillById(sc.skill_id);
         return {
@@ -971,22 +967,21 @@ export async function openQuizModal(domainId, { focusSkillId = null } = {}) {
 
       const readyCount = results.filter((r) => r.proposed_level >= 2.0).length;
       const anyCredit = results.some((r) => r.proposed_level > 0);
-      const totalPreviewXp = results.reduce((sum, r) => sum + xpForLevel(r.proposed_level), 0);
 
-      let heroHeadline = "Fresh trail ahead!";
+      let heroHeadline = "Results";
       let heroSub =
-        "Review the quick explanations below, explore the Learn & Practice guides, and try again anytime.";
+        "Review the explanations below and the resources for each skill. You can retake the check anytime.";
       if (readyCount > 0) {
         heroHeadline =
           results.length === 1
-            ? `Pre-Flight Ready for Level 2.0! (+${xpForLevel(2.0)} XP)`
-            : `Nice work! Pre-Flight Ready on ${readyCount} of ${results.length} skill${results.length === 1 ? "" : "s"}!`;
+            ? "Foundations (2.0) demonstrated"
+            : `Foundations (2.0) demonstrated on ${readyCount} of ${results.length} skills`;
         heroSub =
-          "Have your Guide confirm now with their PIN for instant XP & branch unlocks, or send it to their review queue.";
+          "Ask your manager to confirm now with their PIN, or send it to their review queue.";
       } else if (anyCredit) {
-        heroHeadline = `Great foundation! (+${totalPreviewXp} XP ready to confirm)`;
+        heroHeadline = "A solid start";
         heroSub =
-          "Check the 1-sentence tips below, then confirm with a Guide or try again anytime to push for 2.0.";
+          "Review the tips below, then confirm with your manager or retake the check to reach 2.0.";
       }
 
       body.appendChild(
@@ -998,13 +993,12 @@ export async function openQuizModal(domainId, { focusSkillId = null } = {}) {
 
       results.forEach((r) => {
         const skillName = (r.skill && r.skill.name) || r.skillCheck.skill_id;
-        const xpVal = xpForLevel(r.proposed_level);
         const tierLabel = getShineTierLabel(r.proposed_level);
-        const headlineText = `${r.score} — ${tierLabel}${xpVal > 0 ? ` (+${xpVal} XP)` : ""}`;
+        const headlineText = `${r.score} \u2014 ${tierLabel}`;
 
         const explanationItems = r.items.map((item, idx) => {
           const statusBadge = item.isCorrect
-            ? el("span", { class: "badge success", text: "✓ Got It" })
+            ? el("span", { class: "badge success", text: "\u2713 Correct" })
             : item.isUnsure
               ? el("span", { class: "badge info", text: "Unsure" })
               : el("span", { class: "badge warning", text: "Review" });
@@ -1014,7 +1008,7 @@ export async function openQuizModal(domainId, { focusSkillId = null } = {}) {
               statusBadge,
               el("span", { class: "eyebrow", text: `Q${idx + 1}` }),
               item.criticalSafetyMissed
-                ? el("span", { class: "badge warning", text: "Safety Rule" })
+                ? el("span", { class: "badge warning", text: "Critical" })
                 : null,
             ]),
             el("strong", { text: item.question.prompt }),
@@ -1048,7 +1042,7 @@ export async function openQuizModal(domainId, { focusSkillId = null } = {}) {
           },
           [
             el("summary", {
-              text: `Question Explanations (${r.correct}/${r.total} correct)`,
+              text: `Explanations (${r.correct}/${r.total} correct)`,
             }),
             el("div", { class: "quiz-explanation-list" }, explanationItems),
           ]
@@ -1065,7 +1059,6 @@ export async function openQuizModal(domainId, { focusSkillId = null } = {}) {
                 class: `badge${r.proposed_level >= 2.0 ? " accent" : ""} tabular`,
                 text: `Level ${formatLevel(r.proposed_level)}`,
               }),
-              xpVal > 0 ? el("span", { class: "badge success tabular", text: `+${xpVal} XP` }) : null,
             ]),
           ]),
         ];
@@ -1073,10 +1066,10 @@ export async function openQuizModal(domainId, { focusSkillId = null } = {}) {
         if (r.safety_review_required) {
           cardChildren.push(
             el("div", { class: "callout-banner warning" }, [
-              el("strong", { text: "Safety Review Recommended" }),
+              el("strong", { text: "Review recommended" }),
               el("span", {
                 class: "muted-copy",
-                text: "A key life-safety question was missed or marked unsure, so this skill is capped at Level 1.0 until you and a Guide briefly talk through that safety rule together.",
+                text: "A critical-risk question was missed or marked unsure, so this skill is capped at 1.0 until you talk it through with your manager.",
               }),
             ])
           );
@@ -1153,7 +1146,7 @@ export async function openQuizModal(domainId, { focusSkillId = null } = {}) {
           ? el("button", {
               type: "button",
               class: "metro-btn",
-              text: "Submit for Guide Review",
+              text: "Submit for manager review",
               onClick: async (evt) => {
                 const btn = evt.currentTarget;
                 if (btn.disabled) return;
@@ -1269,7 +1262,7 @@ export async function openQuizModal(domainId, { focusSkillId = null } = {}) {
           text:
             visibleQuestions.length < questions.length
               ? "Start with the foundation skills — reaching 2.0 on a foundation unlocks connected follow-up skills below."
-              : "See which Level 2.0 foundations you already know (Level Checks cap at Level 2.0; Level 3.0+ is earned through live practice).",
+              : "See which 2.0 foundations you already know. Knowledge checks cap at 2.0; 3.0 and above are demonstrated in real work.",
         })
       );
 
@@ -1344,16 +1337,16 @@ export async function openQuizModal(domainId, { focusSkillId = null } = {}) {
     if (latestSub && latestSub.status === "pending") {
       body.appendChild(
         el("div", { class: "banner-info" }, [
-          el("strong", { text: "Pending Guide Review" }),
+          el("strong", { text: "Awaiting manager review" }),
           el("span", {
-            text: " — Your latest Level Check is loaded below (capped at 2.0). Adjust any level to update it, or try again anytime.",
+            text: " \u2014 Your latest knowledge check is loaded below (capped at 2.0). Adjust any level to update it, or retake it anytime.",
           }),
         ])
       );
     } else if (latestSub && latestSub.status === "reviewed") {
       body.appendChild(
         el("div", { class: "banner-info" }, [
-          el("strong", { text: "Previous Level Check Loaded" }),
+          el("strong", { text: "Previous knowledge check loaded" }),
           el("span", {
             text: " — Your last check was confirmed. Adjust any levels up to 2.0 or start fresh anytime.",
           }),
@@ -1363,7 +1356,7 @@ export async function openQuizModal(domainId, { focusSkillId = null } = {}) {
       body.appendChild(
         el("p", {
           class: "muted-copy",
-          text: "Review your starting levels (max 2.0) before sending to a Guide or confirming with a Guide PIN.",
+          text: "Review your starting levels (max 2.0) before sending to a manager or confirming with a manager PIN.",
         })
       );
     }
@@ -1449,7 +1442,7 @@ export async function openQuizModal(domainId, { focusSkillId = null } = {}) {
           type: "button",
           class: "metro-btn",
           disabled: proposals.length === 0,
-          text: latestSub && latestSub.status === "pending" ? "Update for Guide Review" : "Submit for Guide Review",
+          text: latestSub && latestSub.status === "pending" ? "Update for manager review" : "Submit for manager review",
           onClick: async (evt) => {
             const btn = evt.currentTarget;
             if (btn.disabled) return;

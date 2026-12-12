@@ -1,28 +1,28 @@
 /**
- * LifeCurriculum — Application Orchestrator & Bootstrap
+ * WorkCurriculum — Application Orchestrator & Bootstrap
  */
 
 import {
   THEME_CACHE_KEY,
   applyThemeAndAccent,
   discoverAndLoadThemes,
-} from "./theme-engine.js?v=41";
-import { createSkillTree } from "./tree.js?v=41";
-import { setCustomIcons } from "./badges.js?v=41";
-import { renderGuideHub } from "./js/guide/guide-hub.js?v=41";
-import { apiFetch, setSessionExpiredHandler } from "./js/api.js?v=41";
-import { renderLoginView, renderSetupView } from "./js/auth-views.js?v=41";
+} from "./theme-engine.js?v=42";
+import { createSkillTree } from "./tree.js?v=42";
+import { setCustomIcons } from "./badges.js?v=42";
+import { renderGuideHub } from "./js/guide/guide-hub.js?v=42";
+import { apiFetch, setSessionExpiredHandler } from "./js/api.js?v=42";
+import { renderLoginView, renderSetupView } from "./js/auth-views.js?v=42";
 import {
   acknowledgeCelebrations,
   renderHomeView,
   toggleActiveSkill,
-} from "./js/home-view.js?v=41";
-import { openDomainModal, openSkillModal } from "./js/modals.js?v=41";
-import { openQuizModal } from "./js/quiz-modal.js?v=41";
+} from "./js/home-view.js?v=42";
+import { openDomainModal, openSkillModal } from "./js/modals.js?v=42";
+import { openQuizModal } from "./js/quiz-modal.js?v=42";
 import {
   closeSettingsFlyout,
   openSettingsFlyout,
-} from "./js/settings-flyout.js?v=41";
+} from "./js/settings-flyout.js?v=42";
 import {
   appState,
   isViewingOwnLearnerState,
@@ -30,16 +30,17 @@ import {
   registerSessionResetHook,
   resetSessionState,
   syncThemeFromUser,
-} from "./js/state.js?v=41";
-import { maybeLaunchFirstTimeTour } from "./js/tour-and-help.js?v=41";
+} from "./js/state.js?v=42";
+import { maybeLaunchFirstTimeTour } from "./js/tour-and-help.js?v=42";
 import {
+  buildViewingBanner,
   clear,
   closeModal,
   el,
   modalStack,
   openDialogModal,
   showToast,
-} from "./js/ui-kit.js?v=41";
+} from "./js/ui-kit.js?v=42";
 
 // ============================================================================
 // Learner State & Tree Lifecycle
@@ -164,7 +165,7 @@ function openManageTreesDialog() {
     appState.user.role === "admin" &&
     appState.inspectingLearnerId !== null &&
     Number(appState.inspectingLearnerId) !== Number(appState.user.id);
-  const learnerName = (state && state.learner && state.learner.name) || "Learner";
+  const learnerName = (state && state.learner && state.learner.name) || "this person";
   const visibleInit = allTreesInit.filter((t) => t.visible !== false);
 
   openDialogModal({
@@ -172,7 +173,7 @@ function openManageTreesDialog() {
       ? `Managing ${learnerName}'s Skill Trees`
       : visibleInit.length <= 1
         ? "Explore Skill Trees"
-        : "Manage Skill Trees",
+        : "Manage skill trees",
     title: "Skill Trees",
     renderBody: (body) => {
       let busyTreeId = null;
@@ -189,8 +190,8 @@ function openManageTreesDialog() {
           el("p", {
             class: "muted-copy tree-library-lead",
             text: isInspectingOther
-              ? `Choose which skill trees appear for ${learnerName}. Removing a tree only hides its tab — all earned progress, XP, and badges stay saved.`
-              : "Choose which skill trees appear on your Skill Tree bar and Home progress. Removing a tree only hides its tab — all earned progress, XP, and badges stay saved.",
+              ? `Choose which skill trees appear for ${learnerName}. Removing a tree only hides its tab. All earned progress and badges stay saved.`
+              : "Choose which skill trees appear on your Skill Tree bar and Home progress. Removing a tree only hides its tab. All earned progress and badges stay saved.",
           })
         );
 
@@ -253,7 +254,7 @@ function openManageTreesDialog() {
                       (res && Array.isArray(res.visible_tree_ids) && res.visible_tree_ids[0]) || null;
                     appState.activeTreeId = nextVis;
                   }
-                  showToast(`Removed ${tree.name} — all progress is saved.`);
+                  showToast(`Removed ${tree.name}. All progress is saved.`);
                 }
                 if (appState.view === "tree") {
                   renderTreeView({ resetView: true });
@@ -393,42 +394,10 @@ function renderTreeView(opts = {}) {
 
   if (isInspectingOther) {
     banner.hidden = false;
-    const select = el("select", {
-      class: "metro-select",
-      style: { width: "auto", minWidth: "180px" },
-      "aria-label": "Inspect learner",
-      onChange: async (evt) => {
-        appState.inspectingLearnerId = Number(evt.target.value);
-        await refreshLearnerState();
-        renderTreeView();
-      },
-    });
-    const activeAdminUsers = (appState.adminUsers || []).filter((u) => !u.archived_at);
-    const users = activeAdminUsers.length
-      ? activeAdminUsers
-      : state && state.learner
-        ? [state.learner]
-        : [];
-    users.forEach((u) => {
-      const opt = el("option", { value: u.id, text: `${u.name} (${u.role === "admin" ? "Guide" : "Learner"})` });
-      if (state && state.learner && Number(u.id) === Number(state.learner.id)) {
-        opt.selected = true;
-      }
-      select.appendChild(opt);
-    });
-
     banner.appendChild(
-      el("div", { class: "chip-list", style: { alignItems: "center" } }, [
-        el("span", { class: "badge accent", text: "Inspecting Tree" }),
-        select,
-      ])
-    );
-    banner.appendChild(
-      el("button", {
-        type: "button",
-        class: "metro-btn sm",
-        text: "← Back to Administration",
-        onClick: () => navigateTo("admin"),
+      buildViewingBanner({
+        name: (state && state.learner && state.learner.name) || "team member",
+        onBack: () => navigateTo("admin"),
       })
     );
   } else {
@@ -445,12 +414,12 @@ function renderTreeView(opts = {}) {
     const isAdmin = appState.user && appState.user.role === "admin";
     mount.appendChild(
       el("div", { class: "metro-slot tree-empty-state" }, [
-        el("h3", { class: "slot-title", text: "No Active Curriculum Packs" }),
+        el("h3", { class: "slot-title", text: "No active curriculum packs" }),
         el("p", {
           class: "muted-copy",
           text: isAdmin
-            ? "Enable an installed pack or install one from GitHub in Administration → Curriculum & Sync."
-            : "No curriculum packs are enabled right now. Ask a Guide to enable or install a pack.",
+            ? "Enable an installed pack or install one from GitHub in Team → Curriculum & Sync."
+            : "No curriculum packs are enabled right now. Ask an Org Admin to enable or install a pack.",
         }),
         isAdmin
           ? el("button", {
@@ -520,6 +489,11 @@ function navIcon(name) {
     add("circle", { cx: "12", cy: "12", r: "9" });
     add("path", { d: "M3 12h18" });
     add("path", { d: "M12 3a14.5 14.5 0 0 0 0 18 14.5 14.5 0 0 0 0-18" });
+  } else if (name === "team") {
+    add("circle", { cx: "9", cy: "8", r: "3.2" });
+    add("path", { d: "M3 20v-1a5 5 0 0 1 5-5h2a5 5 0 0 1 5 5v1" });
+    add("path", { d: "M16 4.6a3.2 3.2 0 0 1 0 6.2" });
+    add("path", { d: "M18 14.4a5 5 0 0 1 3 4.6v1" });
   } else if (name === "gear") {
     add("circle", { cx: "12", cy: "12", r: "3" });
     add("path", {
@@ -542,6 +516,15 @@ function headerIconBtn({ icon, label, active = false, onClick }) {
   return btn;
 }
 
+// While viewing a report's Home or Skill Tree, header navigation stays on that
+// person until "← Team" is used. Other views never carry an inspection target.
+function currentInspectTarget() {
+  if (appState.view !== "home" && appState.view !== "tree") return null;
+  if (appState.inspectingLearnerId === null || appState.inspectingLearnerId === undefined) return null;
+  if (appState.user && Number(appState.inspectingLearnerId) === Number(appState.user.id)) return null;
+  return appState.inspectingLearnerId;
+}
+
 function renderHeader() {
   const nav = document.getElementById("headerNav");
   const ctx = document.getElementById("headerContext");
@@ -558,34 +541,35 @@ function renderHeader() {
   nav.hidden = false;
   ctx.hidden = false;
   if (logoutBtn) logoutBtn.hidden = false;
-  ctx.textContent = `${appState.user.name} · ${appState.user.role === "admin" ? "Guide" : "Learner"}`;
+  clear(ctx);
+  ctx.appendChild(document.createTextNode(appState.user.name));
+  if (appState.user.role === "admin") {
+    ctx.appendChild(el("span", { class: "badge subtle header-role-chip", text: "Org Admin" }));
+  }
 
-  const isOwnTree =
-    appState.view === "tree" &&
-    (appState.inspectingLearnerId === null ||
-      Number(appState.inspectingLearnerId) === Number(appState.user.id));
+  const inspectTarget = currentInspectTarget();
 
   nav.appendChild(
     headerIconBtn({
       icon: "home",
       label: "Home",
       active: appState.view === "home",
-      onClick: () => navigateTo("home"),
+      onClick: () => navigateTo("home", { learnerId: inspectTarget }),
     })
   );
   nav.appendChild(
     headerIconBtn({
       icon: "globe",
       label: "Skill Tree",
-      active: isOwnTree,
-      onClick: () => openTreeView(null),
+      active: appState.view === "tree",
+      onClick: () => openTreeView(inspectTarget),
     })
   );
   if (appState.user.role === "admin") {
     nav.appendChild(
       headerIconBtn({
-        icon: "gear",
-        label: "Administration",
+        icon: "team",
+        label: "Team",
         active: appState.view === "admin",
         onClick: () => navigateTo("admin"),
       })
@@ -613,7 +597,7 @@ function showSection(viewName) {
 
 let navSeq = 0;
 
-async function navigateTo(viewName) {
+async function navigateTo(viewName, opts = {}) {
   const reqId = ++navSeq;
   if (viewName !== "tree") {
     destroyTreeIfMounted();
@@ -625,7 +609,13 @@ async function navigateTo(viewName) {
     showSection("login");
     renderLoginView();
   } else if (viewName === "home") {
-    appState.inspectingLearnerId = null;
+    if (opts && Object.prototype.hasOwnProperty.call(opts, "learnerId")) {
+      const target = opts.learnerId;
+      appState.inspectingLearnerId =
+        target === null || target === undefined || Number(target) === Number(appState.user?.id)
+          ? null
+          : Number(target);
+    }
     showSection("home");
     try {
       await refreshLearnerState();
@@ -633,7 +623,7 @@ async function navigateTo(viewName) {
       renderHomeView();
     } catch (err) {
       if (reqId !== navSeq || err.sessionExpired) return;
-      showToast(err.message || "Could not load your home view.", "error");
+      showToast(err.message || "Could not load Home.", "error");
       const homeEl = document.getElementById("homeView");
       if (homeEl) {
         clear(homeEl);
@@ -641,13 +631,14 @@ async function navigateTo(viewName) {
           el("div", { class: "metro-slot" }, [
             el("p", {
               class: "form-error",
-              text: err.message || "Could not load your progress right now.",
+              text: err.message || "Could not load progress right now.",
             }),
           ])
         );
       }
     }
   } else if (viewName === "admin") {
+    appState.inspectingLearnerId = null;
     showSection("admin");
     await renderGuideHub();
   }
@@ -689,7 +680,7 @@ async function routeAfterAuth(authRes) {
   const user = authRes.user || appState.user;
   if (!user) return navigateTo("login");
 
-  // Uniform landing for all users (Guides and Learners): Home if active skills > 0, else Skill Tree
+  // Uniform landing for all users: Home if active skills > 0, else Skill Tree
   const defaultView = authRes.default_view;
   const activeCount = Number(authRes.active_skill_count || 0);
   if (defaultView === "home" || activeCount > 0) {
@@ -720,7 +711,7 @@ registerAppHooks({
 
 setSessionExpiredHandler(async () => {
   resetSessionState();
-  showToast("Session expired — please sign in again.", "error");
+  showToast("Session expired. Please sign in again.", "error");
   try {
     const status = await apiFetch("/api/auth/bootstrap-status");
     if (status && status.custom_icons) setCustomIcons(status.custom_icons);
@@ -809,7 +800,7 @@ async function connectAndRoute() {
         el("button", {
           type: "button",
           class: "metro-btn accent sm",
-          text: "Retry Connection",
+          text: "Retry connection",
           onClick: async (evt) => {
             const btn = evt.currentTarget;
             btn.disabled = true;

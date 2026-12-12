@@ -1,8 +1,8 @@
 /**
- * LifeCurriculum — DOM Primitives, Modals, Confirmation Dialogs & PIN Pad
+ * WorkCurriculum — DOM Primitives, Modals, Confirmation Dialogs & PIN Pad (PIN pad retired in M2)
  */
 
-import { appState, registerSessionResetHook } from "./state.js?v=41";
+import { appState, registerSessionResetHook } from "./state.js?v=42";
 
 const FOCUSABLE_SELECTOR =
   'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
@@ -379,21 +379,61 @@ export function createPinPad({ submitLabel = "Unlock", autoSubmit = false, onSub
 }
 
 // ============================================================================
-// Collapsible Guide Helper: Calm 3.0 Check
+// Slim "Viewing {Name} · ← Team" banner (Home + Skill Tree when viewing a report)
+// ============================================================================
+
+export function buildViewingBanner({ name, onBack }) {
+  return el("div", { class: "inspect-banner-row" }, [
+    el("span", { class: "inspect-banner-label" }, [
+      "Viewing ",
+      el("strong", { text: name }),
+    ]),
+    el("span", { class: "inspect-banner-sep", "aria-hidden": "true", text: "\u00b7" }),
+    el("button", {
+      type: "button",
+      class: "metro-btn subtle sm",
+      text: "\u2190 Team",
+      onClick: onBack,
+    }),
+  ]);
+}
+
+// ============================================================================
+// Equal-size icon action button (glyph + accessible tooltip)
+// ============================================================================
+
+export function iconActionButton({ glyph, label, onClick, active = false, disabled = false }) {
+  return el(
+    "button",
+    {
+      type: "button",
+      class: `icon-action-btn${active ? " active" : ""}`,
+      title: label,
+      "aria-label": label,
+      "aria-pressed": active ? "true" : undefined,
+      disabled,
+      onClick,
+    },
+    [el("span", { class: "icon-glyph", "aria-hidden": "true", text: glyph })]
+  );
+}
+
+// ============================================================================
+// Collapsible Manager Helper: Calm 3.0 Check
 // ============================================================================
 
 export function buildCalmCheckTip() {
   return el("details", { class: "calm-check-tip" }, [
-    el("summary", { text: "Guide Tip: How to run a calm 3.0 check" }),
+    el("summary", { text: "Manager tip: how to run a calm 3.0 check" }),
     el("ul", { class: "calm-check-list" }, [
       el("li", {
-        text: "Observe quietly without interrupting — self-chosen checklists and reference tools are welcome.",
+        text: "Observe without interrupting. Self-chosen checklists and reference tools are fine.",
       }),
       el("li", {
-        text: "Step in only for safety. If coaching was needed, log 2.5 and celebrate what already went smoothly.",
+        text: "Step in only for critical risk. If coaching was needed, record 2.5 and name what already went well.",
       }),
       el("li", {
-        text: "Debrief together: “What felt solid? What would you tweak next time?” — 3.0 is the Badge Target, not a school grade.",
+        text: "Debrief together: what felt solid, and what to change next time. 3.0 is a proficiency level, not a grade.",
       }),
     ]),
   ]);

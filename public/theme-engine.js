@@ -1,12 +1,12 @@
 /**
- * LifeCurriculum — Modern Field Atlas Theme Engine & WCAG Contrast Contract
+ * WorkCurriculum — Modern Field Atlas Theme Engine & WCAG Contrast Contract
  * Single cohesive visual system:
  *   - Light Mode: Field Atlas / Cartographic Roadmap
  *   - Dark Mode:  Night Observatory / Star Chart
- *   - Curated per-learner explorer accents + invariant semantic status colors
+ *   - Curated personal accent hues + invariant semantic status colors
  */
 
-export const ASSET_VERSION = "41";
+export const ASSET_VERSION = "42";
 export const THEME_CACHE_KEY = "lifecurriculum_active_theme_cache_v1";
 export const CANONICAL_THEME_ID = "atlas";
 export const DEFAULT_ACCENT_HEX = "#1F8A88";

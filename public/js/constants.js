@@ -1,51 +1,64 @@
 /**
- * LifeCurriculum — Shared Scale, XP, Resource & Skill-Check Constants/Helpers
+ * WorkCurriculum — Shared Scale, Resource & Knowledge-Check Constants/Helpers
  */
 
 export const LEVELS_ALL = [0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0];
 export const QUIZ_LEVELS = [0.0, 0.5, 1.0, 1.5, 2.0];
 
-export const SKILL_XP_BY_LEVEL = {
-  "0.0": 0,
-  "0.5": 15,
-  "1.0": 30,
-  "1.5": 50,
-  "2.0": 75,
-  "2.5": 105,
-  "3.0": 150,
-  "3.5": 200,
-  "4.0": 275,
+// Half-step reference tables (plain declarative adult voice). Pack-authored
+// `scale[*].label` stays authoritative; these are skill_type-keyed fallbacks.
+export const HALF_STEP_GUIDE = [
+  ["4.0", "Advanced. Transfers the skill to new situations, improves the system, or coaches others. Unlocks Peer Mentor sign-off up to 3.0."],
+  ["3.5", "Meets all 3.0 criteria and shows partial success on 4.0 criteria."],
+  ["3.0", "Proficient. Meets all 3.0 criteria independently, with no major errors or omissions. Self-chosen checklists and tools are fine."],
+  ["2.5", "Meets all 2.0 criteria and part of 3.0. Needs occasional prompting, or a major error needs safe re-practice before 3.0."],
+  ["2.0", "Foundations. Meets all 2.0 criteria independently: the key rules and basics."],
+  ["1.5", "Meets some, but not all, 2.0 criteria independently."],
+  ["1.0", "With coaching, succeeds on 2.0 foundations or completes 3.0 steps with step-by-step guidance."],
+  ["0.5", "With coaching, recognizes or completes some 2.0 basics."],
+  ["0.0", "Not started, or no success yet even with coaching."],
+];
+
+export const HALF_STEP_GUIDE_WORK = [
+  ["4.0", "Advanced. Transfers the work to new contexts, systematizes it, or mentors others."],
+  ["3.5", "Entrusted on this class of work, with partial success on 4.0 criteria."],
+  ["3.0", "Entrusted. Does the real work end-to-end independently."],
+  ["2.5", "Doing the work with review. Building toward solo entrustment."],
+  ["2.0", "Foundations. Cleared for supervised work."],
+  ["1.5", "Meets some, but not all, 2.0 criteria independently."],
+  ["1.0", "With direct pairing, completes the steps."],
+  ["0.5", "With direct pairing, recognizes or completes some basics."],
+  ["0.0", "Not started, or no success yet even with direct pairing."],
+];
+
+export function halfStepGuideFor(skillType) {
+  return skillType === "work_activity" ? HALF_STEP_GUIDE_WORK : HALF_STEP_GUIDE;
+}
+
+// Fallback tier labels, used only when a pack tier has no `label`.
+export const TIER_FALLBACK_LABELS = {
+  capability: { "2.0": "Foundations", "3.0": "Proficient", "4.0": "Advanced" },
+  habit: { "2.0": "Foundations", "3.0": "Proficient", "4.0": "Advanced" },
+  work_activity: { "2.0": "Foundations", "3.0": "Entrusted", "4.0": "Advanced" },
 };
 
-export const HALF_STEP_GUIDE = [
-  ["4.0", "Independently meets 4.0 advanced transfer, synthesis, or mentoring criteria (unlocks peer-mentor authority up to 3.0)."],
-  ["3.5", "Independently meets all 3.0 criteria + partial success on 4.0 criteria."],
-  ["3.0", "Independently meets all 3.0 target criteria with no major errors or omissions (self-chosen checklists/tools allowed)."],
-  ["2.5", "Independently meets all 2.0 criteria + partial success on 3.0 (some 3.0 bullets met, minor prompting, or a safety/major error requiring safe re-practice before 3.0)."],
-  ["2.0", "Independently meets all 2.0 foundational criteria (Pre-Flight Ready)."],
-  ["1.5", "Independently meets some (not all) 2.0 criteria."],
-  ["1.0", "With coaching, succeeds on 2.0 foundations and/or completes 3.0 steps with step-by-step guidance."],
-  ["0.5", "With coaching, recognizes or completes some 2.0 basics (building initial vocabulary/rules)."],
-  ["0.0", "Not started yet, or no success yet even with coaching."],
-];
+export function tierFallbackLabel(skillType, key) {
+  const map = TIER_FALLBACK_LABELS[skillType] || TIER_FALLBACK_LABELS.capability;
+  return map[key] || "";
+}
 
-export const HALF_STEP_GUIDE_LEARNER = [
-  ["4.0", "Bonus Mastery & Mentor — go deeper, handle a real twist, or coach someone else (unlocks Peer Mentor sign-offs up to 3.0)."],
-  ["3.5", "You earned your 3.0 Badge and started tackling 4.0 bonus challenges."],
-  ["3.0", "Badge Target — you can do this on your own with no major mistakes (checklists and tools welcome!)."],
-  ["2.5", "Solid 2.0 basics plus parts of 3.0 — almost ready for your badge!"],
-  ["2.0", "Foundations Ready — you know the key rules and basics on your own (unlocks your badge outline)."],
-  ["1.5", "You can do some of the 2.0 basics on your own."],
-  ["1.0", "With coaching from a Guide or Mentor, you can work through the steps."],
-  ["0.5", "Just getting started — learning the basic ideas and rules with help."],
-  ["0.0", "Not started yet — ready whenever you are!"],
-];
+export const SKILL_TYPE_CHIP_LABELS = {
+  habit: "Habit experiment",
+  work_activity: "Applied work",
+};
 
 export const RESOURCE_MODALITY_LABELS = {
   book: "Book",
   video: "Video",
   guide: "Guide",
   interactive: "Interactive",
+  runbook: "Runbook",
+  sandbox: "Sandbox",
 };
 
 export function formatLevel(val) {
@@ -73,11 +86,6 @@ export function clampQuizLevel(val) {
   return Math.round(clamped * 2) / 2;
 }
 
-export function xpForLevel(level) {
-  const key = formatLevel(level);
-  return SKILL_XP_BY_LEVEL[key] || 0;
-}
-
 export function isSafeHttpsUrl(rawUrl) {
   if (typeof rawUrl !== "string") return false;
   const trimmed = rawUrl.trim();
@@ -95,15 +103,6 @@ export function formatModalityLabel(type) {
   return RESOURCE_MODALITY_LABELS[key] || "Resource";
 }
 
-export function formatAgeBand(band) {
-  if (!band) return "";
-  const str = String(band).trim();
-  if (str === "all-ages") return "All ages";
-  if (str === "8-12") return "Ages 8–12";
-  if (str === "12-18") return "Ages 12–18";
-  return str;
-}
-
 export function formatCoversLevels(levels) {
   if (!Array.isArray(levels) || levels.length === 0) return "";
   const cleaned = levels
@@ -111,7 +110,7 @@ export function formatCoversLevels(levels) {
     .filter(Boolean)
     .sort((a, b) => Number(a) - Number(b));
   if (cleaned.length === 0) return "";
-  if (cleaned.length === 1) return `Level ${cleaned[0]}`;
+  if (cleaned.length === 1) return cleaned[0];
   const isContiguous =
     (cleaned.length === 2 && Number(cleaned[1]) - Number(cleaned[0]) <= 1.0) ||
     (cleaned.length === 3 && cleaned[0] === "2.0" && cleaned[1] === "3.0" && cleaned[2] === "4.0");

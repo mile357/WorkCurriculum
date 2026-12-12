@@ -1,9 +1,9 @@
 /**
- * LifeCurriculum — Guide Hub: Person & PIN Dialog Helpers
+ * WorkCurriculum — Team: Person & PIN Dialog Helpers
  */
 
-import { apiFetch } from "../api.js?v=41";
-import { confirmActionDialog, el, openDialogModal, showToast } from "../ui-kit.js?v=41";
+import { apiFetch } from "../api.js?v=42";
+import { confirmActionDialog, el, openDialogModal, showToast } from "../ui-kit.js?v=42";
 
 export function confirmDeletePerson(user, onDeleted) {
   confirmActionDialog({
@@ -37,8 +37,8 @@ export function openPersonDialog(user, onSaved) {
     autocomplete: "off",
   });
   const roleSelect = el("select", { id: "personRoleSelect", class: "metro-select" }, [
-    el("option", { value: "learner", text: "Learner" }),
-    el("option", { value: "admin", text: "Guide (Full Access)" }),
+    el("option", { value: "learner", text: "Team member" }),
+    el("option", { value: "admin", text: "Org Admin (full access)" }),
   ]);
   if (user && user.role) roleSelect.value = user.role;
 

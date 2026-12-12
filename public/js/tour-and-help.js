@@ -1,13 +1,13 @@
 /**
- * LifeCurriculum — First-Time Use Tour & Comprehensive Help Modal
+ * WorkCurriculum — First-Time Use Tour & Comprehensive Help Modal
  *
  * Self-contained ES module:
  * - Auto-launches a crisp 4–5 step tour once per signed-in user (tracked in localStorage).
  * - Exposes manual launchers for both Quick Tour and Comprehensive Help from Settings (•••).
  */
 
-import { appState } from "./state.js?v=41";
-import { clear, el, modalStack, openDialogModal } from "./ui-kit.js?v=41";
+import { appState } from "./state.js?v=42";
+import { clear, el, modalStack, openDialogModal } from "./ui-kit.js?v=42";
 
 const TOUR_STORAGE_PREFIX = "lc_tour_seen_v1_";
 
@@ -36,61 +36,61 @@ export function markTourSeen(user) {
   }
 }
 
-function buildTourSteps(isGuide) {
+function buildTourSteps(isManager) {
   const steps = [
     {
-      eyebrow: "Welcome to LifeCurriculum",
-      title: "Three Rings & Your Frontier Horizon",
-      lead: "Your skill map grows outward in three rings — from everyday foundations to practical independence and advanced mastery.",
+      eyebrow: "Welcome to WorkCurriculum",
+      title: "Rings and your frontier",
+      lead: "Your skill map grows outward in rings, from core foundations to applied and advanced work.",
       bullets: [
-        isGuide
-          ? "All navigation lives in the top-right bar: Home (house), Skill Tree (globe), Administration (gear), Switch User (exit door), and Settings / Help (•••)."
-          : "All navigation lives in the top-right bar: Home (house), Skill Tree (globe), Switch User (exit door), and Settings / Help (•••).",
-        "Start in Ring 1: pick any approachable skill and pin it to your Home Focus.",
-        "Frontier mode keeps the map calm by showing what you can work on now plus the next portals ahead — toggle Full Atlas anytime in the map HUD.",
+        isManager
+          ? "Navigation sits in the top-right bar: Home (house), Skill Tree (globe), Team (people), Sign out (exit door), and Settings / Help (\u2022\u2022\u2022)."
+          : "Navigation sits in the top-right bar: Home (house), Skill Tree (globe), Sign out (exit door), and Settings / Help (\u2022\u2022\u2022).",
+        "Start in Ring 1: pick a skill that matters to your work now and set it as a Focus.",
+        "Frontier mode keeps the map calm by showing what you can work on now plus the next domains ahead. Switch to the full map anytime from the map controls.",
       ],
     },
     {
-      eyebrow: "Mastery Scale",
-      title: "The 0.0–4.0 Scale (3.0 Is the Goal)",
-      lead: "LifeCurriculum tracks real-world capability — not school letter grades.",
+      eyebrow: "Proficiency scale",
+      title: "The 0.0\u20134.0 scale",
+      lead: "WorkCurriculum records what you can do on your own. It is not a grade and not a performance rating.",
       bullets: [
-        "2.0 (Basics): You understand core safety, vocabulary, and steps with light guidance.",
-        "3.0 (Badge Target): You can do the skill independently and reliably. 3.0 earns the badge — it is NOT a B grade!",
-        "4.0 (Optional Mentor): Deep transfer, teaching others, and earning Peer Mentor co-sign authority.",
+        "Foundations (2.0): you know the core concepts, rules, and steps, and can apply them with light guidance.",
+        "Proficient (3.0): you do the skill independently and reliably. This is the target for every skill.",
+        "Advanced (4.0): optional. You transfer the skill to new situations or teach it, and become a Peer Mentor for it.",
       ],
     },
     {
-      eyebrow: "Two Ways to Level Up",
-      title: "Solo Level Checks vs. Calm In-Person Sign-Off",
-      lead: "Quick self-checks find your starting point; real-world demonstrations earn your badges.",
+      eyebrow: "Two ways to record progress",
+      title: "Knowledge checks and sign-off",
+      lead: "A knowledge check finds your starting point. A sign-off records what you have demonstrated.",
       bullets: [
-        "Solo 90-Second Level Checks: Optional domain quizzes that suggest starting placement up to 2.0.",
-        "In-Person Sign-Off: Show a Guide (or a Peer Mentor pair) what you can do in real life to earn 2.0–4.0.",
-        "Every sign-off is saved in a transparent, reversible ledger — progress is never lost.",
+        "Knowledge check: a short optional quiz that can place you up to 2.0. A manager confirms it.",
+        "Sign-off: show a manager (or two Peer Mentors) the skill in real work to record 0.5 to 4.0.",
+        "Every sign-off is saved in a transparent, reversible ledger. Progress is never lost.",
       ],
     },
     {
-      eyebrow: "Daily Rhythm",
-      title: "Home Focus: 2 Domains × 2 Skills",
-      lead: "Focus beats overwhelm. Your Home view keeps your active work small and clear.",
+      eyebrow: "Daily rhythm",
+      title: "Focus: 2 domains \u00d7 2 skills",
+      lead: "A small focus keeps the next step obvious.",
       bullets: [
-        "Pin up to 2 active domains with up to 2 active skills in each (4 active skills max).",
-        "Open any pinned skill to see its 2.0 / 3.0 / 4.0 criteria, practice resources, and printable worksheet.",
-        "Swap pinned skills anytime as you earn badges or shift focus.",
+        "Set up to 2 domains with up to 2 skills in each (4 skills at most) as your Focus.",
+        "Open any focused skill to see its 2.0 / 3.0 / 4.0 criteria, matching resources, and a printable skill sheet.",
+        "Change your focus whenever your priorities change.",
       ],
     },
   ];
 
-  if (isGuide) {
+  if (isManager) {
     steps.push({
-      eyebrow: "For Guides",
-      title: "The 3-Bullet Guide Pledge",
-      lead: "Your calm presence turns skill-building into intrinsic confidence.",
+      eyebrow: "For managers",
+      title: "The Manager Pledge",
+      lead: "How you use this tool decides whether people trust it.",
       bullets: [
-        "Keep checks learner-initiated: let the learner choose when they feel ready to demonstrate.",
-        "Never tie XP or badges to chores, punishments, or privileges — keep mastery clean and motivating.",
-        "When a check is “not yet,” log a warm 2.5, celebrate what went well, and share one specific tip for next time.",
+        ["Keep ownership with the person doing the work.", " Co-design bespoke tracks together, and let team members decide when they are ready to walk through a skill for sign-off."],
+        ["Protect developmental trust \u2014 never weaponize scores.", " Never tie proficiency levels, badges, or skill counts to compensation, performance ratings, rankings, or quotas."],
+        ["Treat 2.5 as normal progress, not a strike.", " When a skill isn't quite at 3.0 yet, record 2.5 calmly, name one specific criterion to focus on next, and agree on how you can support them."],
       ],
     });
   }
@@ -98,13 +98,20 @@ function buildTourSteps(isGuide) {
   return steps;
 }
 
+function renderTourBullet(line) {
+  if (Array.isArray(line)) {
+    return el("li", {}, [el("strong", { text: line[0] }), line[1]]);
+  }
+  return el("li", { text: line });
+}
+
 /**
  * Opens the interactive 4–5 step Quick Tour modal.
  * Marks the tour as seen for the signed-in user when dismissed or completed.
  */
 export function openTourModal({ user = appState.user, manual = false } = {}) {
-  const isGuide = Boolean(user && user.role === "admin");
-  const steps = buildTourSteps(isGuide);
+  const isManager = Boolean(user && user.role === "admin");
+  const steps = buildTourSteps(isManager);
   let stepIdx = 0;
 
   const markIfUser = () => {
@@ -114,7 +121,7 @@ export function openTourModal({ user = appState.user, manual = false } = {}) {
   };
 
   openDialogModal({
-    eyebrow: manual ? "Quick Tour" : "First-Time Tour",
+    eyebrow: manual ? "Quick tour" : "First-time tour",
     title: steps[0].title,
     onClose: markIfUser,
     renderBody: (body, close) => {
@@ -158,7 +165,7 @@ export function openTourModal({ user = appState.user, manual = false } = {}) {
           el(
             "ul",
             { class: "tour-bullet-list" },
-            step.bullets.map((line) => el("li", { text: line }))
+            step.bullets.map(renderTourBullet)
           ),
         ]);
 
@@ -250,21 +257,21 @@ function buildHelpSection(id, heading, children) {
  * Opens the comprehensive, scannable Help documentation modal.
  */
 export function openHelpModal() {
-  const isGuide = Boolean(appState.user && appState.user.role === "admin");
+  const isManager = Boolean(appState.user && appState.user.role === "admin");
 
   openDialogModal({
-    eyebrow: "Reference Guide",
-    title: "LifeCurriculum Help",
+    eyebrow: "Reference",
+    title: "WorkCurriculum help",
     renderBody: (body, close) => {
       const sections = [
-        { id: "help-scale", label: "0.0–4.0 Scale" },
-        { id: "help-rings", label: "Rings & Unlocks" },
-        { id: "help-checks", label: "Checks & Sign-Off" },
+        { id: "help-scale", label: "0.0\u20134.0 scale" },
+        { id: "help-rings", label: "Rings & unlocks" },
+        { id: "help-checks", label: "Checks & sign-off" },
         { id: "help-peers", label: "Peer Mentors" },
-        { id: "help-focus", label: "Home Focus" },
-        { id: "help-guides", label: "Guide Practices" },
-        { id: "help-packs", label: "Backups & Packs" },
-        { id: "help-shortcuts", label: "Shortcuts & Print" },
+        { id: "help-focus", label: "Focus" },
+        { id: "help-managers", label: "For managers" },
+        { id: "help-packs", label: "Backups & packs" },
+        { id: "help-shortcuts", label: "Shortcuts & print" },
       ];
 
       const jumpNav = el(
@@ -284,138 +291,138 @@ export function openHelpModal() {
       );
 
       const content = el("div", { class: "help-doc" }, [
-        buildHelpSection("help-scale", "Philosophy & 0.0–4.0 Mastery Scale", [
+        buildHelpSection("help-scale", "The 0.0\u20134.0 proficiency scale", [
           el("p", {
             class: "help-copy",
-            text: "LifeCurriculum uses a criterion-referenced 0.0–4.0 proficiency scale designed for real-world capability rather than school grades.",
+            text: "WorkCurriculum uses a criterion-referenced 0.0\u20134.0 scale. It records what a person can do independently. It is not a grade and not a performance rating.",
           }),
           el("ul", { class: "help-list" }, [
             el("li", {}, [
-              el("strong", { text: "0.5–1.5 (Exploring): " }),
-              "Getting started, observing, or trying early steps with support.",
+              el("strong", { text: "0.5\u20131.5 (Exploring): " }),
+              "Getting started or working through early steps with support.",
             ]),
             el("li", {}, [
-              el("strong", { text: "2.0 (Basics Ready): " }),
-              "Foundational vocabulary, safety habits, and guided execution. Unlocks downstream prerequisites.",
+              el("strong", { text: "Foundations (2.0): " }),
+              "Core vocabulary, rules, and steps with light guidance. Unlocks downstream prerequisites.",
             ]),
             el("li", {}, [
-              el("strong", { text: "2.5 (Nearly Independent): " }),
-              "Strong attempt that needed light coaching — a warm stepping stone before the badge.",
+              el("strong", { text: "2.5 (Nearly independent): " }),
+              "A strong attempt that needed light coaching. Normal progress toward 3.0.",
             ]),
             el("li", {}, [
-              el("strong", { text: "3.0 (Badge Target — Not a B Grade!): " }),
-              "Independent, reliable mastery. Reaching 3.0 earns the skill badge.",
+              el("strong", { text: "Proficient (3.0): " }),
+              "Independent, reliable performance. This is the target for every skill. (Entrusted for applied-work skills.)",
             ]),
             el("li", {}, [
-              el("strong", { text: "3.5–4.0 (Optional Stretch & Mentor): " }),
-              "Complex transfer, teaching others, and unlocking Peer Mentor co-sign authority at 4.0.",
+              el("strong", { text: "3.5\u20134.0 (Advanced): " }),
+              "Transfer to new situations, systematizing, or teaching others. 4.0 makes you a Peer Mentor for that skill.",
             ]),
           ]),
         ]),
 
-        buildHelpSection("help-rings", "Rings & Unlocks", [
+        buildHelpSection("help-rings", "Rings & unlocks", [
           el("ul", { class: "help-list" }, [
             el("li", {
-              text: "Skills are organized into three concentric rings: Ring 1 (foundations), Ring 2 (applied domains), and Ring 3 (advanced/capstone domains).",
+              text: "Skills are organized into concentric rings, from foundations in Ring 1 to advanced and capstone domains in the outer rings.",
             }),
             el("li", {
-              text: "Frontier Mode focuses on unlocked domains and the next portals ahead. Toggle the Globe button in the map HUD to view the Full Map.",
+              text: "Frontier mode shows unlocked domains and the next ones ahead. Use the globe control on the map to view the full map.",
             }),
             el("li", {
-              text: "Breadth & Prerequisites: Some outer domains unlock when specific prerequisite skills reach 2.0 or 3.0, or when Ring 1 breadth milestones are met.",
+              text: "Prerequisites: some domains unlock when specific skills reach 2.0 or 3.0, or when a pack's breadth milestones are met.",
             }),
             el("li", {
-              text: "Non-destructive Ledger: If an Admin rolls back a prerequisite, downstream progress is safely suspended rather than deleted, and restores automatically once prerequisites are met again.",
+              text: "Non-destructive ledger: if an Org Admin rolls back a prerequisite, downstream progress is suspended rather than deleted, and restores once prerequisites are met again.",
             }),
           ]),
         ]),
 
-        buildHelpSection("help-checks", "Solo Level Checks vs. In-Person Sign-Off", [
+        buildHelpSection("help-checks", "Knowledge checks & sign-off", [
           el("ul", { class: "help-list" }, [
             el("li", {}, [
-              el("strong", { text: "Solo Level Checks (~90 seconds): " }),
-              "Quick, low-stress scenario checks inside a domain. They help estimate where to start and can propose placement up to 2.0 (confirmed by a Guide).",
+              el("strong", { text: "Knowledge check (about 90 seconds): " }),
+              "A short scenario quiz inside a domain. It can propose a starting level up to 2.0, confirmed by a manager. Critical-risk questions cap a skill at 1.0 until you talk it through with your manager.",
             ]),
             el("li", {}, [
-              el("strong", { text: "In-Person Sign-Off: " }),
-              "Real-world demonstration with a Guide (or a Peer Mentor pair). Approvers verify with their 4-digit PIN and record the demonstrated level (0.5–4.0) plus an optional note.",
+              el("strong", { text: "Sign-off: " }),
+              "A manager (or two Peer Mentors) confirms what you demonstrated in real work and records a level from 0.5 to 4.0. Sign-offs carry no notes or attachments.",
             ]),
           ]),
         ]),
 
-        buildHelpSection("help-peers", "Peer Mentor (4.0) Pair Authority", [
+        buildHelpSection("help-peers", "Peer Mentors (4.0)", [
           el("p", {
             class: "help-copy",
-            text: "Learners who earn Level 4.0 in a skill become Peer Mentors for that skill. Two Peer Mentors (a 4.0 pair) can co-sign another learner's demonstration together using both of their PINs — building leadership and community accountability.",
+            text: "Anyone who reaches 4.0 in a skill becomes a Peer Mentor for it. Two Peer Mentors together can sign off another person up to 3.0.",
           }),
         ]),
 
-        buildHelpSection("help-focus", "Home Focus (2×2 Work-in-Progress Limit)", [
+        buildHelpSection("help-focus", "Focus (2\u00d72 limit)", [
           el("p", {
             class: "help-copy",
-            text: "Your Home view intentionally caps active focus at 2 domains × 2 skills per domain (4 active skills total). Keeping work-in-progress small reduces overwhelm and makes the next practice step obvious.",
+            text: "Home keeps your focus to 2 domains with up to 2 skills each (4 skills at most). Keeping work in progress small makes the next step obvious. Use \u2606 Focus on a skill to add it and \u2605 Focused to remove it.",
           }),
         ]),
 
-        buildHelpSection("help-guides", "Guide Best Practices (The Calm 3.0 Check)", [
+        buildHelpSection("help-managers", "For managers", [
           el("ul", { class: "help-list" }, [
             el("li", {
-              text: "Keep checks learner-initiated — wait for the learner to ask when they feel ready.",
+              text: "Let the person choose when they are ready. Walk through the skill together before you record a level.",
             }),
             el("li", {
-              text: "Observe quietly without interrupting; self-chosen checklists and reference notes are welcome.",
+              text: "Observe without interrupting. Self-chosen checklists and reference notes are fine.",
             }),
             el("li", {
-              text: "Step in only for safety. If coaching was needed, log a warm 2.5, celebrate what went smoothly, and give one specific tip for next time.",
+              text: "Step in only for critical risk. If coaching was needed, record 2.5, name what went well, and agree on one specific next step.",
             }),
             el("li", {
-              text: "Never tie XP, badges, or skill levels to chores, punishments, or screen-time privileges.",
+              text: "Never tie proficiency levels, badges, or skill counts to compensation, performance ratings, rankings, or quotas.",
             }),
           ]),
         ]),
 
-        buildHelpSection("help-packs", "Backups & Custom Packs (For Guides)", [
+        buildHelpSection("help-packs", "Backups & curriculum packs", [
           el("ul", { class: "help-list" }, [
             el("li", {}, [
-              el("strong", { text: "One-Click Backup: " }),
-              isGuide
-                ? "In Administration, click “Download Backup (.zip)” in the top toolbar to save a consistent snapshot of the SQLite database and any local custom packs."
-                : "Guides can download a full .zip snapshot of progress and custom packs anytime from Administration.",
+              el("strong", { text: "Backup: " }),
+              isManager
+                ? "In Team, click \u201cDownload backup (.zip)\u201d to save a consistent snapshot of the database and any local custom packs."
+                : "Org Admins can download a full .zip snapshot of progress and custom packs from Team.",
             ]),
             el("li", {}, [
-              el("strong", { text: "Curriculum Packs & Sync: " }),
-              "Enable/disable packs, edit skill wording inline, or install additional packs from public GitHub repositories in Administration → Curriculum & Sync.",
+              el("strong", { text: "Curriculum packs & sync: " }),
+              "Enable or disable packs, edit skill wording inline, or install packs from public GitHub repositories in Team \u2192 Curriculum & Sync.",
             ]),
             el("li", {}, [
-              el("strong", { text: "Custom Ring Titles: " }),
-              "Packs can define custom ring names and horizon labels in pack.json, automatically updating the skill tree pills and orbit labels.",
+              el("strong", { text: "Custom ring titles: " }),
+              "Packs can define ring names and horizon labels in pack.json, which update the skill tree pills and orbit labels.",
             ]),
           ]),
         ]),
 
-        buildHelpSection("help-shortcuts", "Navigation, Keyboard Shortcuts & Printing", [
+        buildHelpSection("help-shortcuts", "Navigation, shortcuts & printing", [
           el("ul", { class: "help-list" }, [
             el("li", {}, [
-              el("strong", { text: "Top-Right Header Bar: " }),
-              isGuide
-                ? "Switch between Home (house), Skill Tree (globe), and Administration (gear), or tap the exit door to Switch User and ••• for appearance, Quick Tour, and Help."
-                : "Switch between Home (house) and Skill Tree (globe), or tap the exit door to Switch User and ••• for appearance, Quick Tour, and Help.",
+              el("strong", { text: "Top-right bar: " }),
+              isManager
+                ? "Switch between Home (house), Skill Tree (globe), and Team (people). Use the exit door to sign out and \u2022\u2022\u2022 for appearance, quick tour, and help."
+                : "Switch between Home (house) and Skill Tree (globe). Use the exit door to sign out and \u2022\u2022\u2022 for appearance, quick tour, and help.",
             ]),
             el("li", {}, [
-              el("strong", { text: "Modals & Flyouts: " }),
-              "Press Escape to close the active dialog or Settings flyout; Tab / Shift+Tab cycles focus safely inside dialogs.",
+              el("strong", { text: "Dialogs & flyouts: " }),
+              "Press Escape to close the active dialog or Settings flyout. Tab and Shift+Tab cycle focus inside dialogs.",
             ]),
             el("li", {}, [
-              el("strong", { text: "PIN Entry: " }),
-              "Type digits 0–9 directly on a keyboard, Backspace to erase, or Enter to submit.",
+              el("strong", { text: "PIN entry: " }),
+              "Type digits 0\u20139 directly, Backspace to erase, or Enter to submit.",
             ]),
             el("li", {}, [
-              el("strong", { text: "Skill Tree: " }),
-              "Drag to pan, scroll or pinch to zoom, click ring pills to focus a ring, or open Search to jump directly to any domain or skill.",
+              el("strong", { text: "Skill tree: " }),
+              "Drag to pan, scroll or pinch to zoom, click ring pills to focus a ring, or press / to search for a domain or skill.",
             ]),
             el("li", {}, [
-              el("strong", { text: "Printable Worksheets: " }),
-              "Open any skill card and click Print Scale to generate a clean, ink-friendly 2.0 / 3.0 / 4.0 reference sheet.",
+              el("strong", { text: "Printing: " }),
+              "Open any skill and use the print icon to generate a clean 2.0 / 3.0 / 4.0 skill sheet for a 1-on-1 or desk-side reference.",
             ]),
           ]),
         ]),
@@ -425,7 +432,7 @@ export function openHelpModal() {
         el("button", {
           type: "button",
           class: "metro-btn subtle",
-          text: "Launch Quick Tour",
+          text: "Launch quick tour",
           onClick: () => {
             close();
             openTourModal({ manual: true });

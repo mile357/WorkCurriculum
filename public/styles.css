@@ -633,7 +633,7 @@ a {
   gap: 10px;
 }
 
-/* Digital Scout Sash — Tall Portrait Learner Cards (2 rows, up to 12 recent badges) */
+/* Sign-in profile tiles (PIN sign-in, retired in M2) */
 .profile-sash-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(198px, 1fr));
@@ -663,7 +663,7 @@ a {
 }
 
 .profile-tile--sash {
-  min-height: 174px;
+  min-height: 72px;
   padding: 13px;
   gap: 12px;
   justify-content: flex-start;
@@ -709,65 +709,6 @@ a {
   align-items: center;
   gap: 6px;
   flex-wrap: wrap;
-}
-
-.profile-sash-more {
-  font-family: var(--font-mono);
-  font-size: 11px;
-  font-weight: 700;
-  color: var(--accent-text);
-  padding: 1px 6px;
-  border-radius: var(--radius-pill);
-  background: color-mix(in srgb, var(--accent) 14%, transparent);
-}
-
-.profile-sash-body {
-  width: 100%;
-  flex: 1 1 auto;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 10px 8px;
-  border-radius: 8px;
-  background: color-mix(in srgb, var(--bg-canvas) 45%, var(--bg-surface));
-  border: 1px dashed color-mix(in srgb, var(--border-strong) 75%, transparent);
-}
-
-[data-theme="light"] .profile-sash-body {
-  background: color-mix(in srgb, var(--bg-canvas) 62%, #fffdf8);
-}
-
-.profile-sash-rack {
-  width: 100%;
-  display: grid;
-  grid-template-columns: repeat(6, 28px);
-  grid-auto-rows: 28px;
-  gap: 5px;
-  justify-content: center;
-  align-content: center;
-  min-height: 61px;
-}
-
-.profile-sash-rack--empty {
-  min-height: 61px;
-  position: relative;
-}
-
-.profile-sash-rack--empty::after {
-  content: "";
-  position: absolute;
-  left: 16%;
-  right: 16%;
-  top: 50%;
-  border-top: 1px dashed color-mix(in srgb, var(--border-color) 90%, transparent);
-}
-
-.profile-sash-badge {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 28px;
-  height: 28px;
 }
 
 .profile-guide-meta {
@@ -1005,7 +946,7 @@ a {
   filter: drop-shadow(0 0 6px rgba(232, 185, 73, 0.28));
 }
 
-/* Home Screen Character Progress — Single Horizontally Scrolling Badge Rail */
+/* Home progress band — single horizontally scrolling recent-badge rail */
 .home-badge-rail {
   margin-top: 14px;
   padding-top: 12px;
@@ -1094,237 +1035,8 @@ a {
 }
 
 /* ==========================================================================
-   Celebrations ("Shine") — Home Level-Up, Badge Stamp-In & Shine Toasts
+   Recognition — calm badge stamp-in & shine toasts (≤ 2 s)
    ========================================================================== */
-
-.rpg-hero-card {
-  transition: border-color 0.35s ease, box-shadow 0.45s ease;
-}
-
-.rpg-hero-card--celebrating {
-  border-color: color-mix(in srgb, var(--accent) 68%, var(--border-strong));
-  box-shadow:
-    0 0 0 1px color-mix(in srgb, var(--accent) 36%, transparent),
-    0 12px 30px color-mix(in srgb, var(--accent) 18%, rgba(0, 0, 0, 0.24));
-}
-
-.rpg-hero-card--celebrating-domain {
-  border-color: color-mix(in srgb, var(--success-color) 72%, var(--border-strong));
-  box-shadow:
-    0 0 0 1px color-mix(in srgb, var(--success-color) 38%, transparent),
-    0 12px 32px color-mix(in srgb, var(--success-color) 20%, rgba(0, 0, 0, 0.24));
-}
-
-.rpg-hero-card--celebrating-gold {
-  border-color: color-mix(in srgb, var(--master-gold) 78%, var(--border-strong));
-  box-shadow:
-    0 0 0 1px color-mix(in srgb, var(--master-gold) 42%, transparent),
-    0 12px 34px color-mix(in srgb, var(--master-gold) 22%, rgba(0, 0, 0, 0.24));
-}
-
-.rpg-level-badge {
-  display: inline-block;
-  padding: 2px 6px;
-  margin: -2px -6px;
-  border-radius: 8px;
-  transition:
-    transform 0.24s cubic-bezier(0.22, 1.3, 0.36, 1),
-    color 0.28s ease,
-    background-color 0.35s ease,
-    box-shadow 0.35s ease;
-}
-
-.rpg-level-badge--rolling {
-  color: var(--master-gold);
-  background: color-mix(in srgb, var(--master-gold) 14%, transparent);
-  box-shadow: 0 0 14px color-mix(in srgb, var(--master-gold) 32%, transparent);
-}
-
-.rpg-level-badge--tick {
-  animation: lc-level-tick 0.36s cubic-bezier(0.22, 1.35, 0.36, 1) 1;
-}
-
-.rpg-level-badge--landed {
-  color: var(--master-gold);
-  background: color-mix(in srgb, var(--master-gold) 18%, transparent);
-  box-shadow:
-    0 0 0 1px color-mix(in srgb, var(--master-gold) 45%, transparent),
-    0 0 20px color-mix(in srgb, var(--master-gold) 38%, transparent);
-  animation: lc-level-landed 2.4s cubic-bezier(0.22, 1, 0.36, 1) 1;
-}
-
-[data-theme="light"] .rpg-level-badge--rolling,
-[data-theme="light"] .rpg-level-badge--landed {
-  color: #9e6f0c;
-  background: color-mix(in srgb, var(--master-gold) 22%, transparent);
-}
-
-@keyframes lc-level-tick {
-  0% {
-    transform: scale(0.92);
-  }
-  50% {
-    transform: scale(1.2);
-    color: var(--master-gold);
-  }
-  100% {
-    transform: scale(1);
-  }
-}
-
-@keyframes lc-level-landed {
-  0% {
-    transform: scale(1);
-  }
-  14% {
-    transform: scale(1.22);
-    box-shadow:
-      0 0 0 2px color-mix(in srgb, var(--master-gold) 65%, transparent),
-      0 0 26px color-mix(in srgb, var(--master-gold) 52%, transparent);
-  }
-  32% {
-    transform: scale(1.06);
-  }
-  58% {
-    transform: scale(1.1);
-    box-shadow:
-      0 0 0 1.5px color-mix(in srgb, var(--master-gold) 52%, transparent),
-      0 0 22px color-mix(in srgb, var(--master-gold) 42%, transparent);
-  }
-  100% {
-    transform: scale(1);
-    box-shadow:
-      0 0 0 1px color-mix(in srgb, var(--master-gold) 32%, transparent),
-      0 0 12px color-mix(in srgb, var(--master-gold) 22%, transparent);
-  }
-}
-
-.rpg-rank-title--spotlight {
-  color: var(--master-gold);
-  transition: color 0.35s ease;
-}
-
-.xp-bar-fill--sweep {
-  position: relative;
-  overflow: hidden;
-}
-
-.xp-bar-fill--sweep::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  background: linear-gradient(
-    90deg,
-    transparent 0%,
-    rgba(255, 255, 255, 0.55) 50%,
-    transparent 100%
-  );
-  transform: translateX(-100%);
-  animation: lc-xp-sweep 1.1s cubic-bezier(0.22, 1, 0.36, 1) 1;
-}
-
-@keyframes lc-xp-sweep {
-  0% {
-    transform: translateX(-100%);
-  }
-  100% {
-    transform: translateX(130%);
-  }
-}
-
-/* Self-Collapsing Inline Rank Title / Milestone Spotlight Ribbon */
-.rpg-shine-ribbon {
-  display: grid;
-  grid-template-rows: 0fr;
-  opacity: 0;
-  margin-top: 0;
-  cursor: pointer;
-  transition:
-    grid-template-rows 0.38s cubic-bezier(0.22, 1, 0.36, 1),
-    opacity 0.28s ease,
-    margin-top 0.34s ease;
-}
-
-.rpg-shine-ribbon.is-open {
-  grid-template-rows: 1fr;
-  opacity: 1;
-  margin-top: 14px;
-}
-
-.rpg-shine-ribbon-inner {
-  overflow: hidden;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 0 14px;
-  border-radius: var(--radius-card);
-  background: color-mix(in srgb, var(--accent) 10%, var(--bg-tile));
-  border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--border-color));
-  transition: padding 0.34s ease;
-}
-
-.rpg-shine-ribbon.is-open .rpg-shine-ribbon-inner {
-  padding: 12px 14px;
-}
-
-.rpg-hero-card--celebrating-gold .rpg-shine-ribbon-inner {
-  background: color-mix(in srgb, var(--master-gold) 12%, var(--bg-tile));
-  border-color: color-mix(in srgb, var(--master-gold) 48%, var(--border-color));
-}
-
-.rpg-hero-card--celebrating-domain .rpg-shine-ribbon-inner {
-  background: color-mix(in srgb, var(--success-color) 11%, var(--bg-tile));
-  border-color: color-mix(in srgb, var(--success-color) 46%, var(--border-color));
-}
-
-.rpg-shine-headline {
-  display: flex;
-  align-items: baseline;
-  flex-wrap: wrap;
-  gap: 8px 12px;
-}
-
-.rpg-shine-eyebrow {
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--accent-text);
-}
-
-.rpg-hero-card--celebrating-gold .rpg-shine-eyebrow {
-  color: var(--master-gold);
-}
-
-.rpg-shine-title {
-  font-family: var(--font-display);
-  font-size: 20px;
-  font-weight: 700;
-  color: var(--text-primary);
-}
-
-.rpg-shine-sub {
-  font-family: var(--font-mono);
-  font-size: 12.5px;
-  color: var(--text-secondary);
-}
-
-.rpg-shine-note {
-  display: flex;
-  align-items: baseline;
-  flex-wrap: wrap;
-  gap: 6px 10px;
-  font-size: 13px;
-  color: var(--text-secondary);
-}
-
-.rpg-shine-note--domain strong {
-  color: var(--success-color);
-}
-
-.rpg-shine-note--mentor strong {
-  color: var(--master-gold);
-}
 
 /* Home Badge Rail Stamp-In Animations */
 .home-badge-btn {
@@ -1448,224 +1160,100 @@ a {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .rpg-hero-card,
-  .rpg-shine-ribbon,
-  .rpg-shine-ribbon-inner,
   .toast-banner--shine {
     transition: none;
   }
 
-  .rpg-level-badge--tick,
-  .rpg-level-badge--landed,
-  .xp-bar-fill--sweep::after,
   .home-badge-btn--shine-solid,
-  .home-badge-btn--shine-domain,
-  .home-badge-btn--shine-gold,
-  .home-badge-btn--shine-solid::after,
-  .home-badge-btn--shine-domain::after,
-  .home-badge-btn--shine-gold::after,
-  .toast-shine-badge {
+.home-badge-btn--shine-domain,
+.home-badge-btn--shine-gold,
+.home-badge-btn--shine-solid::after,
+.home-badge-btn--shine-domain::after,
+.home-badge-btn--shine-gold::after,
+.toast-shine-badge {
     animation: none;
   }
 }
 
 /* ==========================================================================
-   Learner Home & RPG Progress Banner
+   Home Progress Band (per-tree counts, self-Home only)
    ========================================================================== */
 
-.rpg-hero {
-  display: grid;
-  grid-template-columns: 1fr auto;
-  gap: 20px;
-  align-items: center;
-}
-
-.rpg-identity {
+.progress-band {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  justify-content: center;
+  gap: 0;
+  min-height: 64px;
+  padding: 10px 18px;
 }
 
-.rpg-headline {
+.progress-band-line {
   display: flex;
-  align-items: center;
-  gap: 12px;
-  flex-wrap: wrap;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
 }
 
-.rpg-rank-trigger {
-  display: inline-flex;
-  align-items: baseline;
-  gap: 10px;
-  min-height: 44px;
-  padding: 4px 12px 4px 10px;
-  margin-left: -10px;
-  border: 1px solid transparent;
-  border-radius: var(--radius-btn);
-  background: transparent;
-  cursor: pointer;
-  text-align: left;
-  transition: background-color 0.14s ease, border-color 0.14s ease;
-}
-
-.rpg-rank-trigger:hover {
-  background: var(--bg-tile-hover);
-  border-color: var(--border-color);
-}
-
-.rpg-rank-chevron {
-  font-size: 13px;
-  color: var(--text-muted);
-  margin-left: 2px;
-  transition: color 0.14s ease;
-}
-
-.rpg-rank-trigger:hover .rpg-rank-chevron {
-  color: var(--accent-text);
-}
-
-.rpg-level-badge {
-  font-family: var(--font-display);
-  font-size: 26px;
-  font-weight: 700;
-  color: var(--accent-text);
-  font-variant-numeric: tabular-nums;
-}
-
-.rpg-rank-title {
-  font-family: var(--font-display);
-  font-size: 21px;
-  font-weight: 600;
-  color: var(--text-primary);
-}
-
-.xp-bar-track {
-  width: 100%;
-  height: 11px;
-  background: var(--bg-tile-subtle);
-  border: 1px solid var(--border-color);
-  border-radius: var(--radius-pill);
-  overflow: hidden;
-}
-
-.xp-bar-fill {
-  height: 100%;
-  background: var(--accent);
-  transition: width 0.25s ease;
-}
-
-.rpg-meta-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
-  font-size: 13px;
+.progress-band-summary {
+  margin: 0;
+  font-size: 14px;
   color: var(--text-secondary);
 }
 
-.rpg-sparkline-box {
+.progress-band-summary strong {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.progress-band .home-badge-rail {
+  margin-top: 8px;
+  padding-top: 8px;
+}
+
+.progress-band .home-badge-rail:first-child {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: none;
+}
+
+/* "Viewing {Name} · ← Team" banner (Home + Skill Tree) */
+.inspect-banner-row {
   display: flex;
   align-items: center;
-  justify-content: flex-end;
-  min-width: 180px;
-  max-width: 240px;
-  width: 100%;
-  height: 76px;
-  padding: 4px 2px;
-  pointer-events: none;
-}
-
-.xp-sparkline {
-  width: 100%;
-  height: 100%;
-  display: block;
-  overflow: visible;
-}
-
-.xp-sparkline-horizon {
-  stroke: var(--border-strong);
-  stroke-width: 1.4;
-  stroke-dasharray: 3 5;
-  opacity: 0.45;
-}
-
-.xp-sparkline-line {
-  fill: none;
-  stroke: var(--accent);
-  stroke-width: 2.2;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-}
-
-.xp-sparkline-dot {
-  fill: var(--accent);
-}
-
-.xp-sparkline-dot-halo {
-  fill: var(--accent);
-  opacity: 0.22;
-}
-
-/* Rank & Level Ladder Dialog */
-.rank-ladder-list {
-  display: flex;
-  flex-direction: column;
   gap: 10px;
+  flex-wrap: wrap;
 }
 
-.rank-band-card {
-  padding: 12px 14px;
+.inspect-banner-label {
+  font-size: 14px;
+  color: var(--text-secondary);
+}
+
+.inspect-banner-label strong {
+  color: var(--text-primary);
+}
+
+.inspect-banner-sep {
+  color: var(--text-muted);
+}
+
+.inspect-banner--inline {
+  margin-bottom: 14px;
   border: 1px solid var(--border-color);
   border-radius: var(--radius-card);
-  background: var(--bg-surface);
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
 }
 
-.rank-band-card.is-current {
-  border-color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 8%, var(--bg-surface));
+.header-role-chip {
+  margin-left: 8px;
+  vertical-align: middle;
 }
 
-.rank-band-head {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
-}
-
-.rank-level-chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.rank-level-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 4px 9px;
-  border-radius: var(--radius-chip);
-  border: 1px solid var(--border-color);
-  background: var(--bg-tile);
-  font-family: var(--font-mono);
-  font-size: 11.5px;
-  color: var(--text-secondary);
-}
-
-.rank-level-chip.is-reached {
-  border-color: color-mix(in srgb, var(--success-color) 45%, var(--border-color));
-  color: var(--text-primary);
-}
-
-.rank-level-chip.is-current {
-  border-color: var(--accent);
-  background: var(--accent);
-  color: var(--accent-fg);
-  font-weight: 700;
+/* Text-glyph content inside equal-size icon action buttons */
+.icon-action-btn .icon-glyph {
+  font-size: 18px;
+  line-height: 1;
+  pointer-events: none;
 }
 
 /* Action-Oriented Home Focus View (Max 2 Domains x 2 Skills) */
@@ -3698,15 +3286,14 @@ a {
     padding: 14px 14px 36px;
   }
   .login-layout,
-  .rpg-hero,
-  .conflict-compare {
+.conflict-compare {
     grid-template-columns: 1fr;
   }
   .profile-sash-grid {
     grid-template-columns: repeat(auto-fill, minmax(176px, 1fr));
   }
   .profile-tile--sash {
-    min-height: 158px;
+    min-height: 72px;
   }
   .cards-grid {
     grid-template-columns: 1fr;

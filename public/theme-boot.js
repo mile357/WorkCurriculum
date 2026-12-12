@@ -27,7 +27,7 @@
     var link = document.createElement("link");
     link.id = "activeThemeStylesheet";
     link.rel = "stylesheet";
-    link.href = "/themes/atlas/theme.css?v=41";
+    link.href = "/themes/atlas/theme.css?v=42";
     document.head.appendChild(link);
   } catch (e) {}
 })();

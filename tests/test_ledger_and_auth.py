@@ -1,4 +1,4 @@
-"""Adversarial unit tests for auth, Marzano ledger, two-peer quorum, rollbacks, and RPG XP."""
+"""Adversarial unit tests for auth, Marzano ledger, two-peer quorum, rollbacks, and progress_summary."""
 
 from __future__ import annotations
 
@@ -21,6 +21,15 @@ def _make_scale():
 def _make_test_catalog():
     return {
         "packs": {"core": {"id": "core", "name": "Core", "version": "1.0.0"}},
+        "trees": [
+            {
+                "id": "core",
+                "name": "Core",
+                "description": "Core skills",
+                "pack_ids": ["core"],
+                "domain_ids": ["d1", "d2"],
+            }
+        ],
         "domains": {
             "d1": {"id": "d1", "name": "Roots", "short_name": "Roots", "ring": 1, "order": 1, "unlock_rules": None},
             "d2": {
@@ -229,7 +238,7 @@ class TestAuthAndUsers(unittest.TestCase):
             auth.update_user(self.conn, admin2["id"], role="learner")
 
 
-class TestLedgerScaleQuorumRollbacksXP(unittest.TestCase):
+class TestLedgerScaleQuorumRollbacksAndProgress(unittest.TestCase):
     def setUp(self) -> None:
         self.tmpdir = tempfile.TemporaryDirectory()
         self.db_path = Path(self.tmpdir.name) / "ledger.db"
@@ -382,7 +391,8 @@ class TestLedgerScaleQuorumRollbacksXP(unittest.TestCase):
         )
         # Ensure preview did NOT mutate SQLite
         state_before = ledger.build_learner_state(self.conn, self.sam["id"], self.catalog)
-        self.assertEqual(state_before["rpg"]["total_xp"], 150 + 75 + 200)  # 425 XP
+        self.assertNotIn("rpg", state_before)
+        self.assertEqual(state_before["progress_summary"]["by_tree"]["core"]["proficient_count"], 2)
 
         # Commit colluding-pair rollback
         committed = ledger.commit_rollback(
@@ -404,15 +414,15 @@ class TestLedgerScaleQuorumRollbacksXP(unittest.TestCase):
         self.assertEqual(by_sid["d2.downstream"]["status"], "locked_suspended")
         self.assertEqual(by_sid["d2.downstream"]["achieved_level"], 3.5)
         self.assertEqual(by_sid["d2.downstream"]["effective_level"], 0.0)
-        self.assertEqual(by_sid["d2.downstream"]["xp_earned"], 0)
-        self.assertEqual(state_after["rpg"]["total_xp"], 75)  # only d1.extra remains active
+        self.assertNotIn("xp_earned", by_sid["d2.downstream"])
+        self.assertEqual(state_after["progress_summary"]["by_tree"]["core"]["foundations_count"], 1)  # only d1.extra remains active
 
         # Undo rollback -> restores exact state
         undone = ledger.undo_rollback(self.conn, batch_id, self.admin["id"])
         self.assertEqual(undone["restored_count"], 2)
         self.assertIsNotNone(undone["batch"]["undone_at"])
         state_restored = ledger.build_learner_state(self.conn, self.sam["id"], self.catalog)
-        self.assertEqual(state_restored["rpg"]["total_xp"], 425)
+        self.assertEqual(state_restored["progress_summary"]["by_tree"]["core"]["proficient_count"], 2)
         by_sid_rest = {s["id"]: s for s in state_restored["skills"]}
         self.assertEqual(by_sid_rest["d2.downstream"]["status"], "unlocked")
         self.assertEqual(by_sid_rest["d2.downstream"]["effective_level"], 3.5)
@@ -438,55 +448,55 @@ class TestLedgerScaleQuorumRollbacksXP(unittest.TestCase):
         self.assertEqual(by_sid_feb["d1.prereq"]["effective_level"], 3.0)
         self.assertEqual(by_sid_feb["d1.extra"]["effective_level"], 0.0)  # only PeerC left
 
-    def test_rpg_xp_formula_ranks_and_no_double_counting(self) -> None:
-        # Exact formula check from docs/CONTRACTS.md Section 2.2: 485 XP -> Level 4 Apprentice
-        rpg_485 = ledger.compute_rpg_summary(485)
+    def test_degamified_progress_summary_and_no_double_counting(self) -> None:
+        # Removed XP/Rank API functions stay absent from lc_engine.ledger
+        for retired in (
+            "XP_BY_LEVEL_X2",
+            "RANK_BANDS",
+            "xp_for_level",
+            "compute_rpg_summary",
+            "compute_xp_history",
+            "build_rank_ladder",
+            "rank_title_for_level",
+        ):
+            self.assertFalse(hasattr(ledger, retired), f"{retired} must be removed from ledger")
+
+        # Grant Sam 3.0 on d1.prereq -> 1 foundations, 1 proficient, 0 advanced
+        ledger.grant_endorsement(self.conn, self.sam["id"], "d1.prereq", 3.0, self.admin["id"], self.catalog)
+        st1 = ledger.build_learner_state(self.conn, self.sam["id"], self.catalog)
+        for absent_key in ("rpg", "rank_ladder", "xp_history"):
+            self.assertNotIn(absent_key, st1)
+        for sk in st1["skills"]:
+            self.assertNotIn("xp_earned", sk)
         self.assertEqual(
-            rpg_485,
+            st1["progress_summary"]["by_tree"]["core"],
             {
-                "total_xp": 485,
-                "level": 4,
-                "rank_title": "Apprentice",
-                "current_level_xp": 420,
-                "next_level_xp": 640,
-                "xp_into_level": 65,
-                "xp_for_next_level": 220,
-                "progress_pct": 29.5,
+                "foundations_count": 1,
+                "proficient_count": 1,
+                "advanced_count": 0,
+                "domains_complete_count": 0,
+                "domains_total": 2,
+                "skills_total": 4,
             },
         )
 
-        # Verify rank bands
-        self.assertEqual(ledger.rank_title_for_level(1), "Initiate")
-        self.assertEqual(ledger.rank_title_for_level(3), "Initiate")
-        self.assertEqual(ledger.rank_title_for_level(4), "Apprentice")
-        self.assertEqual(ledger.rank_title_for_level(8), "Pathfinder")
-        self.assertEqual(ledger.rank_title_for_level(13), "Wayfarer")
-        self.assertEqual(ledger.rank_title_for_level(19), "Artisan")
-        self.assertEqual(ledger.rank_title_for_level(26), "Steward")
-        self.assertEqual(ledger.rank_title_for_level(34), "Master")
-        self.assertEqual(ledger.rank_title_for_level(42), "Polymath")
-
-        # Uniform XP table check + zero double-counting on re-earn
-        # Grant Sam 3.0 on d1.prereq (150 XP), then upgrade to 3.0 again + 4.0 (275 XP) -> total 275, not 150+275
-        ledger.grant_endorsement(self.conn, self.sam["id"], "d1.prereq", 3.0, self.admin["id"], self.catalog)
-        self.assertEqual(ledger.build_learner_state(self.conn, self.sam["id"], self.catalog)["rpg"]["total_xp"], 150)
-
+        # Grant 3.0 on d2.downstream (completes single-skill domain d2)
         ledger.grant_endorsement(self.conn, self.sam["id"], "d2.downstream", 3.0, self.admin["id"], self.catalog)
-        self.assertEqual(ledger.build_learner_state(self.conn, self.sam["id"], self.catalog)["rpg"]["total_xp"], 300)
+        st2 = ledger.build_learner_state(self.conn, self.sam["id"], self.catalog)
+        self.assertEqual(st2["progress_summary"]["by_tree"]["core"]["proficient_count"], 2)
+        self.assertEqual(st2["progress_summary"]["by_tree"]["core"]["domains_complete_count"], 1)
 
-        # Upgrade d1.prereq to 4.0 -> 275 + 150 = 425 (not 150+275+150)
+        # Upgrade d1.prereq to 4.0 -> cumulative tiers: foundations=2, proficient=2, advanced=1
         ledger.grant_endorsement(self.conn, self.sam["id"], "d1.prereq", 4.0, self.admin["id"], self.catalog)
-        state_425 = ledger.build_learner_state(self.conn, self.sam["id"], self.catalog)
-        self.assertEqual(state_425["rpg"]["total_xp"], 425)
-        self.assertEqual([p["xp"] for p in state_425["xp_history"]], [0, 150, 300, 425])
-        self.assertEqual(len(state_425["rank_ladder"]), 8)
-        self.assertEqual(state_425["rank_ladder"][0]["title"], "Initiate")
-        self.assertEqual(state_425["rank_ladder"][-1]["title"], "Polymath")
-        by_id_425 = {s["id"]: s for s in state_425["skills"]}
-        self.assertIsNotNone(by_id_425["d1.prereq"]["last_activity_at"])
-        self.assertIsNone(by_id_425["d1.extra"]["last_activity_at"])
+        state_40 = ledger.build_learner_state(self.conn, self.sam["id"], self.catalog)
+        self.assertEqual(state_40["progress_summary"]["by_tree"]["core"]["foundations_count"], 2)
+        self.assertEqual(state_40["progress_summary"]["by_tree"]["core"]["proficient_count"], 2)
+        self.assertEqual(state_40["progress_summary"]["by_tree"]["core"]["advanced_count"], 1)
+        by_id_40 = {s["id"]: s for s in state_40["skills"]}
+        self.assertIsNotNone(by_id_40["d1.prereq"]["last_activity_at"])
+        self.assertIsNone(by_id_40["d1.extra"]["last_activity_at"])
 
-        # Revoke d1.prereq -> d2.downstream pauses (XP drops to 0), re-earn d1.prereq at 3.0 -> total 150 + 150 = 300
+        # Revoke d1.prereq -> d2.downstream pauses (counts drop to 0); re-earn d1.prereq at 3.0 -> 2 proficient
         ledger.commit_rollback(
             self.conn,
             admin_id=self.admin["id"],
@@ -494,9 +504,22 @@ class TestLedgerScaleQuorumRollbacksXP(unittest.TestCase):
             target_approver_a=self.admin["id"],
             skill_id="d1.prereq",
         )
-        self.assertEqual(ledger.build_learner_state(self.conn, self.sam["id"], self.catalog)["rpg"]["total_xp"], 0)
+        paused = ledger.build_learner_state(self.conn, self.sam["id"], self.catalog)
+        self.assertEqual(paused["progress_summary"]["by_tree"]["core"]["foundations_count"], 0)
+        self.assertEqual(paused["progress_summary"]["by_tree"]["core"]["proficient_count"], 0)
+        self.assertEqual(paused["progress_summary"]["by_tree"]["core"]["domains_complete_count"], 0)
         ledger.grant_endorsement(self.conn, self.sam["id"], "d1.prereq", 3.0, self.admin["id"], self.catalog)
-        self.assertEqual(ledger.build_learner_state(self.conn, self.sam["id"], self.catalog)["rpg"]["total_xp"], 300)
+        resumed = ledger.build_learner_state(self.conn, self.sam["id"], self.catalog)
+        self.assertEqual(resumed["progress_summary"]["by_tree"]["core"]["proficient_count"], 2)
+        self.assertEqual(resumed["progress_summary"]["by_tree"]["core"]["domains_complete_count"], 1)
+
+        # Admin roster exposes operational stats only (zero XP/level/rank/l4_count)
+        admin_rows = ledger.list_admin_users_with_stats(self.conn, self.catalog)
+        sam_row = next(u for u in admin_rows if u["id"] == self.sam["id"])
+        for forbidden in ("total_xp", "level", "rank_title", "l4_count"):
+            self.assertNotIn(forbidden, sam_row)
+        for required in ("active_skill_count", "endorsements_granted", "pending_placements_count"):
+            self.assertIn(required, sam_row)
 
     def test_placement_quiz_replaces_pending_and_returns_latest(self) -> None:
         # Initially no latest submission
@@ -660,9 +683,10 @@ class TestLedgerScaleQuorumRollbacksXP(unittest.TestCase):
         # Prior pending submission was removed cleanly
         self.assertEqual(ledger.list_pending_placements(self.conn, self.catalog), [])
 
-        # Endorsement for d1.prereq created at 2.0 (75 XP), none for d1.extra (0.0)
+        # Endorsement for d1.prereq created at 2.0, none for d1.extra (0.0)
         state1 = ledger.build_learner_state(self.conn, self.sam["id"], self.catalog)
-        self.assertEqual(state1["rpg"]["total_xp"], 75)
+        self.assertEqual(state1["progress_summary"]["by_tree"]["core"]["foundations_count"], 1)
+        self.assertEqual(state1["progress_summary"]["by_tree"]["core"]["proficient_count"], 0)
         by_sid = {s["id"]: s for s in state1["skills"]}
         self.assertEqual(by_sid["d1.prereq"]["effective_level"], 2.0)
         self.assertEqual(by_sid["d1.extra"]["effective_level"], 0.0)
@@ -789,8 +813,8 @@ class TestLedgerScaleQuorumRollbacksXP(unittest.TestCase):
             [("skill", "d1.third"), ("skill", "d1.extra")],
         )
 
-    def test_celebrations_watermark_admin_guard_preupgrade_seed_and_24h_replay(self):
-        # 1. Endorse fresh learner Sam on d1.prereq at 3.0 (unlocks d2 + d2.downstream + levels up)
+    def test_celebrations_watermark_admin_guard_and_preupgrade_seed(self):
+        # 1. Endorse fresh learner Sam on d1.prereq at 3.0 (unlocks d2 + d2.downstream)
         ledger.grant_endorsement(
             self.conn, self.sam["id"], "d1.prereq", 3.0, self.admin["id"], self.catalog
         )
@@ -801,17 +825,19 @@ class TestLedgerScaleQuorumRollbacksXP(unittest.TestCase):
         )
         self.assertFalse(st_admin_view["celebrations"]["pending_home"]["has_any"])
         self.assertFalse(st_admin_view["celebrations"]["pending_map"]["has_any"])
-        self.assertFalse(st_admin_view["celebrations"]["replay_available"])
+        self.assertNotIn("replay_available", st_admin_view["celebrations"])
 
-        # 3. Sam views own state -> gets both pending_home (level-up + solid badge) and pending_map (badge + unlocked d2/d2.downstream)
+        # 3. Sam views own state -> gets pending_home (solid badge, no level/rank) and pending_map (badge + unlocked d2/d2.downstream)
         st_self = ledger.build_learner_state(
             self.conn, self.sam["id"], self.catalog, viewer_is_self=True
         )
         ph = st_self["celebrations"]["pending_home"]
         pm = st_self["celebrations"]["pending_map"]
         self.assertTrue(ph["has_any"])
-        self.assertEqual(ph["from_level"], 1)
-        self.assertGreater(ph["to_level"], 1)
+        self.assertNotIn("from_level", ph)
+        self.assertNotIn("to_level", ph)
+        self.assertNotIn("from_rank_title", ph)
+        self.assertNotIn("to_rank_title", ph)
         self.assertIn("skill:d1.prereq:solid", ph["new_badge_keys"])
         self.assertIsNone(ph["first_mentor_skill_name"])
 
@@ -819,19 +845,16 @@ class TestLedgerScaleQuorumRollbacksXP(unittest.TestCase):
         self.assertIn("skill:d1.prereq:solid", pm["new_badge_keys"])
         self.assertIn("d2.downstream", pm["newly_unlocked_skill_ids"])
         self.assertIn("d2", pm["newly_unlocked_domain_ids"])
-        self.assertFalse(st_self["celebrations"]["replay_available"])
 
-        # 4. Ack Home only -> clears pending_home, enables 24h replay, preserves pending_map
+        # 4. Ack Home only -> clears pending_home, preserves pending_map
         after_home = ledger.acknowledge_celebrations(
             self.conn, self.sam["id"], self.catalog, scope="home"
         )
         self.assertFalse(after_home["pending_home"]["has_any"])
         self.assertTrue(after_home["pending_map"]["has_any"])
-        self.assertTrue(after_home["replay_available"])
-        self.assertIsNotNone(after_home["last_celebration"]["home"])
-        self.assertIsNone(after_home["last_celebration"]["map"])
+        self.assertNotIn("replay_available", after_home)
 
-        # 5. Ack Map -> clears pending_map and merges map payload into last_celebration alongside home
+        # 5. Ack Map -> clears pending_map
         after_map = ledger.acknowledge_celebrations(
             self.conn,
             self.sam["id"],
@@ -840,10 +863,6 @@ class TestLedgerScaleQuorumRollbacksXP(unittest.TestCase):
             source_skill_ids=["d1.prereq"],
         )
         self.assertFalse(after_map["pending_map"]["has_any"])
-        self.assertTrue(after_map["replay_available"])
-        self.assertIsNotNone(after_map["last_celebration"]["home"])
-        self.assertIsNotNone(after_map["last_celebration"]["map"])
-        self.assertIn("d1.prereq", after_map["last_celebration"]["map"]["source_skill_ids"])
 
         # 6. Upgrade d1.prereq to 4.0 -> triggers gold badge + first Peer Mentor unlock!
         ledger.grant_endorsement(
@@ -859,15 +878,25 @@ class TestLedgerScaleQuorumRollbacksXP(unittest.TestCase):
             "Prereq Skill",
         )
 
-        # 7. Replay expires cleanly after 24 hours
+        # 7. Legacy XP keys stored in celebrations_json are tolerated on read and stripped on next save
         stored = ledger._load_user_celebrations(self.conn, self.sam["id"])
-        stored["last_celebration"]["seen_at"] = "2020-01-01T00:00:00Z"
-        ledger._save_user_celebrations(self.conn, self.sam["id"], stored)
-        st_expired = ledger.build_learner_state(
+        self.assertNotIn("home_seen_level", stored)
+        self.assertNotIn("last_celebration", stored)
+        self.conn.execute(
+            "UPDATE users SET celebrations_json = ? WHERE id = ?",
+            ('{"initialized":true,"home_seen_level":5,"home_seen_rank_title":"Apprentice","home_seen_badge_keys":["skill:d1.prereq:solid"]}', self.sam["id"]),
+        )
+        self.conn.commit()
+        st_legacy_keys = ledger.build_learner_state(
             self.conn, self.sam["id"], self.catalog, viewer_is_self=True
         )
-        self.assertFalse(st_expired["celebrations"]["replay_available"])
-        self.assertIsNone(st_expired["celebrations"]["last_celebration"])
+        self.assertIn("skill:d1.prereq:gold", st_legacy_keys["celebrations"]["pending_home"]["new_badge_keys"])
+        ledger.acknowledge_celebrations(self.conn, self.sam["id"], self.catalog, scope="home")
+        raw_after_ack = self.conn.execute(
+            "SELECT celebrations_json FROM users WHERE id = ?", (self.sam["id"],)
+        ).fetchone()[0]
+        self.assertNotIn("home_seen_level", raw_after_ack)
+        self.assertNotIn("home_seen_rank_title", raw_after_ack)
 
         # 8. Pre-upgrade legacy learner (celebrations_json IS NULL) silently seeds without firing stale backlog
         self.conn.execute(
@@ -1193,12 +1222,12 @@ class TestLedgerScaleQuorumRollbacksXP(unittest.TestCase):
         )
         ledger.toggle_active_skill(self.conn, self.sam["id"], "net.packets", catalog=two_tree_catalog)
         st_with_cyber = ledger.build_learner_state(self.conn, self.sam["id"], two_tree_catalog)
-        xp_before = st_with_cyber["rpg"]["total_xp"]
+        summary_before = st_with_cyber["progress_summary"]["by_tree"]["cyber-curriculum"]
         badges_before = [(b["kind"], b["id"]) for b in st_with_cyber["badges"]]
-        self.assertEqual(xp_before, 275)
+        self.assertEqual(summary_before["advanced_count"], 1)
         self.assertIn("net.packets", st_with_cyber["active_skill_ids"])
 
-        # 3. Sam removes CyberCurriculum -> non-destructive! XP, badges & L4 mentoring stay intact; pin cleared
+        # 3. Sam removes CyberCurriculum -> non-destructive! Badges, progress & L4 mentoring stay intact; pin cleared
         rem_res = ledger.set_user_tree_visibility(
             self.conn, self.sam["id"], "cyber-curriculum", False, two_tree_catalog
         )
@@ -1207,7 +1236,7 @@ class TestLedgerScaleQuorumRollbacksXP(unittest.TestCase):
         self.assertEqual(rem_res["active_skill_ids"], [])
 
         st_after_hide = ledger.build_learner_state(self.conn, self.sam["id"], two_tree_catalog)
-        self.assertEqual(st_after_hide["rpg"]["total_xp"], xp_before)
+        self.assertEqual(st_after_hide["progress_summary"]["by_tree"]["cyber-curriculum"], summary_before)
         self.assertEqual([(b["kind"], b["id"]) for b in st_after_hide["badges"]], badges_before)
         cyber_meta = next(t for t in st_after_hide["trees"] if t["id"] == "cyber-curriculum")
         self.assertFalse(cyber_meta["visible"])

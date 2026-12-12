@@ -24,7 +24,10 @@ from typing import Any, Callable, Optional, Union
 from lc_engine.graph import validate_catalog
 from lc_engine.icons import is_valid_icon_name, normalize_icon_name, parse_svg_icon_text
 from lc_engine.packs import (
+    STORAGE_CORE,
+    _search_dirs_with_storage,
     compute_content_hash,
+    get_pack_search_dirs,
     get_packs_dir,
     load_catalog,
     normalize_pack_deps,
@@ -273,6 +276,25 @@ def _find_local_pack_dir(base_dir: Path, pack_id: str) -> Path:
     return direct
 
 
+def _core_pack_dir(packs_dir: Optional[Union[str, Path]], pack_id: str) -> Optional[Path]:
+    """Return the read-only core directory for ``pack_id`` when it is served from WC_PACKS_CORE_DIR."""
+    for search_dir, storage in _search_dirs_with_storage(packs_dir):
+        if storage != STORAGE_CORE:
+            continue
+        cand = _find_local_pack_dir(search_dir, pack_id)
+        if (cand / "pack.json").is_file():
+            return cand
+    return None
+
+
+def _refuse_core_sync(packs_dir: Optional[Union[str, Path]], pack_id: str) -> None:
+    if _core_pack_dir(packs_dir, pack_id) is not None:
+        raise ValueError(
+            f"Pack '{pack_id}' is a core pack that ships read-only with the image and updates "
+            "with new image releases; it cannot be synced from GitHub."
+        )
+
+
 def _download_github_repo_root(
     repo_url: str,
     branch: str,
@@ -290,7 +312,7 @@ def _download_github_repo_root(
     try:
         req = urllib.request.Request(
             zip_url,
-            headers={"User-Agent": "LifeCurriculum-PackSync/1.0"},
+            headers={"User-Agent": "WorkCurriculum-PackSync/1.0"},
         )
         with urllib.request.urlopen(req, timeout=30) as resp:
             with zip_path.open("wb") as out_fh:
@@ -524,6 +546,8 @@ def check_github_sync(
     base_dir = get_packs_dir(packs_dir)
     stored_source: Optional[dict[str, Any]] = None
     safe_pack_id = _validate_pack_id(pack_id) if pack_id else None
+    if safe_pack_id:
+        _refuse_core_sync(packs_dir, safe_pack_id)
 
     if safe_pack_id:
         with DB_LOCK:
@@ -591,6 +615,7 @@ def check_github_sync(
     try:
         upstream_pack_id, upstream_items = _scan_pack_directory(upstream_pack_dir)
         effective_pack_id = _validate_pack_id(safe_pack_id or upstream_pack_id)
+        _refuse_core_sync(packs_dir, effective_pack_id)
 
         # If pack_id wasn't known beforehand, look up stored source now
         if stored_source is None:
@@ -905,6 +930,7 @@ def apply_github_sync(
     try:
         base_dir = get_packs_dir(packs_dir)
         pack_id = _validate_pack_id(session["pack_id"])
+        _refuse_core_sync(packs_dir, pack_id)
         pack_dir = _find_local_pack_dir(base_dir, pack_id)
 
         next_hashes: dict[str, str] = dict(session.get("stored_hashes") or {})
@@ -1121,7 +1147,8 @@ def check_all_github_syncs(
     # Group checkable packs by (canonical_repo_or_raw, branch)
     groups: dict[tuple[str, str], list[dict[str, Any]]] = {}
     for pid, pack in sorted(catalog.get("packs", {}).items()):
-        if pid == "local-custom":
+        if pid == "local-custom" or pack.get("storage") == STORAGE_CORE:
+            # Core packs ship read-only with the image and update with image releases.
             continue
         src = saved_sources.get(pid) or {}
         repo_url = str(src.get("repo_url") or pack.get("source_repo") or "").strip()
@@ -1369,6 +1396,10 @@ def inspect_github_repo(
             already_installed = pid in installed_packs
 
             collisions: list[str] = []
+            if already_installed and installed_packs[pid].get("storage") == STORAGE_CORE:
+                collisions.append(
+                    f"Pack '{pid}' is a core pack that ships read-only with the image; it cannot be reinstalled from GitHub."
+                )
             for dit in domain_items:
                 did = dit["entity_id"]
                 if did in installed_domains and installed_domains[did].get("pack_id") != pid:
@@ -1482,6 +1513,10 @@ def install_packs_from_session(
                 raise ValueError(f"Pack '{cur}' was not found in the inspected repository.")
             if staged_packs[cur]["collisions"]:
                 raise ValueError("; ".join(staged_packs[cur]["collisions"]))
+            if cur in installed_packs and installed_packs[cur].get("storage") == STORAGE_CORE:
+                raise ValueError(
+                    f"Pack '{cur}' is a core pack that ships read-only with the image; it cannot be reinstalled from GitHub."
+                )
             seen.add(cur)
             to_install.append(cur)
             for req in staged_packs[cur]["requires"]:
@@ -1501,13 +1536,17 @@ def install_packs_from_session(
         # Validate combined catalog in a temp staging dir before touching packs_dir
         tmp_validate_dir = Path(tempfile.mkdtemp(prefix="lc_pack_validate_"))
         try:
-            # Copy existing packs (as symlinks or shallow copies) + staged packs to validate
-            if base_dir.is_dir():
-                for child in base_dir.iterdir():
+            # Copy existing packs (core + writable search dirs, core first) + staged packs to validate
+            copied_names: set[str] = set()
+            for search_dir in get_pack_search_dirs(packs_dir):
+                if not search_dir.is_dir():
+                    continue
+                for child in sorted(search_dir.iterdir()):
                     if child.is_dir() and not child.name.startswith(".") and (child / "pack.json").is_file():
                         child_pid = str(_read_json(child / "pack.json").get("id") or child.name)
-                        if child_pid in seen:
+                        if child_pid in seen or child.name in copied_names:
                             continue
+                        copied_names.add(child.name)
                         shutil.copytree(child, tmp_validate_dir / child.name)
             for pid in to_install:
                 shutil.copytree(Path(staged_packs[pid]["pack_dir"]), tmp_validate_dir / pid)
@@ -1644,6 +1683,18 @@ def remove_pack(
                 seen.add(dep_id)
                 target_ids.append(dep_id)
                 queue.append(dep_id)
+
+    core_ids = [x for x in target_ids if packs[x].get("storage") == STORAGE_CORE]
+    if core_ids:
+        if pid in core_ids:
+            raise ValueError(
+                f"Pack '{pid}' is a core pack that ships read-only with the image and cannot be "
+                "removed; disable it instead."
+            )
+        raise ValueError(
+            f"Cannot remove '{pid}': dependent core pack(s) {', '.join(core_ids)} ship read-only "
+            "with the image and cannot be removed; disable them instead."
+        )
 
     extra_ids = [x for x in target_ids if x != pid]
     if extra_ids and not cascade:

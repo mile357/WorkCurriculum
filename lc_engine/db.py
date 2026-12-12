@@ -12,7 +12,9 @@ from typing import Optional, Union
 DB_LOCK = threading.RLock()
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
-DEFAULT_DB_PATH = ROOT_DIR / "data" / "lifecurriculum.db"
+DEFAULT_DB_PATH = ROOT_DIR / "data" / "workcurriculum.db"
+# Pre-fork LifeCurriculum default; reused automatically when it exists and the new file does not.
+LEGACY_DEFAULT_DB_PATH = ROOT_DIR / "data" / "lifecurriculum.db"
 
 SCHEMA_STATEMENTS = [
     """
@@ -150,11 +152,29 @@ def utc_now_iso() -> str:
 
 
 def get_db_path() -> Path:
-    """Return configured SQLite database path, honoring LC_DB_PATH."""
-    env_path = os.environ.get("LC_DB_PATH", "").strip()
-    if env_path:
-        return Path(env_path)
+    """Return configured SQLite path: WC_DB_PATH > legacy LC_DB_PATH > data/workcurriculum.db.
+
+    Falls back to an existing pre-fork `data/lifecurriculum.db` when `workcurriculum.db`
+    does not exist yet, so upgrading a direct-run install never strands its data.
+    """
+    for env_name in ("WC_DB_PATH", "LC_DB_PATH"):
+        env_path = os.environ.get(env_name, "").strip()
+        if env_path:
+            return Path(env_path)
+    if not DEFAULT_DB_PATH.exists() and LEGACY_DEFAULT_DB_PATH.is_file():
+        return LEGACY_DEFAULT_DB_PATH
     return DEFAULT_DB_PATH
+
+
+def _main_db_file(conn: sqlite3.Connection) -> Optional[str]:
+    """Return the on-disk path of the connection's main database ('' / None for memory)."""
+    try:
+        for row in conn.execute("PRAGMA database_list").fetchall():
+            if row[1] == "main":
+                return row[2] or None
+    except sqlite3.Error:
+        return None
+    return None
 
 
 def get_connection(db_path: Optional[Union[str, Path]] = None) -> sqlite3.Connection:
@@ -175,31 +195,30 @@ def init_db(
     conn: Optional[sqlite3.Connection] = None,
     db_path: Optional[Union[str, Path]] = None,
 ) -> sqlite3.Connection:
-    """Create all tables and indexes if absent, returning the active connection."""
+    """Create base tables if absent, then apply ordered migrations (lc_engine/migrations.py).
+
+    No destructive DML runs here on every boot: one-time data fixes live in numbered
+    migrations, and an existing non-empty DB is snapshotted before it is upgraded.
+    """
+    from lc_engine.migrations import maybe_snapshot_before_migration, run_migrations
+
     target = conn if conn is not None else get_connection(db_path)
     with DB_LOCK:
+        file_path = _main_db_file(target)
+        users_existed = (
+            target.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'users'"
+            ).fetchone()
+            is not None
+        )
+        snapshot = maybe_snapshot_before_migration(target, file_path, users_existed)
         with target:
             for stmt in SCHEMA_STATEMENTS:
                 target.execute(stmt)
-            cols = {
-                row["name"]
-                for row in target.execute("PRAGMA table_info(users)").fetchall()
-            }
-            if "celebrations_json" not in cols:
-                target.execute("ALTER TABLE users ADD COLUMN celebrations_json TEXT DEFAULT NULL")
-            if "archived_at" not in cols:
-                target.execute("ALTER TABLE users ADD COLUMN archived_at TEXT DEFAULT NULL")
-            # One-time cleanup of any legacy duplicate pending placement rows per (learner_id, domain_id).
-            target.execute(
-                """
-                DELETE FROM placement_submissions
-                WHERE status = 'pending'
-                  AND id NOT IN (
-                      SELECT MAX(id)
-                      FROM placement_submissions
-                      WHERE status = 'pending'
-                      GROUP BY learner_id, domain_id
-                  )
-                """
-            )
+        run_migrations(
+            target,
+            db_path=file_path,
+            users_existed=users_existed,
+            snapshot=snapshot,
+        )
     return target

@@ -1,11 +1,11 @@
 /**
- * LifeCurriculum — Guide Hub: Direct-Manipulation Sign-Off Ledger & Inline Rollback
+ * WorkCurriculum — Team: Direct-Manipulation Sign-Off Ledger & Inline Rollback
  */
 
-import { apiFetch } from "../api.js?v=41";
-import { formatDate, formatLevel } from "../constants.js?v=41";
-import { appState } from "../state.js?v=41";
-import { clear, confirmActionDialog, el, showToast } from "../ui-kit.js?v=41";
+import { apiFetch } from "../api.js?v=42";
+import { formatDate, formatLevel } from "../constants.js?v=42";
+import { appState } from "../state.js?v=42";
+import { clear, confirmActionDialog, el, showToast } from "../ui-kit.js?v=42";
 
 let auditLoadSeq = 0;
 
@@ -148,7 +148,7 @@ function buildApproverMultiSelect(users, onChange) {
             el("span", {
               class: "muted-copy",
               style: { marginLeft: "auto", fontSize: "12px" },
-              text: u.role === "admin" ? "Guide" : "Peer",
+              text: u.role === "admin" ? "Manager" : "Peer",
             }),
           ]
         )
@@ -312,14 +312,14 @@ export async function renderGuideAuditTab(container) {
         "select",
         {
           class: "metro-select audit-filter-select",
-          "aria-label": "Filter by learner",
+          "aria-label": "Filter by person",
           onChange: (e) => {
             ledgerUi.learnerId = e.target.value;
             draw();
           },
         },
         [
-          el("option", { value: "", text: "All Learners" }),
+          el("option", { value: "", text: "All people" }),
           ...users.map((u) => {
             const opt = el("option", { value: u.id, text: u.name });
             if (String(u.id) === String(ledgerUi.learnerId)) opt.selected = true;
@@ -387,7 +387,7 @@ export async function renderGuideAuditTab(container) {
           confirmActionDialog({
             eyebrow: "Confirm Rollback",
             title: "Rollback selected sign-offs?",
-            message: `Are you sure you'd like to rollback ${selectedCount} sign-off${selectedCount === 1 ? "" : "s"} affecting ${lCount} learner${lCount === 1 ? "" : "s"}? You can undo this later from Rollbacks.`,
+            message: `Are you sure you'd like to rollback ${selectedCount} sign-off${selectedCount === 1 ? "" : "s"} affecting ${lCount} ${lCount === 1 ? "person" : "people"}? You can undo this later from Rollbacks.`,
             confirmLabel: `Rollback ${selectedCount}`,
             danger: true,
             onConfirm: async () => {
@@ -437,7 +437,7 @@ export async function renderGuideAuditTab(container) {
     const headerCells = [
       ledgerUi.filterOpen ? el("th", { class: "audit-check-col" }, [selectAllCb]) : null,
       el("th", { text: "When" }),
-      el("th", { text: "Learner" }),
+      el("th", { text: "Person" }),
       el("th", { text: "Skill" }),
       el("th", { text: "Level" }),
       el("th", { text: "Approver" }),
@@ -481,7 +481,7 @@ export async function renderGuideAuditTab(container) {
           el("span", {
             class: "muted-copy",
             style: { marginLeft: "6px", fontSize: "12px" },
-            text: row.approver_was_admin ? "Guide" : "Peer",
+            text: row.approver_was_admin ? "Manager" : "Peer",
           }),
         ]),
         el("td", { style: { textAlign: "right", whiteSpace: "nowrap" } }, [

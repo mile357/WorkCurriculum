@@ -1,5 +1,5 @@
 /**
- * LifeCurriculum — Fetch Wrapper & Global 401 Session-Expiry Hook
+ * WorkCurriculum — Fetch Wrapper & Global 401 Session-Expiry Hook
  */
 
 let sessionExpiredHandler = null;

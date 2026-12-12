@@ -1,27 +1,27 @@
 /**
- * LifeCurriculum — Guide Hub: Contextual Level Check Review Modal
+ * WorkCurriculum — Team: Contextual Knowledge Check Review Modal
  */
 
-import { apiFetch } from "../api.js?v=41";
+import { apiFetch } from "../api.js?v=42";
 import {
   LEVELS_ALL,
   QUIZ_LEVELS,
   clampQuizLevel,
   formatDate,
   formatLevel,
-} from "../constants.js?v=41";
-import { clear, el, openDialogModal, showToast } from "../ui-kit.js?v=41";
+} from "../constants.js?v=42";
+import { clear, el, openDialogModal, showToast } from "../ui-kit.js?v=42";
 
 export function openPlacementReviewModal(submissions, { learnerName = "", onReviewed } = {}) {
   const queue = Array.isArray(submissions) ? [...submissions] : [];
   if (queue.length === 0) return;
 
   openDialogModal({
-    eyebrow: learnerName ? `Level Check · ${learnerName}` : "Level Check Review",
+    eyebrow: learnerName ? `Knowledge check · ${learnerName}` : "Knowledge check review",
     title:
       queue.length === 1
-        ? queue[0].domain_name || queue[0].domain_id || "Review Level Check"
-        : `Pending Level Checks (${queue.length})`,
+        ? queue[0].domain_name || queue[0].domain_id || "Review knowledge check"
+        : `Knowledge checks to confirm (${queue.length})`,
     renderBody: (body, close) => {
       const renderQueue = () => {
         clear(body);
@@ -42,7 +42,7 @@ export function openPlacementReviewModal(submissions, { learnerName = "", onRevi
             const overrideLevels = LEVELS_ALL.filter((lvl) => lvl > 2.0);
             const placementGroup = el(
               "optgroup",
-              { label: "Level Check (0.0 – 2.0)" },
+              { label: "Knowledge check (0.0 – 2.0)" },
               QUIZ_LEVELS.map((lvl) => {
                 const opt = el("option", {
                   value: lvl,
@@ -54,7 +54,7 @@ export function openPlacementReviewModal(submissions, { learnerName = "", onRevi
             );
             const overrideGroup = el(
               "optgroup",
-              { label: "Direct Guide Override (2.5 – 4.0)" },
+              { label: "Direct manager override (2.5 – 4.0)" },
               overrideLevels.map((lvl) =>
                 el("option", {
                   value: lvl,
@@ -80,13 +80,13 @@ export function openPlacementReviewModal(submissions, { learnerName = "", onRevi
               el("strong", { text: p.skill_name || p.skill_id }),
               p.score ? el("span", { class: "badge accent tabular", text: `Score ${p.score}` }) : null,
               p.safety_review_required === true
-                ? el("span", { class: "badge warning", text: "Safety Review" })
+                ? el("span", { class: "badge warning", text: "Critical risk" })
                 : null,
             ]);
 
             const subNote =
               p.safety_review_required === true
-                ? `Proposed: ${formatLevel(defaultLvl)} · Review life-safety rule together before approving above 1.0`
+                ? `Proposed: ${formatLevel(defaultLvl)} · Review the critical-risk question together before approving above 1.0`
                 : `Proposed: ${formatLevel(defaultLvl)}`;
 
             rowsWrap.appendChild(
@@ -139,13 +139,13 @@ export function openPlacementReviewModal(submissions, { learnerName = "", onRevi
                 body: { decisions: payload },
               });
               showToast(
-                `Reviewed ${sub.domain_name || sub.domain_id} for ${sub.learner_name || learnerName || "learner"}.`
+                `Reviewed ${sub.domain_name || sub.domain_id} for ${sub.learner_name || learnerName || "this person"}.`
               );
               queue.splice(idx, 1);
               if (typeof onReviewed === "function") await onReviewed();
               renderQueue();
             } catch (err) {
-              showToast(err.message || "Could not save Level Check review.", "error");
+              showToast(err.message || "Could not save knowledge check review.", "error");
               approveAllBtn.disabled = false;
               saveBtn.disabled = false;
             }

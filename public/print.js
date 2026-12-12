@@ -1,12 +1,13 @@
 /**
- * LifeCurriculum — CSP-Safe Printable Marzano 0.0–4.0 Proficiency Scale Worksheet
+ * WorkCurriculum — CSP-Safe Printable 0.0–4.0 Proficiency Skill Sheet
  */
 
 import {
-  HALF_STEP_GUIDE,
   RESOURCE_MODALITY_LABELS,
+  halfStepGuideFor,
   isSafeHttpsUrl,
-} from "./js/constants.js?v=41";
+  tierFallbackLabel,
+} from "./js/constants.js?v=42";
 
 function escHtml(value) {
   return String(value == null ? "" : value)
@@ -32,7 +33,7 @@ function renderResourcesFooter(resources) {
       const metaParts = [];
       if (r.duration_or_scope) metaParts.push(escHtml(r.duration_or_scope));
       if (r.isbn) metaParts.push(`ISBN ${escHtml(r.isbn)}`);
-      if (r.co_review_recommended === true) metaParts.push("Best explored with a Guide");
+      if (r.co_review_recommended === true) metaParts.push("Discuss with your manager");
       const metaHtml = metaParts.length ? ` <span class="res-meta">(${metaParts.join(" · ")})</span>` : "";
       const safeUrl = getSafeHttpsUrl(r.url);
       const urlHtml = safeUrl ? `<div class="res-url">${escHtml(safeUrl)}</div>` : "";
@@ -43,13 +44,14 @@ function renderResourcesFooter(resources) {
   if (!rows) return "";
   return `
       <section class="resources-block">
-        <h2>Recommended Study Resources</h2>
+        <h2>Resources</h2>
         <ul class="resources-list">${rows}</ul>
       </section>
   `;
 }
 
 function renderTierSection(levelKey, fallbackLabel, tierData) {
+  // Pack-authored tier label is authoritative; the fallback is skill_type-keyed.
   const label = (tierData && tierData.label) || fallbackLabel;
   const criteria = Array.isArray(tierData && tierData.criteria) ? tierData.criteria : [];
   const itemsHtml =
@@ -74,18 +76,19 @@ function renderTierSection(levelKey, fallbackLabel, tierData) {
 }
 
 function buildWorksheetBody(skill, domain, learnerName) {
-  const domainName = (domain && domain.name) || (skill && skill.domain_id) || "LifeCurriculum";
+  const domainName = (domain && domain.name) || (skill && skill.domain_id) || "WorkCurriculum";
   const ringLabel = domain && domain.ring ? `Ring ${domain.ring}` : "";
   const skillName = (skill && skill.name) || "Skill";
   const summary = (skill && skill.summary) || "";
   const scale = (skill && skill.scale) || {};
-  const learnerDisplay = learnerName ? escHtml(learnerName) : "______________________________";
+  const nameDisplay = learnerName ? escHtml(learnerName) : "______________________________";
   const currentLvl =
     skill && typeof skill.effective_level === "number"
       ? `${skill.effective_level.toFixed(1)}`
       : "____";
 
-  const guideRows = HALF_STEP_GUIDE.map(
+  const skillType = skill && skill.skill_type;
+  const guideRows = halfStepGuideFor(skillType).map(
     ([score, desc]) =>
       `<tr><td class="g-score">${escHtml(score)}</td><td>${escHtml(desc)}</td></tr>`
   ).join("");
@@ -99,49 +102,49 @@ function buildWorksheetBody(skill, domain, learnerName) {
           ${summary ? `<p class="summary">${escHtml(summary)}</p>` : ""}
         </div>
         <div class="meta-box">
-          <div class="meta-row"><span>Learner:</span><strong>${learnerDisplay}</strong></div>
-          <div class="meta-row"><span>Current Level:</span><strong>${escHtml(currentLvl)}</strong></div>
+          <div class="meta-row"><span>Name:</span><strong>${nameDisplay}</strong></div>
+          <div class="meta-row"><span>Current level:</span><strong>${escHtml(currentLvl)}</strong></div>
           <div class="meta-row"><span>Date:</span><strong>__________________</strong></div>
         </div>
       </header>
 
       <div class="tiers-grid">
-        ${renderTierSection("4.0", "Bonus Mastery & Mentor (Guide: 3.5–4.0)", scale["4.0"])}
-        ${renderTierSection("3.0", "Badge Target · Independent Mastery", scale["3.0"])}
-        ${renderTierSection("2.0", "Foundational Knowledge", scale["2.0"])}
+        ${renderTierSection("4.0", tierFallbackLabel(skillType, "4.0"), scale["4.0"])}
+        ${renderTierSection("3.0", tierFallbackLabel(skillType, "3.0"), scale["3.0"])}
+        ${renderTierSection("2.0", tierFallbackLabel(skillType, "2.0"), scale["2.0"])}
       </div>
 
       <section class="guide-block">
-        <h2>0.0–4.0 Half-Step Reference</h2>
+        <h2>0.0–4.0 proficiency reference</h2>
         <table class="guide-table">
           <tbody>${guideRows}</tbody>
         </table>
       </section>
 
       <section class="signoff-block">
-        <h2>Field &amp; Paper Sign-Off (Record in App When Back Online)</h2>
+        <h2>Sign-off (record in app)</h2>
         <p class="signoff-note">
-          Two distinct active Peer Mentors (4.0) may sign off up to <strong>3.0</strong>.
-          Levels <strong>3.5</strong> and <strong>4.0</strong> require a Guide.
+          Two distinct Peer Mentors (4.0) may sign off up to <strong>3.0</strong>.
+          Levels <strong>3.5</strong> and <strong>4.0</strong> require a manager.
         </p>
         <div class="signoff-grid">
           <div class="signoff-card">
-            <div class="signoff-role">Peer 1 (Level 4 Mentor · max 3.0)</div>
-            <div class="line-field"><span>Approver Name:</span><span class="rule"></span></div>
-            <div class="line-field"><span>Level Earned:</span><span class="rule"></span></div>
-            <div class="line-field"><span>Date &amp; Initials:</span><span class="rule"></span></div>
+            <div class="signoff-role">Peer Mentor 1 (max 3.0)</div>
+            <div class="line-field"><span>Approver name:</span><span class="rule"></span></div>
+            <div class="line-field"><span>Level recorded:</span><span class="rule"></span></div>
+            <div class="line-field"><span>Date &amp; initials:</span><span class="rule"></span></div>
           </div>
           <div class="signoff-card">
-            <div class="signoff-role">Peer 2 (Level 4 Mentor · max 3.0)</div>
-            <div class="line-field"><span>Approver Name:</span><span class="rule"></span></div>
-            <div class="line-field"><span>Level Earned:</span><span class="rule"></span></div>
-            <div class="line-field"><span>Date &amp; Initials:</span><span class="rule"></span></div>
+            <div class="signoff-role">Peer Mentor 2 (max 3.0)</div>
+            <div class="line-field"><span>Approver name:</span><span class="rule"></span></div>
+            <div class="line-field"><span>Level recorded:</span><span class="rule"></span></div>
+            <div class="line-field"><span>Date &amp; initials:</span><span class="rule"></span></div>
           </div>
           <div class="signoff-card">
-            <div class="signoff-role">Guide (0.5–4.0)</div>
-            <div class="line-field"><span>Guide Name:</span><span class="rule"></span></div>
-            <div class="line-field"><span>Level Earned:</span><span class="rule"></span></div>
-            <div class="line-field"><span>Date &amp; Initials:</span><span class="rule"></span></div>
+            <div class="signoff-role">Manager (0.5–4.0)</div>
+            <div class="line-field"><span>Manager name:</span><span class="rule"></span></div>
+            <div class="line-field"><span>Level recorded:</span><span class="rule"></span></div>
+            <div class="line-field"><span>Date &amp; initials:</span><span class="rule"></span></div>
           </div>
         </div>
       </section>
@@ -384,7 +387,7 @@ const PRINT_STYLES = `
 export function printProficiencyScale(skill, domain, learnerName) {
   if (!skill) return;
 
-  const title = `${skill.name || "Skill"} — Proficiency Scale`;
+  const title = `${skill.name || "Skill"} — Skill sheet`;
   const bodyHtml = buildWorksheetBody(skill, domain, learnerName);
 
   const docHtml = `<!DOCTYPE html>
@@ -397,7 +400,7 @@ export function printProficiencyScale(skill, domain, learnerName) {
 </head>
 <body>
   <div class="print-toolbar">
-    <span><strong>LifeCurriculum Printable Field Sheet</strong> — ${escHtml(skill.name || "")}</span>
+    <span><strong>WorkCurriculum · Skill sheet</strong> — ${escHtml(skill.name || "")}</span>
     <span>Use Ctrl+P / Cmd+P if the print dialog does not open automatically.</span>
   </div>
   ${bodyHtml}

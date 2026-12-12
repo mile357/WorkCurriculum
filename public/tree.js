@@ -1,5 +1,5 @@
 /**
- * LifeCurriculum — Interactive 3-Ring RPG Skill Tree Visualization ("Frontier Horizon")
+ * WorkCurriculum — Interactive Radial Skill Tree Visualization ("Frontier Horizon")
  * Contract: docs/CONTRACTS.md Section 9
  *
  * Exports:
@@ -13,7 +13,7 @@ import {
   getDomainBadgePaths,
   getSkillBadgePaths,
   resolveIconNamePaths,
-} from "./badges.js?v=41";
+} from "./badges.js?v=42";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 const VIEW_MODE_STORAGE_KEY = "lc_tree_view_mode";
@@ -28,7 +28,7 @@ const MIN_ZOOM = 0.14;
 const MAX_ZOOM = 2.6;
 const ZOOM_FAR_THRESHOLD = 0.36;
 const DRAG_THRESHOLD_PX = 6;
-const BLOOM_DURATION_MS = 2600;
+const BLOOM_DURATION_MS = 1800;
 
 let instanceCounter = 0;
 
@@ -862,7 +862,7 @@ function computeVisibilityProjection(layout, state, viewMode) {
     // Locked skill: only eligible as 1-hop silhouette inside an UNLOCKED domain
     if (!unlockedDomains.has(s.domain_id)) continue;
 
-    // Always surface any skill with a pending Level Check proposal inside an unlocked domain
+    // Always surface any skill with a pending knowledge-check proposal inside an unlocked domain
     if (Number(s.pending_proposed_level || 0) > Number(s.effective_level || 0)) {
       visibleSkills.add(s.id);
       frontierNextSkills.add(s.id);
@@ -1164,7 +1164,7 @@ export function createSkillTree(containerEl, callbacks = {}) {
   const svg = svgEl("svg", {
     class: "lc-tree-svg",
     role: "img",
-    "aria-label": "Interactive RPG Skill Tree",
+    "aria-label": "Skill tree",
   });
   const defsEl = svgEl("defs");
   const worldG = svgEl("g", { class: "lc-tree-world" });
@@ -1333,7 +1333,7 @@ export function createSkillTree(containerEl, callbacks = {}) {
     svgEl("path", { d: "M 3.5 9.2 H 20.5 M 3.5 14.8 H 20.5" })
   );
   btnFullMap.appendChild(globeSvg);
-  const btnLegend = el("button", { type: "button", class: "lc-tree-icon-btn", "aria-label": "Toggle legend", "aria-expanded": "false", title: "Symbol guide" }, "?");
+  const btnLegend = el("button", { type: "button", class: "lc-tree-icon-btn", "aria-label": "Toggle legend", "aria-expanded": "false", title: "Symbol legend" }, "?");
   zoomGroup.append(btnZoomIn, btnZoomOut, btnFit, btnFullMap, btnLegend);
   hudZoom.appendChild(zoomGroup);
 
@@ -1376,23 +1376,23 @@ export function createSkillTree(containerEl, callbacks = {}) {
   let renderedDomains = new Map();
 
   function buildLegendPopover() {
-    const box = el("div", { class: "lc-tree-legend", role: "dialog", "aria-label": "Skill node state guide" });
-    box.appendChild(el("h3", { class: "lc-tree-legend-title" }, "Skill States"));
+    const box = el("div", { class: "lc-tree-legend", role: "dialog", "aria-label": "Skill node state legend" });
+    box.appendChild(el("h3", { class: "lc-tree-legend-title" }, "Skill states"));
     const grid = el("div", { class: "lc-tree-legend-grid" });
 
     const items = [
       ["Available (0.0)", "available"],
-      ["Next Up", "next"],
-      ["Working On", "active"],
+      ["Next up", "next"],
+      ["Focused", "active"],
       ["In Progress (0.5–1.5)", "progress"],
-      ["Foundational (2.0 Preview)", "foundational"],
-      ["Proposed (Pending)", "proposed"],
-      ["Badge Target (3.0+)", "proficient"],
-      ["Bonus Mentor (4.0)", "mastered"],
-      ["Domain Badge (All 3.0+)", "domain-badge"],
-      ["Domain Portal", "portal"],
-      ["Paused / Re-verify", "suspended"],
-      ["1/2 Peer Sign-Off", "peer"],
+      ["Foundations (2.0)", "foundational"],
+      ["Proposed (pending)", "proposed"],
+      ["Proficient (3.0)", "proficient"],
+      ["Advanced (4.0)", "mastered"],
+      ["Domain complete", "domain-badge"],
+      ["Domain", "portal"],
+      ["Paused (re-verify)", "suspended"],
+      ["1/2 Peer sign-off", "peer"],
       ["Locked", "locked"],
     ];
 
@@ -1834,7 +1834,28 @@ export function createSkillTree(containerEl, callbacks = {}) {
     }
   }
 
+  // True unless we can positively see that this tree has zero `ring_breadth` unlock rules.
+  // (If the payload carries no domain unlock_rules at all, keep the legacy crest.)
+  function treeHasRingBreadthRules() {
+    const doms = currentState?.domains || [];
+    const skills = currentState?.skills || [];
+    const hasBreadth = (rule) => {
+      if (!rule || typeof rule !== "object") return false;
+      if (rule.type === "ring_breadth") return true;
+      return (
+        (Array.isArray(rule.all_of) && rule.all_of.some(hasBreadth)) ||
+        (Array.isArray(rule.any_of) && rule.any_of.some(hasBreadth))
+      );
+    };
+    if (doms.some((d) => hasBreadth(d.unlock_rules)) || skills.some((s) => hasBreadth(s.unlock_rules))) {
+      return true;
+    }
+    const domainRulesKnown = doms.some((d) => Object.prototype.hasOwnProperty.call(d, "unlock_rules"));
+    return !domainRulesKnown;
+  }
+
   function getRing1Breadth() {
+    if (!treeHasRingBreadthRules()) return null;
     const rb = currentState?.ring_breadth;
     if (!rb || typeof rb !== "object") return null;
     const r1 = rb["1"] || rb[1];
@@ -1862,6 +1883,7 @@ export function createSkillTree(containerEl, callbacks = {}) {
           total,
           at2,
           at3: Number(r1.domains_at_3) || 0,
+          isBreadth: true,
           isReady: Boolean(r1.roots_ready_2),
           isProven: Boolean(r1.proven_roots_3),
           hasUnlocked: true,
@@ -1901,6 +1923,7 @@ export function createSkillTree(containerEl, callbacks = {}) {
       at3: 0,
       totalProficient,
       totalSkills,
+      isBreadth: false,
       isReady: total > 0 && at2 >= total,
       isProven: false,
       hasUnlocked,
@@ -1936,7 +1959,7 @@ export function createSkillTree(containerEl, callbacks = {}) {
       btn.classList.toggle("is-proven", info.isProven);
       btn.innerHTML = "";
 
-      if (r === 1) {
+      if (r === 1 && info.isBreadth) {
         const labelText = info.isReady ? `★ ${info.name} Ready` : info.name;
         btn.append(
           el("span", { class: "lc-tree-ring-pill-label" }, labelText),
@@ -2254,7 +2277,7 @@ export function createSkillTree(containerEl, callbacks = {}) {
     emptyEl.classList.remove("is-visible");
 
     const isFrontier = viewMode === "frontier";
-    const isDayOne = (Number(currentState?.rpg?.total_xp) || 0) === 0;
+    const isDayOne = !(currentState?.skills || []).some((s) => Number(s.effective_level || 0) > 0);
 
     // 1. Guides & Ring Labels
     for (const r of layout.activeRings || []) {
@@ -2391,17 +2414,18 @@ export function createSkillTree(containerEl, callbacks = {}) {
         })
       );
     }
-    const rpg = currentState?.rpg || {};
-    const lvlText = rpg.level ? `LV ${rpg.level}` : "CORE";
-    const rankText = rpg.rank_title || "CURRICULUM";
-    const xpText = typeof rpg.total_xp === "number" ? `${rpg.total_xp} XP` : "";
-
-    coreG.append(
-      svgEl("text", { class: "lc-tree-core-level", x: 0, y: -8 }, lvlText),
-      svgEl("text", { class: "lc-tree-core-rank", x: 0, y: 15 }, rankText)
-    );
-    if (xpText) {
-      coreG.appendChild(svgEl("text", { class: "lc-tree-core-xp", x: 0, y: 30 }, xpText));
+    const visibleTrees = (currentState?.trees || []).filter((t) => t.visible !== false);
+    const activeTree =
+      visibleTrees.find((t) => t.id === currentState?.active_tree_id) ||
+      visibleTrees[0] ||
+      (currentState?.trees || [])[0] ||
+      null;
+    const coreLabel = activeTree ? activeTree.name : "";
+    coreG.append(svgEl("text", { class: "lc-tree-core-level", x: 0, y: 4 }, "CORE"));
+    if (coreLabel) {
+      coreG.appendChild(
+        svgEl("text", { class: "lc-tree-core-rank", x: 0, y: 22 }, truncateText(String(coreLabel).toUpperCase(), 16))
+      );
     }
     for (const d of layout.domainsByRing[1]) {
       const dl = layout.domainLayouts.get(d.id);
@@ -2541,8 +2565,8 @@ export function createSkillTree(containerEl, callbacks = {}) {
       );
       const metaLabel = d.unlocked
         ? hasDomainBadge
-          ? `Badge · ${prof}/${total}${mastered > 0 ? ` · ${mastered} Mentor` : ""}`
-          : `${prof}/${total}${mastered > 0 ? ` · ${mastered} Mentor` : ""}`
+          ? `Complete · ${prof}/${total}${mastered > 0 ? ` · ${mastered} adv` : ""}`
+          : `${prof}/${total}${mastered > 0 ? ` · ${mastered} adv` : ""}`
         : "LOCKED";
       g.appendChild(svgEl("text", { class: "lc-domain-meta", x: textX, y: 13 }, metaLabel));
 
@@ -2870,7 +2894,7 @@ export function createSkillTree(containerEl, callbacks = {}) {
         );
       }
 
-      // Dotted amber rim arc for proposed Level Check progress awaiting Guide confirmation
+      // Dotted amber rim arc for proposed Level Check progress awaiting manager confirmation
       if (pendingProposed > lvl) {
         const startRatio = lvl > 0 ? clamp(lvl / 4.0 + 0.025, 0, 1) : 0;
         const endRatio = clamp(pendingProposed / 4.0, startRatio, 0.5);
@@ -3015,17 +3039,17 @@ export function createSkillTree(containerEl, callbacks = {}) {
 
   function buildSkillAriaLabel(s, isFrontierNext = false) {
     if (s.status === "locked_suspended") {
-      return `${s.name}: Paused at level ${formatLevel(s.achieved_level)}, re-verify prerequisite`;
+      return `${s.name}: Paused at ${formatLevel(s.achieved_level)}, re-verify prerequisite`;
     }
     if (s.status === "locked") {
       return isFrontierNext ? `${s.name}: Next unlock ahead` : `${s.name}: Locked`;
     }
-    const levelDesc = s.effective_level >= 4.0 ? "Mastered 4.0 Peer Mentor" : `Level ${formatLevel(s.effective_level)}`;
+    const levelDesc = s.effective_level >= 4.0 ? "Advanced 4.0, Peer Mentor" : `${formatLevel(s.effective_level)}`;
     const propDesc =
       Number(s.pending_proposed_level) > Number(s.effective_level || 0)
-        ? `, proposed ${formatLevel(s.pending_proposed_level)} awaiting Guide confirmation`
+        ? `, proposed ${formatLevel(s.pending_proposed_level)} awaiting manager confirmation`
         : "";
-    return `${s.name}: ${levelDesc}${propDesc}${s.is_active ? ", Working On" : ""}`;
+    return `${s.name}: ${levelDesc}${propDesc}${s.is_active ? ", Focused" : ""}`;
   }
 
   function updateIllumination() {
@@ -3183,11 +3207,12 @@ export function createSkillTree(containerEl, callbacks = {}) {
     }
 
     tooltipEl.innerHTML = "";
+    const isBreadth = ringNum === 1 && info.isBreadth === true;
     tooltipEl.appendChild(
       el(
         "div",
         { class: "lc-tree-tooltip-domain" },
-        ringNum === 1 ? "Ring 1 Breadth Milestone" : `Ring ${ringNum} Progress`
+        isBreadth ? "Ring 1 breadth milestone" : `Ring ${ringNum} progress`
       )
     );
     const activeRings = layout?.activeRings || [];
@@ -3199,7 +3224,7 @@ export function createSkillTree(containerEl, callbacks = {}) {
       el(
         "div",
         { class: "lc-tree-tooltip-title" },
-        ringNum === 1 && info.isReady
+        isBreadth && info.isReady
           ? `${info.name} Ready (${info.at2}/${info.total})`
           : `${info.title} (${info.at2}/${info.total})`
       )
@@ -3210,21 +3235,21 @@ export function createSkillTree(containerEl, callbacks = {}) {
         {
           class: `lc-tree-tooltip-status${info.isReady ? " lc-tree-tooltip-status--mastered" : ""}`,
         },
-        ringNum === 1
+        isBreadth
           ? info.isProven
             ? `Proven ${info.name} · ${info.at3}/${info.total} at 3.0+`
             : info.isReady
-              ? `${outerRingName} & Capstone Gates Ready`
+              ? `${outerRingName} & capstone gates ready`
               : "2+ skills at 2.0 in each Ring 1 domain"
-          : `${info.totalProficient || 0}/${info.totalSkills || 0} badges · ${info.at2} of ${info.total} domains 2+ Ready`
+          : `${info.totalProficient || 0}/${info.totalSkills || 0} proficient · ${info.at2} of ${info.total} domains with 2+ skills at 2.0`
       )
     );
-    if (ringNum === 1) {
+    if (isBreadth) {
       tooltipEl.appendChild(
         el(
           "p",
           { class: "lc-tree-tooltip-summary" },
-          `Reach Level 2.0 in at least 2 skills in each Ring 1 domain to unlock Ring 2 capstones and ${outerRingName} domains.`
+          `Reach 2.0 in at least 2 skills in each Ring 1 domain to unlock Ring 2 capstones and ${outerRingName} domains.`
         )
       );
     }
@@ -3235,10 +3260,9 @@ export function createSkillTree(containerEl, callbacks = {}) {
         const d = entry.domain;
         const name = d.short_name || d.name || d.id;
         const row = el("li", { class: entry.met ? "is-met" : "" });
-        const valText =
-          ringNum === 1
-            ? `${Math.min(entry.countAt2, 2)}/2`
-            : `${entry.proficient || 0}/${entry.total || 0} badges`;
+        const valText = isBreadth
+          ? `${Math.min(entry.countAt2, 2)}/2`
+          : `${entry.proficient || 0}/${entry.total || 0} proficient`;
         row.append(
           el("span", {}, `${entry.met ? "✓" : d.unlocked ? "○" : "🔒"} ${name}`),
           el("span", { class: "lc-tree-tooltip-breadth-val" }, valText)
@@ -3253,7 +3277,7 @@ export function createSkillTree(containerEl, callbacks = {}) {
       const showAllBtn = el(
         "button",
         { type: "button", class: "lc-tree-tooltip-btn" },
-        "Show All Rings"
+        "Show all rings"
       );
       showAllBtn.addEventListener("click", (e) => {
         e.stopPropagation();
@@ -3267,8 +3291,8 @@ export function createSkillTree(containerEl, callbacks = {}) {
         "span",
         { class: "lc-tree-tooltip-hint" },
         ringFilter === ringNum && !focusedDomainId
-          ? "Tap outside to close"
-          : `Tap to focus ${info.name}`
+          ? "Click outside to close"
+          : `Click to focus ${info.name}`
       )
     );
     tooltipEl.appendChild(hintRow);
@@ -3288,20 +3312,22 @@ export function createSkillTree(containerEl, callbacks = {}) {
     tooltipEl.appendChild(el("div", { class: "lc-tree-tooltip-domain" }, d.name));
     tooltipEl.appendChild(el("div", { class: "lc-tree-tooltip-title" }, s.name));
 
-    let statusText = isFrontierNext ? "Next Up · Locked" : "Locked";
+    let statusText = isFrontierNext ? "Next up · Locked" : "Locked";
     let statusClass = "lc-tree-tooltip-status";
     if (s.status === "locked_suspended") {
-      statusText = `Paused at Level ${formatLevel(s.achieved_level)} — re-verify prerequisite`;
+      statusText = `Paused at ${formatLevel(s.achieved_level)} \u2014 re-verify prerequisite`;
       statusClass += " lc-tree-tooltip-status--suspended";
     } else if (s.status === "unlocked" || s.status === "mastered") {
       if (s.effective_level >= 4.0) {
-        statusText = "Mastered · 4.0 (Peer Mentor)";
+        statusText = "Advanced \u00b7 4.0 (Peer Mentor)";
         statusClass += " lc-tree-tooltip-status--mastered";
       } else if (s.effective_level >= 3.0) {
         statusText = `Proficient · ${formatLevel(s.effective_level)}`;
         statusClass += " lc-tree-tooltip-status--mastered";
+      } else if (s.effective_level >= 2.0) {
+        statusText = `Foundations · ${formatLevel(s.effective_level)}`;
       } else if (s.effective_level > 0) {
-        statusText = `In Progress · ${formatLevel(s.effective_level)}`;
+        statusText = `In progress · ${formatLevel(s.effective_level)}`;
       } else {
         statusText = "Available · 0.0";
       }
@@ -3328,7 +3354,7 @@ export function createSkillTree(containerEl, callbacks = {}) {
         el(
           "div",
           { class: "lc-tree-tooltip-proposed" },
-          `Proposed ${formatLevel(s.pending_proposed_level)} · Awaiting Guide confirmation`
+          `Proposed ${formatLevel(s.pending_proposed_level)} · Awaiting manager confirmation`
         )
       );
     }
@@ -3339,7 +3365,7 @@ export function createSkillTree(containerEl, callbacks = {}) {
         el(
           "div",
           { class: "lc-tree-tooltip-peer" },
-          `${p.count}/${p.required} Level 4 peer sign-offs toward ${formatLevel(p.target_level)}`
+          `${p.count}/${p.required} Peer Mentor sign-offs toward ${formatLevel(p.target_level)}`
         )
       );
     }
@@ -3352,7 +3378,7 @@ export function createSkillTree(containerEl, callbacks = {}) {
           type: "button",
           class: `lc-tree-tooltip-btn${s.is_active ? " is-active" : ""}`,
         },
-        s.is_active ? "★ Working On" : "☆ Pin Active"
+        s.is_active ? "★ Focused" : "☆ Focus"
       );
       pinBtn.addEventListener("click", (e) => {
         e.stopPropagation();
@@ -3375,16 +3401,16 @@ export function createSkillTree(containerEl, callbacks = {}) {
     const isPortal = viewMode === "frontier" && !d.unlocked;
     tooltipEl.innerHTML = "";
     tooltipEl.appendChild(
-      el("div", { class: "lc-tree-tooltip-domain" }, isPortal ? `Ring ${d.ring} Domain Portal` : `Ring ${d.ring} Domain`)
+      el("div", { class: "lc-tree-tooltip-domain" }, isPortal ? `Ring ${d.ring} · Locked domain` : `Ring ${d.ring} domain`)
     );
     tooltipEl.appendChild(el("div", { class: "lc-tree-tooltip-title" }, d.name));
 
     const stats = d.stats || {};
     const statusText = d.unlocked
       ? d.badge_earned
-        ? `Domain Badge Earned · ${stats.proficient || 0}/${stats.total || 0} Badges${stats.mastered ? ` · ${stats.mastered} Mentor` : ""}`
-        : `${stats.proficient || 0}/${stats.total || 0} Badges · ${stats.mastered || 0} Mentor`
-      : `Portal Locked · ${stats.total || 0} skills inside`;
+        ? `Domain complete · ${stats.proficient || 0}/${stats.total || 0} proficient${stats.mastered ? ` · ${stats.mastered} advanced` : ""}`
+        : `${stats.proficient || 0}/${stats.total || 0} proficient · ${stats.mastered || 0} advanced`
+      : `Locked · ${stats.total || 0} skills inside`;
     tooltipEl.appendChild(
       el(
         "div",
@@ -3415,7 +3441,7 @@ export function createSkillTree(containerEl, callbacks = {}) {
           type: "button",
           class: `lc-tree-tooltip-btn${isPending ? "" : " is-active"}`,
         },
-        isPending ? "Level Check Pending" : "Level Check"
+        isPending ? "Knowledge check pending" : "Knowledge check"
       );
       quizBtn.addEventListener("click", (e) => {
         e.stopPropagation();
@@ -3428,7 +3454,7 @@ export function createSkillTree(containerEl, callbacks = {}) {
       el(
         "span",
         { class: "lc-tree-tooltip-hint" },
-        isPortal ? "Complete prerequisites to bloom" : "Click to focus domain"
+        isPortal ? "Complete prerequisites to unlock" : "Click to focus domain"
       )
     );
     tooltipEl.appendChild(actions);
@@ -4110,10 +4136,10 @@ export function createSkillTree(containerEl, callbacks = {}) {
       if (firstSkillId || firstDomainId) {
         unlockCueEl.innerHTML = "";
         const label = firstDomainId
-          ? `New Domain Unlocked: ${layout.domainsById.get(firstDomainId).name}${
+          ? `Domain unlocked: ${layout.domainsById.get(firstDomainId).name}${
               totalUnlocked > 1 ? ` +${totalUnlocked - 1} more` : ""
             }`
-          : `Unlocked Next: ${layout.skillsById.get(firstSkillId).name}${
+          : `Unlocked: ${layout.skillsById.get(firstSkillId).name}${
               totalUnlocked > 1 ? ` +${totalUnlocked - 1} more` : ""
             }`;
         const cueBtn = el(
@@ -4168,11 +4194,11 @@ export function createSkillTree(containerEl, callbacks = {}) {
       }
     }
 
-    // Auto-settle cleanly after 4.8s
+    // Auto-settle calmly after 2 s
     celebrationTimers.push(
       setTimeout(() => {
         if (!destroyed) clearCelebration();
-      }, 4800)
+      }, 2000)
     );
   }
 

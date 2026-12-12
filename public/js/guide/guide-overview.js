@@ -1,15 +1,16 @@
 /**
- * LifeCurriculum — Guide Hub: Team Overview (Uniform Person Cards, Iconic Actions & Level Checks)
+ * WorkCurriculum — Team: Overview (Uniform Person Cards, Iconic Actions & Knowledge Checks)
  */
 
-import { createBadgeSvg, formatBadgeTitle } from "../../badges.js?v=41";
-import { apiFetch } from "../api.js?v=41";
-import { formatLevel } from "../constants.js?v=41";
-import { openSignoffModal, openSkillModal } from "../modals.js?v=41";
-import { appHooks, appState } from "../state.js?v=41";
-import { clear, el, openDialogModal, showToast } from "../ui-kit.js?v=41";
-import { confirmDeletePerson, openPersonDialog, restorePerson } from "./guide-people.js?v=41";
-import { openPlacementReviewModal } from "./guide-placements.js?v=41";
+import { createBadgeSvg, formatBadgeTitle } from "../../badges.js?v=42";
+import { printProficiencyScale } from "../../print.js?v=42";
+import { apiFetch } from "../api.js?v=42";
+import { formatLevel } from "../constants.js?v=42";
+import { openSignoffModal, openSkillModal } from "../modals.js?v=42";
+import { appHooks, appState } from "../state.js?v=42";
+import { clear, el, openDialogModal, showToast } from "../ui-kit.js?v=42";
+import { confirmDeletePerson, openPersonDialog, restorePerson } from "./guide-people.js?v=42";
+import { openPlacementReviewModal } from "./guide-placements.js?v=42";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
@@ -33,6 +34,14 @@ function overviewIcon(name) {
     add("circle", { cx: "12", cy: "12", r: "9" });
     add("path", { d: "M3 12h18" });
     add("path", { d: "M12 3a14.5 14.5 0 0 0 0 18 14.5 14.5 0 0 0 0-18" });
+  } else if (name === "home") {
+    add("path", { d: "M3 10.5 12 3l9 7.5" });
+    add("path", { d: "M5 9.5V20h14V9.5" });
+    add("path", { d: "M9.5 20v-6h5v6" });
+  } else if (name === "print") {
+    add("path", { d: "M6 9V3h12v6" });
+    add("path", { d: "M6 18H4a1 1 0 0 1-1-1v-6a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v6a1 1 0 0 1-1 1h-2" });
+    add("path", { d: "M6 14h12v7H6z" });
   } else if (name === "trash") {
     add("path", { d: "M3 6h18" });
     add("path", { d: "M8 6V4h8v2" });
@@ -59,7 +68,7 @@ function iconBtn({ icon, label, danger = false, disabled = false, onClick }) {
   return btn;
 }
 
-function openQuickSkillPicker(person, data) {
+function openQuickSkillPicker(person, data, mode = "signoff") {
   const domainsById = new Map((data.domains || []).map((d) => [d.id, d]));
   const unlockedSkills = (data.skills || [])
     .filter((s) => s.status !== "locked")
@@ -69,8 +78,8 @@ function openQuickSkillPicker(person, data) {
     });
 
   openDialogModal({
-    eyebrow: `Sign Off · ${person.name}`,
-    title: "Choose a Skill",
+    eyebrow: `${mode === "print" ? "Print skill sheet" : "Sign off"} \u00b7 ${person.name}`,
+    title: "Choose a skill",
     renderBody: (body, close) => {
       const searchInput = el("input", {
         type: "search",
@@ -121,6 +130,10 @@ function openQuickSkillPicker(person, data) {
                 },
                 onClick: () => {
                   close();
+                  if (mode === "print") {
+                    printProficiencyScale(skill, dom, person.name);
+                    return;
+                  }
                   appState.inspectingLearnerId = person.id;
                   appState.learnerState = data;
                   openSignoffModal(skill.id);
@@ -130,7 +143,7 @@ function openQuickSkillPicker(person, data) {
                 el("div", {}, [
                   el("div", { class: "chip-list", style: { alignItems: "center" } }, [
                     el("strong", { text: skill.name }),
-                    skill.is_active ? el("span", { class: "badge accent", text: "Active" }) : null,
+                    skill.is_active ? el("span", { class: "badge accent", text: "Focused" }) : null,
                   ]),
                   el("div", {
                     class: "muted-copy",
@@ -158,12 +171,12 @@ function openQuickSkillPicker(person, data) {
 
 function openArchivedPeopleModal(archivedUsers, onRestored) {
   openDialogModal({
-    eyebrow: "Archived Profiles",
+    eyebrow: "Archived people",
     title: `Archived (${archivedUsers.length})`,
     renderBody: (body, close) => {
       const list = el("div", { class: "slot-body", style: { padding: "0" } });
       archivedUsers.forEach((person) => {
-        const isGuide = person.role === "admin";
+        const isOrgAdmin = person.role === "admin";
         list.appendChild(
           el(
             "div",
@@ -181,14 +194,11 @@ function openArchivedPeopleModal(archivedUsers, onRestored) {
               el("div", {}, [
                 el("div", { class: "chip-list", style: { alignItems: "center" } }, [
                   el("strong", { text: person.name }),
-                  el("span", {
-                    class: `badge${isGuide ? " accent" : " subtle"}`,
-                    text: isGuide ? "Guide" : "Learner",
-                  }),
+                  isOrgAdmin ? el("span", { class: "badge accent", text: "Org Admin" }) : null,
                 ]),
                 el("div", {
                   class: "muted-copy",
-                  text: `Lv. ${person.level || 1} · Archived ${String(person.archived_at || "").slice(0, 10)}`,
+                  text: `Archived ${String(person.archived_at || "").slice(0, 10)}`,
                 }),
               ]),
               iconBtn({
@@ -227,8 +237,6 @@ export async function renderGuideOverviewTab(container, { switchTab, onRefreshHu
   const users = allUsers
     .filter((u) => !u.archived_at)
     .sort((a, b) => {
-      // Learners first, then Guides, alphabetical within each group
-      if (a.role !== b.role) return a.role === "learner" ? -1 : 1;
       return String(a.name || "").localeCompare(String(b.name || ""));
     });
 
@@ -247,20 +255,20 @@ export async function renderGuideOverviewTab(container, { switchTab, onRefreshHu
       el("div", { class: "metro-slot" }, [
         el("div", { class: "slot-header" }, [
           el("div", { class: "slot-title-group" }, [
-            el("span", { class: "eyebrow", text: "Team Overview" }),
+            el("span", { class: "eyebrow", text: "Team" }),
             el("h3", { class: "slot-title", text: "No people added yet" }),
           ]),
         ]),
         el("div", { class: "slot-body" }, [
           el("p", {
             class: "muted-copy",
-            text: "Add your first team member to track skills, sign off progress, and review Level Checks here.",
+            text: "Add your first team member to track skills, sign off progress, and review knowledge checks here.",
           }),
           el("div", { class: "card-actions-row" }, [
             el("button", {
               type: "button",
               class: "metro-btn accent",
-              text: "+ Add Person",
+              text: "+ Add person",
               onClick: () => openPersonDialog(null, reloadHub),
             }),
           ]),
@@ -271,7 +279,7 @@ export async function renderGuideOverviewTab(container, { switchTab, onRefreshHu
   }
 
   container.appendChild(
-    el("p", { class: "muted-copy", text: "Loading team overview…" })
+    el("p", { class: "muted-copy", text: "Loading team\u2026" })
   );
 
   const [placementsRes, ...memberResults] = await Promise.all([
@@ -294,7 +302,7 @@ export async function renderGuideOverviewTab(container, { switchTab, onRefreshHu
     pendingByUserId.get(uid).push(sub);
   });
 
-  // Top-left "+ Add Person" (+ quiet "Archived (N)" button when archived people exist)
+  // Top-left "+ Add person" (+ quiet "Archived (N)" button when archived people exist)
   container.appendChild(
     el(
       "div",
@@ -311,7 +319,7 @@ export async function renderGuideOverviewTab(container, { switchTab, onRefreshHu
         el("button", {
           type: "button",
           class: "metro-btn accent sm",
-          text: "+ Add Person",
+          text: "+ Add person",
           onClick: () => openPersonDialog(null, reloadHub),
         }),
         archivedUsers.length > 0
@@ -329,50 +337,54 @@ export async function renderGuideOverviewTab(container, { switchTab, onRefreshHu
   const grid = el("div", { class: "cards-grid" });
 
   memberResults.forEach(({ person, data, error }) => {
-    const isGuide = person.role === "admin";
+    const isOrgAdmin = person.role === "admin";
     const isSelf = appState.user && Number(person.id) === Number(appState.user.id);
     const personSubs = pendingByUserId.get(Number(person.id)) || [];
     const pendingCount = personSubs.length;
 
-    const rpg = (data && data.rpg) || {};
-    const level = rpg.level || person.level || 1;
-    const rankTitle = rpg.rank_title || "";
-    const subtitleText = rankTitle ? `Lv. ${level} · ${rankTitle}` : `Lv. ${level}`;
-
-    // Band 1: Full-width identity header (Name + Role tag + Level/Title)
+    // Band 1: Full-width identity header (name + Org Admin / You chips; no levels, ranks or counts)
     const identityBand = el("div", { class: "person-card-identity" }, [
       el("div", { class: "person-card-name-row" }, [
         el("h3", { class: "slot-title", text: person.name }),
         el("div", { class: "chip-list", style: { alignItems: "center" } }, [
-          el("span", {
-            class: `badge${isGuide ? " accent" : " subtle"}`,
-            text: isGuide ? "Guide" : "Learner",
-          }),
+          isOrgAdmin ? el("span", { class: "badge accent", text: "Org Admin" }) : null,
           isSelf ? el("span", { class: "badge info", text: "You" }) : null,
         ]),
       ]),
-      el("div", { class: "muted-copy tabular", text: subtitleText }),
     ]);
 
-    // Band 2: Uniform iconic action row (Edit, Sign Off, Skill Tree, Delete)
+    // Band 2: Uniform iconic action row (Home, Skill Tree, Sign off, Print, then Edit / Archive)
     const actionRow = el("div", { class: "pack-actions-bar person-card-actions" }, [
       iconBtn({
-        icon: "pencil",
-        label: `Edit ${person.name} / PIN`,
-        onClick: () => openPersonDialog(person, reloadHub),
+        icon: "home",
+        label: `Open ${person.name}'s Home`,
+        onClick: () => appHooks.navigateTo("home", { learnerId: person.id }),
+      }),
+      iconBtn({
+        icon: "globe",
+        label: `Open ${person.name}'s skill tree`,
+        onClick: () => appHooks.openTreeView(person.id),
       }),
       iconBtn({
         icon: "check",
         label: `Sign off a skill for ${person.name}`,
         disabled: !data,
         onClick: () => {
-          if (data) openQuickSkillPicker(person, data);
+          if (data) openQuickSkillPicker(person, data, "signoff");
         },
       }),
       iconBtn({
-        icon: "globe",
-        label: `Open ${person.name}'s Skill Tree`,
-        onClick: () => appHooks.openTreeView(person.id),
+        icon: "print",
+        label: `Print a skill sheet for ${person.name}`,
+        disabled: !data,
+        onClick: () => {
+          if (data) openQuickSkillPicker(person, data, "print");
+        },
+      }),
+      iconBtn({
+        icon: "pencil",
+        label: `Edit ${person.name} / PIN`,
+        onClick: () => openPersonDialog(person, reloadHub),
       }),
       !isSelf
         ? iconBtn({
@@ -384,13 +396,13 @@ export async function renderGuideOverviewTab(container, { switchTab, onRefreshHu
         : null,
     ]);
 
-    // Band 3: Full-width pending Level Check banner (when applicable)
+    // Band 3: Full-width pending knowledge-check banner (when applicable)
     const pendingRow =
       pendingCount > 0
         ? el("button", {
             type: "button",
             class: "metro-btn accent sm person-card-pending-btn",
-            text: `${pendingCount} Level Check${pendingCount === 1 ? "" : "s"} Pending`,
+            text: `${pendingCount} knowledge check${pendingCount === 1 ? "" : "s"} to confirm`,
             onClick: () =>
               openPlacementReviewModal(personSubs, {
                 learnerName: person.name,
@@ -399,7 +411,7 @@ export async function renderGuideOverviewTab(container, { switchTab, onRefreshHu
           })
         : null;
 
-    // Band 4: Body (Currently Working On + Recent Badges)
+    // Band 4: Body (Focused skills + recent badges)
     const bodyNodes = [];
 
     if (error || !data) {
@@ -423,14 +435,14 @@ export async function renderGuideOverviewTab(container, { switchTab, onRefreshHu
       }
 
       const focusSection = el("div", { class: "field-group" }, [
-        el("span", { class: "field-label", text: "Currently Working On" }),
+        el("span", { class: "field-label", text: "Focused" }),
       ]);
 
       if (activeSkills.length === 0) {
         focusSection.appendChild(
           el("p", {
             class: "muted-copy",
-            text: "No focus skills pinned yet.",
+            text: "No focus skills set.",
           })
         );
       } else {
@@ -462,7 +474,7 @@ export async function renderGuideOverviewTab(container, { switchTab, onRefreshHu
                   el("button", {
                     type: "button",
                     class: "metro-btn subtle sm",
-                    text: "Inspect",
+                    text: "View",
                     onClick: () => {
                       appState.inspectingLearnerId = person.id;
                       appState.learnerState = data;
@@ -473,7 +485,7 @@ export async function renderGuideOverviewTab(container, { switchTab, onRefreshHu
                     type: "button",
                     class: "metro-btn accent sm",
                     disabled: isLocked,
-                    text: "Sign Off",
+                    text: "Sign off\u2026",
                     onClick: () => {
                       appState.inspectingLearnerId = person.id;
                       appState.learnerState = data;
@@ -522,17 +534,9 @@ export async function renderGuideOverviewTab(container, { switchTab, onRefreshHu
           );
           badgeStrip.appendChild(badgeBtn);
         });
-        if (allBadges.length > 6) {
-          badgeStrip.appendChild(
-            el("span", {
-              class: "badge tabular",
-              text: `+${allBadges.length - 6}`,
-            })
-          );
-        }
         bodyNodes.push(
           el("div", { class: "field-group" }, [
-            el("span", { class: "field-label", text: `Recent Badges (${allBadges.length})` }),
+            el("span", { class: "field-label", text: "Recent badges" }),
             badgeStrip,
           ])
         );

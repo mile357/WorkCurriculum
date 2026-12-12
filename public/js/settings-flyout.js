@@ -1,5 +1,5 @@
 /**
- * LifeCurriculum — Settings & Appearance Flyout
+ * WorkCurriculum — Settings & Appearance Flyout
  */
 
 import {
@@ -9,17 +9,11 @@ import {
   getEffectiveThemeAccent,
   getEffectiveThemeMode,
   getThemeAccents,
-} from "../theme-engine.js?v=41";
-import { apiFetch } from "./api.js?v=41";
-import { renderHomeView } from "./home-view.js?v=41";
-import {
-  appHooks,
-  appState,
-  isViewingOwnLearnerState,
-  registerSessionResetHook,
-} from "./state.js?v=41";
-import { openHelpModal, openTourModal } from "./tour-and-help.js?v=41";
-import { clear, el } from "./ui-kit.js?v=41";
+} from "../theme-engine.js?v=42";
+import { apiFetch } from "./api.js?v=42";
+import { appHooks, appState, registerSessionResetHook } from "./state.js?v=42";
+import { openHelpModal, openTourModal } from "./tour-and-help.js?v=42";
+import { clear, el } from "./ui-kit.js?v=42";
 
 async function persistThemeSettings(nextSettings) {
   const normalized = {
@@ -52,14 +46,14 @@ export function renderSettingsFlyout() {
   const modeChoices = [
     {
       mode: "light",
-      title: "Field Atlas",
+      title: "Light \u2014 Field Atlas",
       subtitle: "Warm paper & roadmap",
       canvas: "#F4F0E6",
       tile: "#FAF7F0",
     },
     {
       mode: "dark",
-      title: "Star Chart",
+      title: "Dark \u2014 Star Chart",
       subtitle: "Midnight observatory",
       canvas: "#0B111A",
       tile: "#131C2A",
@@ -130,7 +124,7 @@ export function renderSettingsFlyout() {
   body.appendChild(
     el("div", {}, [
       el("div", { class: "accent-header-row" }, [
-        el("h3", { class: "flyout-section-title", text: "Accent Color" }),
+        el("h3", { class: "flyout-section-title", text: "Accent color" }),
         el("span", {
           class: "accent-active-label",
           text: activeAccentObj ? activeAccentObj.name : effectiveAccent,
@@ -140,64 +134,14 @@ export function renderSettingsFlyout() {
     ])
   );
 
-  if (
-    isViewingOwnLearnerState() &&
-    appState.learnerState?.celebrations?.replay_available &&
-    appState.learnerState?.celebrations?.last_celebration
-  ) {
-    const lastCel = appState.learnerState.celebrations.last_celebration;
-    body.appendChild(
-      el("div", {}, [
-        el("h3", { class: "flyout-section-title", text: "Recent Win" }),
-        el("div", { class: "slot-body" }, [
-          el("button", {
-            type: "button",
-            class: "metro-btn accent",
-            text: "Celebrate",
-            title: "Replay your most recent celebration",
-            onClick: async () => {
-              closeSettingsFlyout();
-              const hasHome = Boolean(lastCel.home && lastCel.home.has_any);
-              const hasMap = Boolean(lastCel.map && lastCel.map.has_any);
-              if (appState.view === "tree" && hasMap) {
-                appHooks.maybePlayMapCelebration(lastCel.map.source_skill_ids || null, lastCel.map);
-              } else if (hasHome) {
-                if (appState.view !== "home") {
-                  appHooks.destroyTreeIfMounted();
-                  appHooks.showSection("home");
-                }
-                renderHomeView({ replayHome: lastCel.home });
-              } else if (hasMap) {
-                if (appState.view !== "tree") {
-                  appState.inspectingLearnerId = null;
-                  appHooks.showSection("tree");
-                  appHooks.renderTreeView({
-                    sourceSkillIds: lastCel.map.source_skill_ids || null,
-                    replayMap: lastCel.map,
-                  });
-                } else {
-                  appHooks.maybePlayMapCelebration(lastCel.map.source_skill_ids || null, lastCel.map);
-                }
-              }
-            },
-          }),
-          el("p", {
-            class: "muted-copy",
-            text: "Replay your latest celebration (available for 24 hours).",
-          }),
-        ]),
-      ])
-    );
-  }
-
   body.appendChild(
     el("div", {}, [
-      el("h3", { class: "flyout-section-title", text: "Guide & Help" }),
+      el("h3", { class: "flyout-section-title", text: "Help" }),
       el("div", { class: "flyout-help-row" }, [
         el("button", {
           type: "button",
           class: "metro-btn subtle flyout-help-btn",
-          text: "Quick Tour",
+          text: "Quick tour",
           onClick: () => {
             closeSettingsFlyout({ restoreFocus: false });
             openTourModal({ manual: true });
@@ -223,12 +167,12 @@ export function renderSettingsFlyout() {
         el("div", { class: "slot-body" }, [
           el("p", {
             class: "muted-copy",
-            text: `Signed in as ${appState.user.name} (${appState.user.role === "admin" ? "Guide" : "Learner"}).`,
+            text: `Signed in as ${appState.user.name}${appState.user.role === "admin" ? " (Org Admin)" : ""}.`,
           }),
           el("button", {
             type: "button",
             class: "metro-btn subtle",
-            text: "Switch User / Log Out",
+            text: "Sign out",
             onClick: async () => {
               closeSettingsFlyout({ restoreFocus: false });
               await appHooks.logout();

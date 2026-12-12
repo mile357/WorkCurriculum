@@ -1,5 +1,5 @@
 /**
- * LifeCurriculum — National Park / Field Atlas Round SVG Badge System
+ * WorkCurriculum — National Park / Field Atlas Round SVG Badge System
  *
  * Single source of truth for:
  *   - 151 visually unique minimalist SVG emblems (one per core skill)
@@ -1261,13 +1261,13 @@ export function createBadgeSvg(badge, opts = {}) {
 export function formatBadgeTitle(badge) {
   if (!badge) return "";
   if (badge.kind === "domain") {
-    return `${badge.name} · Domain Badge (All Skills 3.0+)`;
+    return `${badge.name} · Domain complete (all skills 3.0+)`;
   }
   if (badge.tier === "gold") {
-    return `${badge.name} · Mastered 4.0`;
+    return `${badge.name} · Advanced (4.0)`;
   }
   if (badge.tier === "preview") {
-    return `${badge.name} · Foundational 2.0`;
+    return `${badge.name} · Foundations (2.0)`;
   }
-  return `${badge.name} · Proficient 3.0+`;
+  return `${badge.name} · Proficient (3.0)`;
 }

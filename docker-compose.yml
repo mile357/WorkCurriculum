@@ -1,16 +1,18 @@
 services:
-  lifecurriculum:
+  workcurriculum:
     build: .
-    container_name: lifecurriculum
+    container_name: workcurriculum
     ports:
       - "8080:8080"
     environment:
       HOST: "0.0.0.0"
       PORT: "8080"
-      LC_DB_PATH: "/app/data/lifecurriculum.db"
+      WC_DB_PATH: "/app/data/workcurriculum.db"
+      WC_PACKS_CORE_DIR: "/app/packs-core"
+      WC_PACKS_LOCAL_DIR: "/app/packs-local"
     volumes:
-      - lifecurriculum_data:/app/data
-      - lifecurriculum_packs:/app/packs
+      - workcurriculum_data:/app/data
+      - workcurriculum_packs_local:/app/packs-local
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/api/health', timeout=3)"]
@@ -20,5 +22,5 @@ services:
       start_period: 10s
 
 volumes:
-  lifecurriculum_data:
-  lifecurriculum_packs:
+  workcurriculum_data:
+  workcurriculum_packs_local:

@@ -125,6 +125,7 @@ class TestApiIntegration(unittest.TestCase):
         m_ver = re.search(r'ASSET_VERSION\s*=\s*"(\d+)"', theme_engine_js)
         self.assertIsNotNone(m_ver)
         ver = m_ver.group(1)
+        self.assertEqual(ver, "42")
         self.assertIn(f'/theme-boot.js?v={ver}', html)
         self.assertIn(f'/styles.css?v={ver}', html)
         self.assertIn(f'/tree.css?v={ver}', html)
@@ -303,15 +304,24 @@ class TestApiIntegration(unittest.TestCase):
         )
         self.assertEqual(st, 201)
         self.assertEqual(inline_admin["skill"]["effective_level"], 3.0)
-        self.assertEqual(inline_admin["rpg"]["total_xp"], 150)
+        self.assertNotIn("rpg", inline_admin)
+        self.assertEqual(
+            inline_admin["progress_summary"]["by_tree"]["life-curriculum"]["proficient_count"],
+            1,
+        )
 
         # Verify session is STILL Sam!
         st, _, still_sam = learner_client.request("GET", "/api/auth/me")
         self.assertEqual(st, 200)
         self.assertEqual(still_sam["user"]["id"], sam_id)
 
-        # Verify cooking-nutrition unlocked in Sam's state
+        # Verify cooking-nutrition unlocked in Sam's state + de-gamified payload shape
         st, _, sam_state2 = learner_client.request("GET", "/api/state")
+        for absent_key in ("rpg", "rank_ladder", "xp_history"):
+            self.assertNotIn(absent_key, sam_state2)
+        for sk in sam_state2["skills"]:
+            self.assertNotIn("xp_earned", sk)
+        self.assertIn("by_tree", sam_state2["progress_summary"])
         cooking_dom = next(d for d in sam_state2["domains"] if d["id"] == "cooking-nutrition")
         self.assertTrue(cooking_dom["unlocked"])
 
@@ -338,6 +348,15 @@ class TestApiIntegration(unittest.TestCase):
         st, _, placements = admin_client.request("GET", "/api/admin/placements")
         self.assertEqual(st, 200)
         self.assertEqual(len(placements["placements"]), 1)
+
+        # Verify GET /api/admin/users returns operational stats only (no XP/level/rank/l4_count)
+        st, _, admin_users_res = admin_client.request("GET", "/api/admin/users")
+        self.assertEqual(st, 200)
+        sam_admin_row = next(u for u in admin_users_res["users"] if u["id"] == sam_id)
+        for retired in ("total_xp", "level", "rank_title", "l4_count"):
+            self.assertNotIn(retired, sam_admin_row)
+        self.assertEqual(sam_admin_row["pending_placements_count"], 1)
+        self.assertEqual(sam_admin_row["active_skill_count"], 1)
 
         st, _, rev = admin_client.request(
             "POST",
@@ -569,8 +588,11 @@ class TestApiIntegration(unittest.TestCase):
         self.assertEqual(conf["submission"]["reviewed_by_admin_id"], admin_id)
         self.assertEqual(conf["submission"]["proposals"][0]["proposed_level"], 2.0)
         self.assertEqual(conf["submission"]["proposals"][1]["safety_review_required"], True)
-        # 2.0 (75 XP) + 1.0 (30 XP) = 105 XP immediately!
-        self.assertEqual(conf["rpg"]["total_xp"], 105)
+        self.assertNotIn("rpg", conf)
+        self.assertEqual(
+            conf["progress_summary"]["by_tree"]["life-curriculum"]["foundations_count"],
+            1,
+        )
 
         # Session is still Sam
         st, _, me = learner_client.request("GET", "/api/auth/me")
@@ -590,7 +612,11 @@ class TestApiIntegration(unittest.TestCase):
         self.assertEqual(st, 201)
         self.assertTrue(admin_conf["confirmed"])
         self.assertEqual(admin_conf["endorsed_count"], 1)
-        self.assertEqual(admin_conf["rpg"]["total_xp"], 180)  # 105 + 75
+        self.assertNotIn("rpg", admin_conf)
+        self.assertEqual(
+            admin_conf["progress_summary"]["by_tree"]["life-curriculum"]["foundations_count"],
+            2,
+        )
 
         # Override with unsafe URL rejected (400), valid resource accepted (200)
         st, _, _ = admin_client.request(
@@ -816,13 +842,13 @@ class TestApiIntegration(unittest.TestCase):
         self.assertEqual(hdrs.get("content-type"), "application/zip")
         self.assertEqual(hdrs.get("cache-control"), "no-store")
         disp = hdrs.get("content-disposition", "")
-        self.assertRegex(disp, r'^attachment; filename="lifecurriculum-backup-\d{8}-\d{6}\.zip"$')
+        self.assertRegex(disp, r'^attachment; filename="workcurriculum-backup-\d{8}-\d{6}\.zip"$')
 
         with zipfile.ZipFile(io.BytesIO(raw_zip), "r") as zf:
             names = zf.namelist()
-            self.assertIn("lifecurriculum.db", names)
+            self.assertIn("workcurriculum.db", names)
             extracted_db = Path(self.tmpdir.name) / "restored_check.db"
-            extracted_db.write_bytes(zf.read("lifecurriculum.db"))
+            extracted_db.write_bytes(zf.read("workcurriculum.db"))
 
         check_conn = sqlite3.connect(str(extracted_db))
         try:
@@ -844,7 +870,7 @@ class TestApiIntegration(unittest.TestCase):
             st_custom, _, raw_zip2 = admin_client.request("GET", "/api/admin/backup", raw_bytes=True)
             self.assertEqual(st_custom, 200)
             with zipfile.ZipFile(io.BytesIO(raw_zip2), "r") as zf2:
-                self.assertIn("lifecurriculum.db", zf2.namelist())
+                self.assertIn("workcurriculum.db", zf2.namelist())
                 self.assertIn("packs/local-custom/pack.json", zf2.namelist())
         finally:
             self.httpd.packs_dir = orig_packs_dir

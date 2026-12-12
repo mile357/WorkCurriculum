@@ -1,9 +1,9 @@
 /**
- * LifeCurriculum — Guide Hub: Unified Installed Packs, Inline Domain/Skill Editor & GitHub Sync
+ * WorkCurriculum — Team: Unified Installed Packs, Inline Domain/Skill Editor & GitHub Sync
  */
 
-import { apiFetch } from "../api.js?v=41";
-import { clear, confirmActionDialog, el, openDialogModal, showToast } from "../ui-kit.js?v=41";
+import { apiFetch } from "../api.js?v=42";
+import { clear, confirmActionDialog, el, openDialogModal, showToast } from "../ui-kit.js?v=42";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
@@ -1032,25 +1032,6 @@ function buildSkillInlineEditor(skill, onRefresh) {
         })
       );
 
-      const ageSelect = el(
-        "select",
-        {
-          class: "metro-select",
-          onChange: (e) => {
-            res.age_band = e.target.value;
-          },
-        },
-        [
-          ["all-ages", "All Ages"],
-          ["8-12", "Ages 8–12"],
-          ["12-18", "Ages 12–18"],
-        ].map(([val, label]) => {
-          const opt = el("option", { value: val, text: label });
-          if (res.age_band === val) opt.selected = true;
-          return opt;
-        })
-      );
-
       const levelPills = el("div", { class: "chip-list", style: { alignItems: "center" } });
       ["2.0", "3.0", "4.0"].forEach((lvl) => {
         const active = res.covers_levels.includes(lvl);
@@ -1103,7 +1084,6 @@ function buildSkillInlineEditor(skill, onRefresh) {
           ),
           el("div", { class: "form-grid" }, [
             typeSelect,
-            ageSelect,
             el("input", {
               type: "text",
               class: "metro-input",
@@ -1451,7 +1431,7 @@ export function renderInstalledPacksSection({
         confirmActionDialog({
           eyebrow: "Required Dependents",
           title: `Remove "${pack.name}" & Dependents?`,
-          message: `Removing "${pack.name}" will also remove: ${names} (which requires it). Learner progress history is preserved if you re-install later.`,
+          message: `Removing "${pack.name}" will also remove: ${names} (which requires it). Progress history is preserved if you re-install later.`,
           confirmLabel: "Remove All",
           danger: true,
           onConfirm: () => performRemovePack(pack, true),
@@ -1459,7 +1439,7 @@ export function renderInstalledPacksSection({
         return;
       }
       expandedPacks.delete(pack.id);
-      showToast(`Removed "${pack.name}". Learner progress history was preserved.`);
+      showToast(`Removed "${pack.name}". Progress history was preserved.`);
       if (typeof onRefresh === "function") await onRefresh();
     } catch (err) {
       showToast(err.message || "Could not remove pack.", "error");
@@ -1513,8 +1493,10 @@ export function renderInstalledPacksSection({
       });
       actionsBar.appendChild(packSwitch);
 
-      // 2. Check for Updates (Refresh Icon)
-      if (repoUrl) {
+      const isCorePack = pack.storage === "core";
+
+      // 2. Check for Updates (Refresh Icon — hidden for read-only image core packs)
+      if (repoUrl && !isCorePack) {
         const refreshButton = iconBtn({
           icon: "refresh",
           label: `Check updates for ${pack.name}`,
@@ -1558,25 +1540,27 @@ export function renderInstalledPacksSection({
         })
       );
 
-      // 4. Delete Pack (Trash Icon)
-      actionsBar.appendChild(
-        iconBtn({
-          icon: "trash",
-          label: `Remove ${pack.name}`,
-          danger: true,
-          onClick: () => {
-            confirmActionDialog({
-              eyebrow: "Remove Pack",
-              title: `Remove "${pack.name}"?`,
-              message:
-                "This removes the pack files from disk. Learner progress history is preserved in the ledger if you re-install it later.",
-              confirmLabel: "Remove Pack",
-              danger: true,
-              onConfirm: () => performRemovePack(pack, false),
-            });
-          },
-        })
-      );
+      // 4. Delete Pack (Trash Icon — hidden for read-only image core packs)
+      if (!isCorePack) {
+        actionsBar.appendChild(
+          iconBtn({
+            icon: "trash",
+            label: `Remove ${pack.name}`,
+            danger: true,
+            onClick: () => {
+              confirmActionDialog({
+                eyebrow: "Remove Pack",
+                title: `Remove "${pack.name}"?`,
+                message:
+                  "This removes the pack files from disk. Progress history is preserved in the ledger if you re-install it later.",
+                confirmLabel: "Remove Pack",
+                danger: true,
+                onConfirm: () => performRemovePack(pack, false),
+              });
+            },
+          })
+        );
+      }
 
       const cardChildren = [
         el("div", { class: "pack-card-header" }, [
@@ -1586,6 +1570,7 @@ export function renderInstalledPacksSection({
               pack.disabled
                 ? el("span", { class: "badge subtle", text: "Disabled" })
                 : el("span", { class: "badge success", text: "Active" }),
+              isCorePack ? el("span", { class: "badge subtle", text: "Core" }) : null,
             ]),
             el("div", { class: "muted-copy", text: metaBits.join(" · ") }),
             pack.description

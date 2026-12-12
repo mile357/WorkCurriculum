@@ -1,22 +1,23 @@
 /**
- * LifeCurriculum — Domain, Skill Detail & Sign-Off Modals
+ * WorkCurriculum — Domain, Skill Detail & Sign-Off Modals
  */
 
-import { createBadgeSvg, formatBadgeTitle } from "../badges.js?v=41";
-import { printProficiencyScale } from "../print.js?v=41";
-import { apiFetch } from "./api.js?v=41";
+import { createBadgeSvg, formatBadgeTitle } from "../badges.js?v=42";
+import { printProficiencyScale } from "../print.js?v=42";
+import { apiFetch } from "./api.js?v=42";
 import {
-  HALF_STEP_GUIDE_LEARNER,
   LEVELS_ALL,
-  formatAgeBand,
+  SKILL_TYPE_CHIP_LABELS,
   formatCoversLevels,
   formatDate,
   formatLevel,
   formatModalityLabel,
+  halfStepGuideFor,
   isSafeHttpsUrl,
-} from "./constants.js?v=41";
-import { renderHomeView, showShineToast, toggleActiveSkill } from "./home-view.js?v=41";
-import { openQuizModal } from "./quiz-modal.js?v=41";
+  tierFallbackLabel,
+} from "./constants.js?v=42";
+import { renderHomeView, showShineToast, toggleActiveSkill } from "./home-view.js?v=42";
+import { openQuizModal } from "./quiz-modal.js?v=42";
 import {
   appHooks,
   appState,
@@ -24,17 +25,18 @@ import {
   getDownstreamUnlocks,
   getSkillById,
   isViewingOwnLearnerState,
-} from "./state.js?v=41";
+} from "./state.js?v=42";
 import {
   buildCalmCheckTip,
   clear,
   closeModal,
   createPinPad,
   el,
+  iconActionButton,
   openDialogModal,
   openModal,
   showToast,
-} from "./ui-kit.js?v=41";
+} from "./ui-kit.js?v=42";
 
 export function openDomainModal(domainId) {
   const state = appState.learnerState;
@@ -47,7 +49,7 @@ export function openDomainModal(domainId) {
     .sort((a, b) => (a.order || 0) - (b.order || 0));
 
   openDialogModal({
-    eyebrow: `Ring ${domain.ring} · ${domain.unlocked ? "Unlocked Domain" : "Domain Portal"}`,
+    eyebrow: `Ring ${domain.ring} · ${domain.unlocked ? "Unlocked domain" : "Locked domain"}`,
     title: domain.name,
     renderBody: (body, close) => {
       if (domain.badge_earned) {
@@ -62,10 +64,10 @@ export function openDomainModal(domainId) {
         const badgeBanner = el("div", { class: "modal-badge-banner" }, [
           createBadgeSvg(domainBadgeObj, { size: 46 }),
           el("div", { class: "modal-badge-banner-copy" }, [
-            el("strong", { text: "Domain Badge Earned" }),
+            el("strong", { text: "Domain complete" }),
             el("span", {
               class: "muted-copy",
-              text: `All ${stats.total || domainSkills.length} enabled skills in ${domain.name} have reached independent mastery (3.0+).`,
+              text: `All ${stats.total || domainSkills.length} enabled skills in ${domain.name} are at Proficient (3.0) or above.`,
             }),
           ]),
         ]);
@@ -80,14 +82,14 @@ export function openDomainModal(domainId) {
         const reqs = Array.isArray(domain.unmet_requirements) ? domain.unmet_requirements : [];
         body.appendChild(
           el("div", { class: "callout-banner info" }, [
-            el("strong", { text: "How to Unlock This Domain" }),
+            el("strong", { text: "How to unlock this domain" }),
             reqs.length > 0
               ? el(
                   "ul",
                   { class: "criteria-ul" },
                   reqs.map((r) => el("li", { text: r }))
                 )
-              : el("span", { class: "muted-copy", text: "Complete prerequisite Ring foundations to open this branch." }),
+              : el("span", { class: "muted-copy", text: "Complete the prerequisite foundations to open this branch." }),
           ])
         );
         if (domainSkills.length > 0) {
@@ -105,12 +107,12 @@ export function openDomainModal(domainId) {
       } else {
         body.appendChild(
           el("div", { class: "chip-list" }, [
-            el("span", { class: "badge success", text: `${stats.proficient}/${stats.total} Proficient` }),
-            el("span", { class: "badge", text: `${stats.unlocked}/${stats.total} Unlocked` }),
+            el("span", { class: "badge success", text: `${stats.proficient}/${stats.total} proficient` }),
+            el("span", { class: "badge", text: `${stats.unlocked}/${stats.total} unlocked` }),
             stats.mastered > 0
               ? el("span", {
                   class: "badge accent",
-                  text: `${stats.mastered} Mentor ${stats.mastered === 1 ? "Badge" : "Badges"}`,
+                  text: `${stats.mastered} advanced`,
                 })
               : null,
           ])
@@ -120,7 +122,7 @@ export function openDomainModal(domainId) {
             ? el("button", {
                 type: "button",
                 class: "metro-btn accent",
-                text: "Focus Domain in Tree",
+                text: "Show domain in tree",
                 onClick: () => {
                   close();
                   if (appState.treeController) appState.treeController.focusDomain(domain.id);
@@ -131,7 +133,7 @@ export function openDomainModal(domainId) {
             ? el("button", {
                 type: "button",
                 class: "metro-btn subtle",
-                text: domain.pending_quiz_submission_id ? "Level Check Pending" : "Level Check",
+                text: domain.pending_quiz_submission_id ? "Knowledge check pending" : "Knowledge check",
                 onClick: () => {
                   close();
                   openQuizModal(domain.id);
@@ -188,34 +190,31 @@ export function openSkillModal(skillId) {
     el("button", {
       type: "button",
       class: "metro-btn accent",
-      text: "Sign Off Level",
+      text: "Sign off\u2026",
       disabled: skill.status === "locked",
       onClick: () => openSignoffModal(skill.id),
     }),
     canFastForward
-      ? el("button", {
-          type: "button",
-          class: "metro-btn subtle",
-          text: "Level Check (90 sec)",
+      ? iconActionButton({
+          glyph: "?",
+          label: "Knowledge check",
           onClick: () => openQuizModal(skill.domain_id, { focusSkillId: skill.id }),
         })
       : null,
     canPinSelf
-      ? el("button", {
-          type: "button",
-          class: `metro-btn${skill.is_active ? " active" : ""}`,
-          "aria-pressed": String(Boolean(skill.is_active)),
-          text: skill.is_active ? "★ Working On" : "☆ Mark Working On",
+      ? iconActionButton({
+          glyph: skill.is_active ? "\u2605" : "\u2606",
+          label: skill.is_active ? "Focused \u2014 click to remove focus" : "Focus on this skill",
+          active: Boolean(skill.is_active),
+          // refreshAfterFocusChange refreshes this modal if it stays open (avoids clobbering modalStack on WIP swap)
           onClick: async () => {
-            // refreshAfterFocusChange refreshes this modal if it stays open (avoids clobbering modalStack on WIP swap)
             await toggleActiveSkill(skill.id);
           },
         })
       : null,
-    el("button", {
-      type: "button",
-      class: "metro-btn subtle",
-      text: "Print Proficiency Scale",
+    iconActionButton({
+      glyph: "\u2399",
+      label: "Print skill sheet",
       onClick: () => printProficiencyScale(skill, domain, state.learner.name),
     }),
   ]);
@@ -253,8 +252,9 @@ export function openSkillModal(skillId) {
         el("div", {}, [
           el("p", { class: "muted-copy", text: skill.summary }),
           el("div", { class: "chip-list", style: { marginTop: "8px" } }, [
-            el("span", { class: "badge accent tabular", text: `${skill.xp_earned || 0} XP Earned` }),
-            skill.skill_type === "habit" ? el("span", { class: "badge", text: "Habit Experiment" }) : null,
+            SKILL_TYPE_CHIP_LABELS[skill.skill_type]
+              ? el("span", { class: "badge", text: SKILL_TYPE_CHIP_LABELS[skill.skill_type] })
+              : null,
             skill.is_overridden ? el("span", { class: "badge info", text: "Customized" }) : null,
           ]),
         ]),
@@ -269,11 +269,11 @@ export function openSkillModal(skillId) {
     body.appendChild(
       el("div", { class: "callout-banner warning" }, [
         el("strong", {
-          text: `Paused at Level ${formatLevel(skill.achieved_level)} — Prerequisite Missing`,
+          text: `Paused at ${formatLevel(skill.achieved_level)} \u2014 prerequisite missing`,
         }),
         el("span", {
           class: "muted-copy",
-          text: `Your achieved progress is safely preserved in the ledger and will resume automatically once unmet prerequisites are re-earned${reqText ? `: ${reqText}` : "."}`,
+          text: `Earned progress is preserved and resumes automatically once the missing prerequisites are re-earned${reqText ? `: ${reqText}` : "."}`,
         }),
       ])
     );
@@ -281,7 +281,7 @@ export function openSkillModal(skillId) {
     const reqText = (skill.unmet_requirements || []).join(" · ") || "Complete prerequisite skills first.";
     body.appendChild(
       el("div", { class: "callout-banner info" }, [
-        el("strong", { text: "Skill Locked" }),
+        el("strong", { text: "Skill locked" }),
         el("span", { class: "muted-copy", text: reqText }),
       ])
     );
@@ -294,11 +294,11 @@ export function openSkillModal(skillId) {
     body.appendChild(
       el("div", { class: "callout-banner warning" }, [
         el("strong", {
-          text: `Level Check Proposed: ${formatLevel(skill.pending_proposed_level)} — Awaiting Guide Confirmation`,
+          text: `Knowledge check proposed ${formatLevel(skill.pending_proposed_level)} \u2014 awaiting manager confirmation`,
         }),
         el("span", {
           class: "muted-copy",
-          text: "Shown as a dotted arc on the map until a Guide confirms or adjusts it.",
+          text: "Shown as a dotted arc on the map until a manager confirms or adjusts it.",
         }),
       ])
     );
@@ -310,10 +310,10 @@ export function openSkillModal(skillId) {
     body.appendChild(
       el("div", { class: "callout-banner info" }, [
         el("strong", {
-          text: `${p.count} of ${p.required} Level 4 peer sign-offs toward Level ${formatLevel(p.target_level)}`,
+          text: `${p.count} of ${p.required} Peer Mentor sign-offs toward ${formatLevel(p.target_level)}`,
         }),
         names
-          ? el("span", { class: "muted-copy", text: `Signed off by: ${names}. One more distinct Peer Mentor (or a Guide) completes this level.` })
+          ? el("span", { class: "muted-copy", text: `Signed off by: ${names}. One more distinct Peer Mentor (or a manager) completes this level.` })
           : null,
       ])
     );
@@ -370,11 +370,7 @@ export function openSkillModal(skillId) {
   // 2.0 / 3.0 / 4.0 Skill Scale
   const tiersWrap = el("div", { class: "scale-tiers" });
   const scale = skill.scale || {};
-  [
-    ["4.0", "4.0 · Bonus Mastery & Mentor", "Go deeper or coach someone else (Guide sign-off)"],
-    ["3.0", "3.0 · Badge Target", "Independent Mastery — earn your badge"],
-    ["2.0", "2.0 · Foundations Ready", "Foundational Knowledge"],
-  ].forEach(([scoreKey, scoreTagLabel, fallbackTitle]) => {
+  ["4.0", "3.0", "2.0"].forEach((scoreKey) => {
     const tier = scale[scoreKey] || {};
     const numScore = Number(scoreKey);
     const isCurrent =
@@ -384,8 +380,8 @@ export function openSkillModal(skillId) {
     tiersWrap.appendChild(
       el("div", { class: `scale-tier${isCurrent ? " current" : ""}` }, [
         el("div", { class: "scale-tier-head" }, [
-          el("span", { class: "scale-score-tag", text: scoreTagLabel }),
-          el("strong", { text: tier.label || fallbackTitle }),
+          el("span", { class: "scale-score-tag", text: scoreKey }),
+          el("strong", { text: tier.label || tierFallbackLabel(skill.skill_type, scoreKey) }),
         ]),
         el(
           "ul",
@@ -400,7 +396,7 @@ export function openSkillModal(skillId) {
 
   body.appendChild(
     el("div", { class: "field-group" }, [
-      el("span", { class: "section-label", text: "Skill Scale" }),
+      el("span", { class: "section-label", text: "Skill scale" }),
       tiersWrap,
     ])
   );
@@ -409,7 +405,7 @@ export function openSkillModal(skillId) {
   const halfGrid = el(
     "div",
     { class: "half-step-grid" },
-    HALF_STEP_GUIDE_LEARNER.map(([score, desc]) =>
+    halfStepGuideFor(skill.skill_type).map(([score, desc]) =>
       el("div", { class: "half-step-item" }, [
         el("strong", { class: "tabular", text: `${score}: ` }),
         el("span", { class: "muted-copy", text: desc }),
@@ -420,20 +416,20 @@ export function openSkillModal(skillId) {
     el("details", {}, [
       el("summary", {
         class: "field-label half-step-summary",
-        text: "What do the levels mean? (0.0 – 4.0)",
+        text: "What do the proficiency levels mean? (0.0 – 4.0)",
       }),
       halfGrid,
     ])
   );
 
-  // Learn & Practice (Curated Learning Resources)
+  // Resources (curated learning resources)
   if (Array.isArray(skill.resources) && skill.resources.length > 0) {
     const resourceCards = [];
     for (const res of skill.resources) {
       if (!res || typeof res !== "object" || !res.title) continue;
       const typeKey = String(res.type || "").toLowerCase();
       const modalityLabel = formatModalityLabel(typeKey);
-      const modalityClass = ["book", "video", "guide", "interactive"].includes(typeKey)
+      const modalityClass = ["book", "video", "guide", "interactive", "runbook", "sandbox"].includes(typeKey)
         ? `resource-modality-pill modality-${typeKey}`
         : "resource-modality-pill";
 
@@ -451,16 +447,12 @@ export function openSkillModal(skillId) {
           });
 
       const metaChips = el("div", { class: "resource-meta-chips" });
-      const ageLabel = formatAgeBand(res.age_band);
-      if (ageLabel) {
-        metaChips.appendChild(el("span", { class: "resource-meta-chip", text: ageLabel }));
-      }
       if (res.duration_or_scope) {
         metaChips.appendChild(el("span", { class: "resource-meta-chip", text: res.duration_or_scope }));
       }
       const coversLabel = formatCoversLevels(res.covers_levels);
       if (coversLabel) {
-        metaChips.appendChild(el("span", { class: "resource-meta-chip tabular", text: coversLabel }));
+        metaChips.appendChild(el("span", { class: "resource-meta-chip tabular", text: `Covers ${coversLabel}` }));
       }
       if (res.isbn) {
         metaChips.appendChild(el("span", { class: "resource-meta-chip tabular", text: `ISBN ${res.isbn}` }));
@@ -474,7 +466,7 @@ export function openSkillModal(skillId) {
               titleNode,
             ]),
             res.co_review_recommended === true
-              ? el("span", { class: "badge warning", text: "Best explored with a Guide" })
+              ? el("span", { class: "badge warning", text: "Discuss with your manager" })
               : null,
           ]),
           res.author_or_source
@@ -489,7 +481,7 @@ export function openSkillModal(skillId) {
     if (resourceCards.length > 0) {
       body.appendChild(
         el("div", { class: "field-group" }, [
-          el("span", { class: "section-label", text: "Learn & Practice" }),
+          el("span", { class: "section-label", text: "Resources" }),
           el("div", { class: "resources-list-stack" }, resourceCards),
         ])
       );
@@ -507,12 +499,12 @@ export function openSkillModal(skillId) {
           endorsements.map((e) =>
             el("div", { class: "metro-list-item", style: { display: "flex", justifyContent: "space-between", alignItems: "center", gap: "10px", flexWrap: "wrap" } }, [
               el("div", {}, [
-                el("strong", { class: "tabular", text: `Level ${formatLevel(e.level)}` }),
+                el("strong", { class: "tabular", text: formatLevel(e.level) }),
                 el("span", { text: ` · ${e.approver_name || `User #${e.approver_id}`}` }),
                 el("span", {
                   class: `badge${e.approver_was_admin ? " accent" : ""}`,
                   style: { marginLeft: "8px" },
-                  text: e.approver_was_admin ? "Guide" : "Peer Mentor",
+                  text: e.approver_was_admin ? "Manager" : "Peer Mentor",
                 }),
               ]),
               el("span", { class: "muted-copy tabular", text: formatDate(e.created_at) }),
@@ -522,7 +514,7 @@ export function openSkillModal(skillId) {
 
   body.appendChild(
     el("div", { class: "field-group" }, [
-      el("span", { class: "section-label", text: "Sign-Off History" }),
+      el("span", { class: "section-label", text: "Sign-off history" }),
       historyList,
     ])
   );
@@ -537,7 +529,7 @@ export function openSignoffModal(skillId) {
 
   const titleEl = document.getElementById("signoffModalTitle");
   const body = document.getElementById("signoffModalBody");
-  titleEl.textContent = `Sign Off: ${skill.name}`;
+  titleEl.textContent = `Sign off: ${skill.name}`;
   clear(body);
 
   const eligibleAll =
@@ -551,7 +543,7 @@ export function openSignoffModal(skillId) {
 
   const adminOnlyHint = el("p", {
     class: "muted-copy",
-    text: "Levels 3.5 and 4.0 require a Guide. Levels 0.5–3.0 accept a Guide or two distinct Peer Mentors.",
+    text: "Levels 3.5 and 4.0 require a manager. Levels 0.5–3.0 accept a manager or two distinct Peer Mentors.",
   });
 
   const levelGrid = el("div", { class: "level-grid-8" });
@@ -586,8 +578,8 @@ export function openSignoffModal(skillId) {
           class: "form-error",
           role: "alert",
           text: requiresAdmin
-            ? "No Guide available for >3.0 sign-off."
-            : "No eligible Guide or Peer Mentors available for this skill yet.",
+            ? "No manager is available to sign off above 3.0."
+            : "No eligible manager or Peer Mentor is available for this skill yet.",
         })
       );
       return;
@@ -600,7 +592,7 @@ export function openSignoffModal(skillId) {
           type: "button",
           class: `metro-btn sm${isSelected ? " active" : ""}`,
           "aria-pressed": String(isSelected),
-          text: `${approver.name} (${approver.role === "admin" ? "Guide" : "Peer Mentor"})`,
+          text: `${approver.name} (${approver.role === "admin" ? "Manager" : "Peer Mentor"})`,
           onClick: () => {
             selectedApproverId = approver.id;
             renderApproversForLevel();
@@ -621,7 +613,7 @@ export function openSignoffModal(skillId) {
         type: "button",
         class: "metro-btn accent",
         style: { width: "100%" },
-        text: `Approve Level ${formatLevel(selectedLevel)} as ${appState.user.name}`,
+        text: `Approve ${formatLevel(selectedLevel)} as ${appState.user.name}`,
         onClick: async () => {
           approveBtn.disabled = true;
           try {
@@ -636,7 +628,7 @@ export function openSignoffModal(skillId) {
       loggedInAdminAction.appendChild(approveBtn);
     } else if (chosen) {
       activePinPad = createPinPad({
-        submitLabel: `Approve Level ${formatLevel(selectedLevel)}`,
+        submitLabel: `Approve ${formatLevel(selectedLevel)}`,
         autoSubmit: true,
         onSubmit: async (pin) => {
           await submitEndorsement(state.learner.id, skill.id, selectedLevel, chosen.id, pin);
@@ -645,7 +637,7 @@ export function openSignoffModal(skillId) {
       pinSection.appendChild(
         el("span", {
           class: "field-label",
-          text: `${chosen.name}'s 4-Digit PIN (Learner stays signed in)`,
+          text: `${chosen.name}'s 4-digit PIN`,
         })
       );
       pinSection.appendChild(activePinPad.el);
@@ -653,15 +645,16 @@ export function openSignoffModal(skillId) {
     }
   }
 
+  const isWorkSkill = skill.skill_type === "work_activity";
   const LEVEL_SUBTAGS = {
     0.5: "Starting",
-    1.0: "With Help",
+    1.0: "With help",
     1.5: "Building",
-    2.0: "Basics",
-    2.5: "Almost 3.0",
-    3.0: "Badge Target",
-    3.5: "Beyond · Guide",
-    4.0: "Mentor · Guide",
+    2.0: "Foundations",
+    2.5: isWorkSkill ? "With review" : "Nearly there",
+    3.0: isWorkSkill ? "Entrusted" : "Proficient",
+    3.5: "Beyond",
+    4.0: "Advanced",
   };
 
   LEVELS_ALL.forEach((lvl) => {
@@ -683,7 +676,7 @@ export function openSignoffModal(skillId) {
       },
       [
         el("span", { class: "tabular", text: formatLevel(lvl) }),
-        el("small", { text: LEVEL_SUBTAGS[lvl] || (lvl > 3.0 ? "Guide" : "Peer / Guide") }),
+        el("small", { text: LEVEL_SUBTAGS[lvl] || "" }),
       ]
     );
     levelBtns.set(lvl, b);
@@ -723,22 +716,24 @@ export function openSignoffModal(skillId) {
     const newlyPreview = newLevel >= 2.0 && prevLevel < 2.0 && !newlySolid && !newlyGold;
     const firstPeerMentor = newlyGold && !prevHadGold;
 
+    const homeWillCelebrate =
+      appState.view === "home" &&
+      isViewingOwnLearnerState() &&
+      Boolean(appState.learnerState?.celebrations?.pending_home?.has_any);
+
     if (appState.view === "home") {
       renderHomeView();
     } else if (appState.view === "admin" && appState.adminTab === "overview") {
       appHooks.refreshGuideHub();
     }
     if (appState.view === "tree" && appState.treeController) {
-      appHooks.renderTreeView();
-      if (
+      const shouldCelebrateMap =
         isViewingOwnLearnerState() &&
-        (newlyGold || newlySolid || newlyPreview || newlyEarnedDomain || appState.learnerState?.celebrations?.pending_map?.has_any)
-      ) {
-        if (!document.getElementById("skillModalBackdrop").hidden) {
-          closeModal("skillModalBackdrop");
-        }
-        appHooks.maybePlayMapCelebration([targetSkillId]);
+        (newlyGold || newlySolid || newlyPreview || newlyEarnedDomain || appState.learnerState?.celebrations?.pending_map?.has_any);
+      if (shouldCelebrateMap && !document.getElementById("skillModalBackdrop").hidden) {
+        closeModal("skillModalBackdrop");
       }
+      appHooks.renderTreeView(shouldCelebrateMap ? { sourceSkillIds: [targetSkillId] } : {});
     }
     if (!document.getElementById("skillModalBackdrop").hidden) {
       openSkillModal(targetSkillId);
@@ -747,7 +742,7 @@ export function openSignoffModal(skillId) {
     if (updatedSkill && updatedSkill.pending_peer_endorsement && updatedSkill.effective_level < level) {
       const p = updatedSkill.pending_peer_endorsement;
       showToast(`Recorded ${p.count}/${p.required} Peer Mentor sign-off for ${formatLevel(p.target_level)}.`);
-    } else if (newlyEarnedDomain && updatedDomain) {
+    } else if (!homeWillCelebrate && newlyEarnedDomain && updatedDomain) {
       showShineToast(
         {
           id: updatedDomain.id,
@@ -757,12 +752,12 @@ export function openSignoffModal(skillId) {
           domain_icon: updatedDomain.icon,
           badge_icon: updatedDomain.badge_icon,
         },
-        `Domain Badge Earned: ${updatedDomain.name}!`,
+        `Domain complete: ${updatedDomain.name}`,
         firstPeerMentor
-          ? `${skill.name} reached 4.0 · Peer Mentor unlocked!`
-          : `All enabled skills in ${updatedDomain.name} reached 3.0+.`
+          ? `${skill.name} reached 4.0. Peer Mentor unlocked.`
+          : `All enabled skills in ${updatedDomain.name} are at 3.0 or above.`
       );
-    } else if (newlyGold) {
+    } else if (!homeWillCelebrate && newlyGold) {
       showShineToast(
         {
           id: skill.id,
@@ -772,12 +767,12 @@ export function openSignoffModal(skillId) {
           domain_icon: updatedDomain?.icon,
           badge_icon: updatedSkill?.badge_icon,
         },
-        `Mastered 4.0: ${skill.name}`,
+        `Advanced (4.0): ${skill.name}`,
         firstPeerMentor
-          ? "Peer Mentor unlocked — you can now sign off peers up to 3.0!"
-          : "Gold badge earned!"
+          ? "Peer Mentor unlocked. You can now sign off peers up to 3.0."
+          : "Recorded at 4.0."
       );
-    } else if (newlySolid) {
+    } else if (!homeWillCelebrate && newlySolid) {
       showShineToast(
         {
           id: skill.id,
@@ -787,8 +782,8 @@ export function openSignoffModal(skillId) {
           domain_icon: updatedDomain?.icon,
           badge_icon: updatedSkill?.badge_icon,
         },
-        `Badge Earned: ${skill.name}`,
-        `Independent mastery reached at Level ${formatLevel(newLevel)}.`
+        `Proficient (3.0): ${skill.name}`,
+        `Recorded at ${formatLevel(newLevel)}.`
       );
     } else if (newlyPreview) {
       showShineToast(
@@ -800,11 +795,11 @@ export function openSignoffModal(skillId) {
           domain_icon: updatedDomain?.icon,
           badge_icon: updatedSkill?.badge_icon,
         },
-        `Foundations Ready (2.0): ${skill.name}`,
-        "Badge outline unlocked — prove it independently at 3.0 to stamp it solid!"
+        `Foundations (2.0): ${skill.name}`,
+        "Next: demonstrate it independently for Proficient (3.0)."
       );
     } else {
-      showToast(`${skill.name} updated to Level ${formatLevel(newLevel)}!`);
+      showToast(`${skill.name} recorded at ${formatLevel(newLevel)}.`);
     }
   }
 
@@ -812,13 +807,13 @@ export function openSignoffModal(skillId) {
   body.appendChild(buildCalmCheckTip());
   body.appendChild(
     el("div", { class: "field-group" }, [
-      el("span", { class: "field-label", text: "1. Select Mastery Level" }),
+      el("span", { class: "field-label", text: "Proficiency level" }),
       levelGrid,
     ])
   );
   body.appendChild(
     el("div", { class: "field-group" }, [
-      el("span", { class: "field-label", text: "2. Select Approver" }),
+      el("span", { class: "field-label", text: "Approver" }),
       approverGrid,
     ])
   );

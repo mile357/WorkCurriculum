@@ -486,14 +486,11 @@ def create_user(conn: sqlite3.Connection, name: str, role: str, pin: str) -> Dic
             {
                 "initialized": True,
                 "fresh_learner": True,
-                "home_seen_level": 1,
-                "home_seen_rank_title": "Initiate",
                 "home_seen_badge_keys": [],
                 "home_seen_mentor": False,
                 "map_seen_badge_keys": [],
                 "map_seen_unlocked_skills": None,
                 "map_seen_unlocked_domains": None,
-                "last_celebration": None,
             }
         )
         if clean_role == "learner"
