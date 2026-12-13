@@ -104,14 +104,77 @@ def build_import_payload(
     skills_list.sort(key=lambda s: (str(s.get("domain_id", "")), s.get("order", 999), str(s.get("id", ""))))
     quizzes_list.sort(key=lambda q: str(q.get("domain_id", "")))
 
+    if scope == "individual" and owner_user_id is None and (validate or strict):
+        raise ValueError("owner_user_id is required when exporting with --scope individual and --validate/--strict.")
+
     if validate or strict:
+        dup_errors: list[str] = []
+        domains_map: dict[str, dict[str, Any]] = {}
+        for i, d in enumerate(domains_list):
+            did = str(d.get("id", f"idx-{i}"))
+            if did in domains_map:
+                dup_errors.append(f"Duplicate domain id '{did}' in pack directory.")
+            domains_map[did] = {**d, "pack_id": pack_id}
+
+        skills_map: dict[str, dict[str, Any]] = {}
+        for i, s in enumerate(skills_list):
+            sid = str(s.get("id", f"idx-{i}"))
+            if sid in skills_map:
+                dup_errors.append(f"Duplicate skill id '{sid}' in pack directory.")
+            skills_map[sid] = {**s, "pack_id": pack_id}
+
+        quizzes_map: dict[str, dict[str, Any]] = {}
+        for i, q in enumerate(quizzes_list):
+            qdid = str(q.get("domain_id", f"idx-{i}"))
+            if qdid in quizzes_map:
+                dup_errors.append(f"Duplicate quiz for domain_id '{qdid}' in pack directory.")
+            quizzes_map[qdid] = {**q, "pack_id": pack_id}
+
+        # Scope-specific parity checks matching lc_engine/db_packs.py
+        if scope == "individual":
+            expected_prefix = f"ind-u{owner_user_id}-" if owner_user_id is not None else "ind-"
+            if not pack_id.startswith(expected_prefix):
+                dup_errors.append(
+                    f"Individual-scope pack id '{pack_id}' must start with '{expected_prefix}'."
+                )
+            for did in sorted(domains_map):
+                if not did.startswith("ind-"):
+                    dup_errors.append(
+                        f"Individual-scope domain id '{did}' must start with 'ind-'."
+                    )
+            for sid, sk in sorted(skills_map.items()):
+                if not sid.startswith("ind-"):
+                    dup_errors.append(
+                        f"Individual-scope skill id '{sid}' must start with 'ind-'."
+                    )
+                if sk.get("peer_mentorable") is not False:
+                    dup_errors.append(
+                        f"Individual-scope skill '{sid}' must explicitly set 'peer_mentorable': false."
+                    )
+            for qdid in sorted(quizzes_map):
+                if not qdid.startswith("ind-"):
+                    dup_errors.append(
+                        f"Individual-scope quiz domain_id '{qdid}' must start with 'ind-'."
+                    )
+        else:
+            if pack_id.startswith("ind-") or pack_id == "local-custom":
+                dup_errors.append(
+                    f"Shared pack id '{pack_id}' cannot use reserved 'ind-' prefix or 'local-custom'."
+                )
+            for did in sorted(domains_map):
+                if did.startswith("ind-"):
+                    dup_errors.append(f"Shared domain id '{did}' cannot start with reserved 'ind-' prefix.")
+            for sid in sorted(skills_map):
+                if sid.startswith("ind-"):
+                    dup_errors.append(f"Shared skill id '{sid}' cannot start with reserved 'ind-' prefix.")
+
         catalog = {
             "packs": {pack_id: dict(pack_raw)},
-            "domains": {str(d.get("id", f"idx-{i}")): {**d, "pack_id": pack_id} for i, d in enumerate(domains_list)},
-            "skills": {str(s.get("id", f"idx-{i}")): {**s, "pack_id": pack_id} for i, s in enumerate(skills_list)},
-            "quizzes": {str(q.get("domain_id", f"idx-{i}")): {**q, "pack_id": pack_id} for i, q in enumerate(quizzes_list)},
+            "domains": domains_map,
+            "skills": skills_map,
+            "quizzes": quizzes_map,
             "icons": dict(icons_map),
-            "load_errors": [],
+            "load_errors": dup_errors,
         }
         errors = validate_catalog(catalog, strict=strict, internal_hosts=internal_hosts)
         if errors:
@@ -171,7 +234,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         "--internal-hosts",
         type=str,
         default=None,
-        help="Optional comma-separated host allowlist for type='internal' resource URLs.",
+        help="Optional comma-separated host allowlist for internal/runbook/sandbox resource URLs.",
     )
     args = parser.parse_args(argv)
 

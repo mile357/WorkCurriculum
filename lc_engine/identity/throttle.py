@@ -37,19 +37,38 @@ def trust_proxy_enabled() -> bool:
 def extract_client_ip(headers: Optional[Dict[str, str]] = None, remote_addr: Optional[str] = None) -> str:
     """Resolve client IP, trusting X-Forwarded-For only when TRUST_PROXY=1.
 
-    Reads the rightmost X-Forwarded-For entry appended by the trusted reverse proxy
-    so an attacker cannot spoof an arbitrary leftmost IP to bypass throttling or
-    trigger targeted IP lockouts.
+    Combines all matching X-Forwarded-For headers (case-insensitively) and reads the
+    rightmost entry appended by the trusted reverse proxy so an attacker cannot spoof
+    an arbitrary leftmost IP or send a lowercase duplicate header to bypass throttling.
     """
     if trust_proxy_enabled() and headers:
+        xff_parts: List[str] = []
         for k, v in headers.items():
             if k.lower() == "x-forwarded-for" and v:
-                rightmost = v.rsplit(",", 1)[-1].strip()
-                if rightmost:
-                    return rightmost[:64]
+                xff_parts.append(str(v))
+        if xff_parts:
+            combined = ", ".join(xff_parts)
+            rightmost = combined.rsplit(",", 1)[-1].strip()
+            if rightmost:
+                return rightmost[:64]
     if remote_addr:
         return str(remote_addr).strip()[:64]
     return ""
+
+
+def account_throttle_keys(username: Optional[str]) -> List[str]:
+    """Return all account-scoped throttle keys (login, MFA, password/TOTP) for cleanup."""
+    if not username or not str(username).strip():
+        return []
+    u = str(username).strip().lower()
+    return [
+        f"acct:{u}",
+        f"acct:mfa:{u}",
+        f"acct:pwchange:{u}",
+        f"acct:totp_setup:{u}",
+        f"acct:totp_disable:{u}",
+        f"mfa:{u}",  # legacy cleanup
+    ]
 
 
 def build_throttle_keys(username: Optional[str] = None, client_ip: Optional[str] = None) -> List[str]:
@@ -59,6 +78,42 @@ def build_throttle_keys(username: Optional[str] = None, client_ip: Optional[str]
     if client_ip and str(client_ip).strip():
         keys.append(f"ip:{str(client_ip).strip()}")
     return keys
+
+
+def clear_account_throttle_keys(conn: sqlite3.Connection, keys: Iterable[str]) -> None:
+    """Clear account-scoped throttle keys on success and undo the speculative +1 pre-increment on ip:* keys.
+
+    Because `pre_verify_throttle` increments both `acct:*` and `ip:*` before credential verification,
+    undoing only the single speculative +1 on `ip:*` keeps prior failed-login counts intact against
+    horizontal password spraying while ensuring legitimate logins behind a shared NAT never accumulate
+    false lockouts.
+    """
+    acct_keys = [k for k in keys if k and not str(k).startswith("ip:")]
+    ip_keys = list(dict.fromkeys(k for k in keys if k and str(k).startswith("ip:")))
+    if not acct_keys and not ip_keys:
+        return
+    with DB_LOCK:
+        with conn:
+            if acct_keys:
+                placeholders = ",".join("?" for _ in acct_keys)
+                conn.execute(
+                    f"DELETE FROM auth_throttle WHERE key IN ({placeholders})",
+                    tuple(acct_keys),
+                )
+            for ip_key in ip_keys:
+                conn.execute(
+                    """
+                    UPDATE auth_throttle
+                       SET failures = MAX(0, failures - 1),
+                           locked_until = 0
+                     WHERE key = ?
+                    """,
+                    (ip_key,),
+                )
+                conn.execute(
+                    "DELETE FROM auth_throttle WHERE key = ? AND failures <= 0",
+                    (ip_key,),
+                )
 
 
 def reset_auth_throttle(conn: Optional[sqlite3.Connection] = None) -> None:

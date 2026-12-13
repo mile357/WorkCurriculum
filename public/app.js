@@ -6,23 +6,23 @@ import {
   THEME_CACHE_KEY,
   applyThemeAndAccent,
   discoverAndLoadThemes,
-} from "./theme-engine.js?v=45";
-import { createSkillTree } from "./tree.js?v=45";
-import { setCustomIcons } from "./badges.js?v=45";
-import { renderGuideHub } from "./js/guide/guide-hub.js?v=45";
-import { apiFetch, setSessionExpiredHandler } from "./js/api.js?v=45";
-import { renderLoginView, renderSetupView } from "./js/auth-views.js?v=45";
+} from "./theme-engine.js?v=46";
+import { createSkillTree } from "./tree.js?v=46";
+import { setCustomIcons } from "./badges.js?v=46";
+import { renderGuideHub } from "./js/guide/guide-hub.js?v=46";
+import { apiFetch, setSessionExpiredHandler } from "./js/api.js?v=46";
+import { renderLoginView, renderMustChangePasswordView, renderSetupView } from "./js/auth-views.js?v=46";
 import {
   acknowledgeCelebrations,
   renderHomeView,
   toggleActiveSkill,
-} from "./js/home-view.js?v=45";
-import { openDomainModal, openSkillModal } from "./js/modals.js?v=45";
-import { openQuizModal } from "./js/quiz-modal.js?v=45";
+} from "./js/home-view.js?v=46";
+import { openDomainModal, openSkillModal } from "./js/modals.js?v=46";
+import { openQuizModal } from "./js/quiz-modal.js?v=46";
 import {
   closeSettingsFlyout,
   openSettingsFlyout,
-} from "./js/settings-flyout.js?v=45";
+} from "./js/settings-flyout.js?v=46";
 import {
   appState,
   canAuthorCurricula,
@@ -36,8 +36,8 @@ import {
   resetSessionState,
   syncThemeFromUser,
   userDisplayName,
-} from "./js/state.js?v=45";
-import { maybeLaunchFirstTimeTour } from "./js/tour-and-help.js?v=45";
+} from "./js/state.js?v=46";
+import { maybeLaunchFirstTimeTour } from "./js/tour-and-help.js?v=46";
 import {
   buildViewingBanner,
   clear,
@@ -46,7 +46,7 @@ import {
   modalStack,
   openDialogModal,
   showToast,
-} from "./js/ui-kit.js?v=45";
+} from "./js/ui-kit.js?v=46";
 
 // ============================================================================
 // Learner State & Tree Lifecycle
@@ -693,10 +693,19 @@ async function navigateTo(viewName, opts = {}) {
         clear(homeEl);
         homeEl.appendChild(
           el("div", { class: "metro-slot" }, [
-            el("p", {
-              class: "form-error",
-              text: err.message || "Could not load progress right now.",
-            }),
+            el("div", { class: "slot-body" }, [
+              el("p", {
+                class: "form-error",
+                text: err.message || "Could not load progress right now.",
+              }),
+              el("button", {
+                type: "button",
+                class: "metro-btn accent sm",
+                style: { marginTop: "10px" },
+                text: "Retry",
+                onClick: () => navigateTo("home", opts),
+              }),
+            ]),
           ])
         );
       }
@@ -710,6 +719,7 @@ async function navigateTo(viewName, opts = {}) {
 
 async function openTreeView(learnerId = null) {
   const reqId = ++navSeq;
+  destroyTreeIfMounted();
   appState.inspectingLearnerId =
     learnerId === null || learnerId === undefined || Number(learnerId) === Number(appState.user?.id)
       ? null
@@ -722,6 +732,27 @@ async function openTreeView(learnerId = null) {
   } catch (err) {
     if (reqId !== navSeq || err.sessionExpired) return;
     showToast(err.message || "Could not load skill tree.", "error");
+    const mount = document.getElementById("skillTreeMount");
+    if (mount) {
+      clear(mount);
+      mount.appendChild(
+        el("div", { class: "metro-slot", style: { margin: "24px auto", maxWidth: "480px" } }, [
+          el("div", { class: "slot-body" }, [
+            el("p", {
+              class: "form-error",
+              text: err.message || "Could not load the skill tree right now.",
+            }),
+            el("button", {
+              type: "button",
+              class: "metro-btn accent sm",
+              style: { marginTop: "10px" },
+              text: "Retry",
+              onClick: () => openTreeView(learnerId),
+            }),
+          ]),
+        ])
+      );
+    }
   }
 }
 
@@ -757,6 +788,12 @@ async function performLogout(allDevices = false) {
 async function routeAfterAuth(authRes) {
   const user = (authRes && authRes.user) || appState.user;
   if (!user) return navigateTo("login");
+  if (user.must_change_password || (authRes && authRes.must_change_password)) {
+    destroyTreeIfMounted();
+    showSection("login");
+    renderMustChangePasswordView();
+    return;
+  }
   if (authRes && authRes.mfa_setup_recommended) {
     appState.mfaSetupRecommended = true;
   }
@@ -845,6 +882,55 @@ function bindChromeEvents() {
       }
     }
   });
+  let lastWakeSyncAt = 0;
+  let wakeSyncInFlight = false;
+  async function syncOnWake() {
+    if (!appState.user || appState.user.must_change_password) return;
+    if (appState.view !== "home" && appState.view !== "tree" && appState.view !== "admin") return;
+    if (modalStack.length > 0) return;
+    const flyout = document.getElementById("settingsFlyout");
+    if (flyout && flyout.classList.contains("open")) return;
+    const activeEl = document.activeElement;
+    if (
+      activeEl instanceof HTMLElement &&
+      (activeEl.tagName === "INPUT" ||
+        activeEl.tagName === "TEXTAREA" ||
+        activeEl.tagName === "SELECT" ||
+        activeEl.isContentEditable)
+    ) {
+      return;
+    }
+    const nowMs = Date.now();
+    if (wakeSyncInFlight || nowMs - lastWakeSyncAt < 5000) return;
+    lastWakeSyncAt = nowMs;
+    wakeSyncInFlight = true;
+    try {
+      await refreshCurrentUser();
+      if (appState.view === "home") {
+        await refreshLearnerState();
+        renderHomeView();
+      } else if (appState.view === "tree") {
+        await refreshLearnerState();
+        renderTreeView();
+      } else if (appState.view === "admin" && appState.adminTab === "overview") {
+        await renderGuideHub();
+      }
+    } catch {
+      // Transient background refresh errors are non-fatal
+    } finally {
+      wakeSyncInFlight = false;
+    }
+  }
+
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") syncOnWake();
+  });
+  window.addEventListener("pageshow", (evt) => {
+    if (evt && evt.persisted) syncOnWake();
+  });
+  window.addEventListener("online", () => {
+    syncOnWake();
+  });
 }
 
 async function connectAndRoute() {
@@ -865,8 +951,12 @@ async function connectAndRoute() {
       }
       syncThemeFromUser(appState.user);
       await routeAfterAuth(me);
-    } catch {
-      await navigateTo("login");
+    } catch (err) {
+      if (err && (err.status === 401 || err.sessionExpired)) {
+        await navigateTo("login");
+        return;
+      }
+      throw err;
     }
   } catch (err) {
     showSection("loading");

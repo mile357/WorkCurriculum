@@ -131,10 +131,21 @@ UNBOUNDED_3_0_VEHICLE_PATTERNS: list[tuple[re.Pattern[str], str]] = [
         re.compile(r"\bevery quarter for a year\b", re.I),
         "violates <= 1-2 week Bounded-Vehicle Rule ('every quarter for a year')",
     ),
+    (re.compile(r"\bfor (?:a|1) month\b", re.I), "violates <= 1-2 week Bounded-Vehicle Rule ('for 1 month')"),
+    (re.compile(r"\bfor (?:a|1) quarter\b", re.I), "violates <= 1-2 week Bounded-Vehicle Rule ('for a quarter')"),
+    (re.compile(r"\bfor (?:[3-9]|[1-9]\d+) weeks\b", re.I), "violates <= 1-2 week Bounded-Vehicle Rule (multi-week 3.0 window)"),
     (re.compile(r"\bfor (?:[2-9]|1\d+) months\b", re.I), "violates <= 1-2 week Bounded-Vehicle Rule (multi-month 3.0 window)"),
     (re.compile(r"\bat all times\b", re.I), "violates Bounded-Vehicle Rule (unbounded 'at all times')"),
     (re.compile(r"\b100%\s+of the time\b", re.I), "violates Bounded-Vehicle Rule (unbounded '100% of the time')"),
 ]
+
+PACK_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+DOMAIN_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+SKILL_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}\.[a-z0-9][a-z0-9_-]{0,63}$")
+MAX_IMPORT_DOMAINS = 200
+MAX_IMPORT_SKILLS = 1000
+MAX_IMPORT_QUIZZES = 200
+MAX_IMPORT_ICONS = 200
 
 TICKET_ID_RE = re.compile(
     r"\b(?:JIRA|TICKET|INC|CHG|PRB|REQ|SNOW|LIN|TASK|BUG|STORY|EPIC|ISSUE)-\d+\b"
@@ -986,6 +997,7 @@ def lint_workplace_catalog(
 ) -> list[str]:
     """Run WorkCurriculum Method I, Developmental Firewall, and EPA structural lint checks."""
     issues: list[str] = []
+    packs = catalog.get("packs") or {}
     domains = catalog.get("domains") or {}
     skills = catalog.get("skills") or {}
     quizzes = catalog.get("quizzes") or {}
@@ -995,6 +1007,25 @@ def lint_workplace_catalog(
             if pat.search(text):
                 issues.append(f"{location}: {reason} -> {text!r}")
 
+    def _scan_due_date(text: str, location: str) -> None:
+        if WORK_CONTEXT_DUE_DATE_RE.search(text):
+            issues.append(
+                f"{location}: hardcoded due date/deadline found (deadlines belong outside WorkCurriculum) -> {text!r}"
+            )
+
+    for pid, pack in sorted(packs.items()):
+        if not isinstance(pack, dict):
+            continue
+        for field in ("name", "description", "tree_name", "tree_description", "ring_horizon_label"):
+            val = str(pack.get(field) or "")
+            if val:
+                _scan_banned(val, f"pack '{pid}'.{field}")
+        rt = pack.get("ring_titles")
+        if isinstance(rt, dict):
+            for rk, rv in rt.items():
+                if isinstance(rv, str) and rv.strip():
+                    _scan_banned(rv, f"pack '{pid}'.ring_titles[{rk!r}]")
+
     for did, dom in sorted(domains.items()):
         if not isinstance(dom, dict):
             continue
@@ -1002,6 +1033,7 @@ def lint_workplace_catalog(
             val = str(dom.get(field) or "")
             if val:
                 _scan_banned(val, f"domain '{did}'.{field}")
+                _scan_due_date(val, f"domain '{did}'.{field}")
 
     for sid, sk in sorted(skills.items()):
         if not isinstance(sk, dict):
@@ -1011,6 +1043,7 @@ def lint_workplace_catalog(
             val = str(sk.get(field) or "")
             if val:
                 _scan_banned(val, f"skill '{sid}'.{field}")
+                _scan_due_date(val, f"skill '{sid}'.{field}")
 
         stype = sk.get("skill_type", "capability")
         if stype not in VALID_SKILL_TYPES:
@@ -1068,11 +1101,12 @@ def lint_workplace_catalog(
                 for idx, crit in enumerate(tier.get("criteria") or []):
                     txt = str(crit or "")
                     _scan_banned(txt, f"skill '{sid}'.scale['{lvl}'].criteria[{idx}]")
+                    _scan_due_date(txt, f"skill '{sid}'.scale['{lvl}'].criteria[{idx}]")
                     if TICKET_ID_RE.search(txt):
                         issues.append(
                             f"skill '{sid}'.scale['{lvl}'].criteria[{idx}]: hardcoded ticket ID found -> {txt!r}"
                         )
-                    if lvl == "3.0" and stype == "work_activity":
+                    if lvl == "3.0":
                         for pat, reason in UNBOUNDED_3_0_VEHICLE_PATTERNS:
                             if pat.search(txt):
                                 issues.append(
@@ -1095,20 +1129,20 @@ def lint_workplace_catalog(
             for ridx, res in enumerate(sk.get("resources") or []):
                 if not isinstance(res, dict):
                     continue
+                for rfield in ("title", "notes"):
+                    rval = str(res.get(rfield) or "")
+                    if rval:
+                        _scan_banned(rval, f"skill '{sid}'.resources[{ridx}].{rfield}")
                 rtype = res.get("type")
                 if rtype not in VALID_RESOURCE_TYPES:
                     issues.append(
                         f"skill '{sid}'.resources[{ridx}]: invalid resource type {rtype!r}."
                     )
                 res_exp = res.get("experience_level")
-                res_age = res.get("age_band")
-                if res_exp is not None and res_exp not in VALID_EXPERIENCE_LEVELS:
+                if res_exp is None or res_exp not in VALID_EXPERIENCE_LEVELS:
                     issues.append(
-                        f"skill '{sid}'.resources[{ridx}]: invalid experience_level {res_exp!r}."
-                    )
-                elif res_exp is None and (res_age is None or res_age not in VALID_AGE_BANDS):
-                    issues.append(
-                        f"skill '{sid}'.resources[{ridx}]: must set valid 'experience_level' (or legacy 'age_band')."
+                        f"skill '{sid}'.resources[{ridx}]: strict workplace resources must set valid 'experience_level' "
+                        f"({sorted(VALID_EXPERIENCE_LEVELS)}); legacy 'age_band' alone is not accepted in --strict mode."
                     )
 
     for q_did, quiz in sorted(quizzes.items()):
@@ -1128,6 +1162,14 @@ def lint_workplace_catalog(
                     val = str(q.get(field) or "")
                     if val:
                         _scan_banned(val, f"quiz '{q_did}'.skill_checks[{sidx}].questions[{qidx}].{field}")
+                for oidx, opt in enumerate(q.get("options") or []):
+                    if isinstance(opt, dict):
+                        olbl = str(opt.get("label") or "")
+                        if olbl:
+                            _scan_banned(
+                                olbl,
+                                f"quiz '{q_did}'.skill_checks[{sidx}].questions[{qidx}].options[{oidx}].label",
+                            )
 
     return issues
 
@@ -1149,6 +1191,16 @@ def validate_catalog(
     skills = catalog.get("skills") or {}
     quizzes = catalog.get("quizzes") or {}
 
+    icons = catalog.get("icons") or {}
+    if len(domains) > MAX_IMPORT_DOMAINS:
+        errors.append(f"Catalog exceeds maximum of {MAX_IMPORT_DOMAINS} domains (got {len(domains)}).")
+    if len(skills) > MAX_IMPORT_SKILLS:
+        errors.append(f"Catalog exceeds maximum of {MAX_IMPORT_SKILLS} skills (got {len(skills)}).")
+    if len(quizzes) > MAX_IMPORT_QUIZZES:
+        errors.append(f"Catalog exceeds maximum of {MAX_IMPORT_QUIZZES} quizzes (got {len(quizzes)}).")
+    if len(icons) > MAX_IMPORT_ICONS:
+        errors.append(f"Catalog exceeds maximum of {MAX_IMPORT_ICONS} icons (got {len(icons)}).")
+
     if not packs:
         errors.append("No curriculum packs found.")
 
@@ -1162,6 +1214,10 @@ def validate_catalog(
                 errors.append(f"pack '{pid}': missing or empty required field '{field}'.")
         if pack.get("id") and pack.get("id") != pid:
             errors.append(f"pack '{pid}': id '{pack.get('id')}' does not match key '{pid}'.")
+        if isinstance(pack.get("id"), str) and pack.get("id") and not PACK_ID_RE.match(pack["id"]):
+            errors.append(
+                f"pack '{pid}': id '{pack['id']}' must match ^[a-z0-9][a-z0-9_-]{{0,63}}$ (max 64 chars, no dots)."
+            )
         rt = pack.get("ring_titles")
         if rt is not None:
             if not isinstance(rt, dict):
@@ -1190,6 +1246,10 @@ def validate_catalog(
                 errors.append(f"domain '{did}': missing or empty required field '{field}'.")
         if dom.get("id") and dom.get("id") != did:
             errors.append(f"domain '{did}': id '{dom.get('id')}' does not match key '{did}'.")
+        if isinstance(dom.get("id"), str) and dom.get("id") and not DOMAIN_ID_RE.match(dom["id"]):
+            errors.append(
+                f"domain '{did}': id '{dom['id']}' must match ^[a-z0-9][a-z0-9_-]{{0,63}}$ (max 64 chars)."
+            )
         if not _is_valid_ring(dom.get("ring")):
             errors.append(
                 f"domain '{did}': 'ring' must be an integer between {MIN_RING} and {MAX_RING} (got {dom.get('ring')!r})."
@@ -1216,7 +1276,14 @@ def validate_catalog(
                 errors.append(f"skill '{sid}': missing or empty required field '{field}'.")
         if sk.get("id") and sk.get("id") != sid:
             errors.append(f"skill '{sid}': id '{sk.get('id')}' does not match key '{sid}'.")
+        if isinstance(sk.get("id"), str) and sk.get("id") and not SKILL_ID_RE.match(sk["id"]):
+            errors.append(
+                f"skill '{sid}': id '{sk['id']}' must match '<domain_id>.<slug>' (each segment 1-64 lowercase chars/digits/_/-)."
+            )
         did = sk.get("domain_id")
+        if isinstance(did, str) and did and isinstance(sk.get("id"), str) and sk.get("id"):
+            if not sk["id"].startswith(f"{did}."):
+                errors.append(f"skill '{sid}': id must start with '{did}.' to match its domain_id.")
         if isinstance(did, str) and did and did not in domains:
             errors.append(f"skill '{sid}': dangling domain_id '{did}'.")
         if not _is_number(sk.get("order")):
@@ -1360,7 +1427,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         "--internal-hosts",
         type=str,
         default=None,
-        help="Comma-separated allowlist of hostnames for type='internal' https:// URLs (defaults to WC_INTERNAL_RESOURCE_HOSTS env var).",
+        help="Comma-separated allowlist of hostnames for internal/runbook/sandbox https:// URLs (defaults to WC_INTERNAL_RESOURCE_HOSTS env var).",
     )
     args = parser.parse_args(argv)
 

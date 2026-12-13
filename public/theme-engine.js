@@ -6,19 +6,19 @@
  *   - Curated personal accent hues + invariant semantic status colors
  */
 
-export const ASSET_VERSION = "45";
+export const ASSET_VERSION = "46";
 export const THEME_CACHE_KEY = "lifecurriculum_active_theme_cache_v1";
 export const CANONICAL_THEME_ID = "atlas";
-export const DEFAULT_ACCENT_HEX = "#1F8A88";
+export const DEFAULT_ACCENT_HEX = "#177573";
 
 export const ATLAS_ACCENTS = [
-  { name: "Compass Teal", hex: "#1F8A88" },
+  { name: "Compass Teal", hex: "#177573" },
   { name: "Atlas Cobalt", hex: "#2D6CDF" },
   { name: "Ocean Cerulean", hex: "#0E7C9E" },
   { name: "Celestial Indigo", hex: "#635BFF" },
   { name: "Sextant Plum", hex: "#8B4FA8" },
   { name: "Canyon Rose", hex: "#B84A6E" },
-  { name: "Terracotta", hex: "#C85A32" },
+  { name: "Terracotta", hex: "#B34B24" },
 ];
 
 export const FALLBACK_THEMES = [
@@ -104,10 +104,10 @@ function mixHexColors(hexA, hexB, amount) {
 }
 
 export function getContrastColor(hexColor) {
-  const { r, g, b, hex } = parseHexColor(hexColor, DEFAULT_ACCENT_HEX);
-  const yiq = (r * 299 + g * 587 + b * 114) / 1000;
+  const { hex } = parseHexColor(hexColor, DEFAULT_ACCENT_HEX);
   const whiteContrast = contrastRatio(hex, "#FFFFFF");
-  return whiteContrast >= 2.8 && yiq < 155 ? "#FFFFFF" : "#11161C";
+  const darkContrast = contrastRatio(hex, "#11161C");
+  return whiteContrast >= 4.5 || whiteContrast >= darkContrast ? "#FFFFFF" : "#11161C";
 }
 
 export function ensureReadableOnSurface(fgHex, bgHex, minRatio = 4.5) {

@@ -37,7 +37,7 @@ class TestBuilderStandalone(unittest.TestCase):
         )
         self.assertEqual(report["summary"]["packs"], 1)
         self.assertEqual(report["summary"]["domains"], 1)
-        self.assertEqual(report["summary"]["skills"], 3)
+        self.assertEqual(report["summary"]["skills"], 4)
         self.assertEqual(report["summary"]["quizzes"], 1)
         self.assertEqual(report["summary"]["icons"], 1)
         self.assertEqual(report["summary"]["day1_roots"], 1)
@@ -51,7 +51,7 @@ class TestBuilderStandalone(unittest.TestCase):
         self.assertTrue(parsed["ok"])
         self.assertEqual(parsed["errors"], [])
 
-    def test_schemas_and_templates_are_valid_json(self) -> None:
+    def test_schemas_and_templates_are_valid_json_and_pass_strict(self) -> None:
         for folder in (SCHEMAS_DIR, TEMPLATES_DIR):
             files = sorted(folder.glob("*.json"))
             self.assertGreater(len(files), 0, f"Expected JSON files in {folder}")
@@ -59,6 +59,25 @@ class TestBuilderStandalone(unittest.TestCase):
                 with path.open("r", encoding="utf-8") as fh:
                     data = json.load(fh)
                 self.assertIsInstance(data, dict, f"{path.name} must parse to a JSON object")
+
+        # Assembling all builder/templates/*.json into a catalog must pass validate_catalog(strict=True)
+        pack = json.loads((TEMPLATES_DIR / "pack.json").read_text(encoding="utf-8"))
+        dom = json.loads((TEMPLATES_DIR / "domain.json").read_text(encoding="utf-8"))
+        quiz = json.loads((TEMPLATES_DIR / "quiz-v2-partial.json").read_text(encoding="utf-8"))
+        skills = {}
+        for name in ("skill-capability.json", "skill-work-activity.json", "skill-habit.json"):
+            sk = json.loads((TEMPLATES_DIR / name).read_text(encoding="utf-8"))
+            skills[sk["id"]] = {**sk, "pack_id": pack["id"]}
+        catalog = {
+            "packs": {pack["id"]: pack},
+            "domains": {dom["id"]: {**dom, "pack_id": pack["id"]}},
+            "skills": skills,
+            "quizzes": {quiz["domain_id"]: {**quiz, "pack_id": pack["id"]}},
+            "icons": {},
+            "load_errors": [],
+        }
+        errs = validate.validate_catalog(catalog, strict=True)
+        self.assertEqual(errs, [], f"Assembled templates failed strict validation: {errs}")
 
     def test_export_bundle_produces_import_api_shape(self) -> None:
         payload = export_bundle.build_import_payload(
@@ -73,17 +92,18 @@ class TestBuilderStandalone(unittest.TestCase):
         self.assertEqual(set(bundle.keys()), {"pack", "domains", "skills", "quizzes", "icons"})
         self.assertEqual(bundle["pack"]["id"], "incident-response-starter")
         self.assertEqual(len(bundle["domains"]), 1)
-        self.assertEqual(len(bundle["skills"]), 3)
+        self.assertEqual(len(bundle["skills"]), 4)
         self.assertEqual(len(bundle["quizzes"]), 1)
         self.assertIn("incident-triage", bundle["icons"])
         self.assertIn("<svg", bundle["icons"]["incident-triage"])
 
-    def test_export_bundle_cli_writes_individual_scope_file(self) -> None:
+    def test_export_bundle_cli_enforces_individual_scope_prefixes(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             out_path = Path(tmp) / "bundle.json"
-            buf = io.StringIO()
-            with contextlib.redirect_stdout(buf):
-                rc = export_bundle.main(
+            # Non-ind-u7- shared pack must fail --scope individual --owner-user-id 7 --strict
+            err_buf = io.StringIO()
+            with contextlib.redirect_stderr(err_buf):
+                rc_bad = export_bundle.main(
                     [
                         str(EXAMPLE_PACK_DIR),
                         "--scope",
@@ -95,11 +115,70 @@ class TestBuilderStandalone(unittest.TestCase):
                         str(out_path),
                     ]
                 )
-            self.assertEqual(rc, 0)
+            self.assertEqual(rc_bad, 1)
+            self.assertIn("ind-u7-", err_buf.getvalue())
+
+            # A properly namespaced ind-u7-* pack with peer_mentorable: false exports cleanly
+            ind_dir = Path(tmp) / "ind-u7-growth"
+            (ind_dir / "domains" / "ind-u7-focus" / "skills").mkdir(parents=True)
+            (ind_dir / "pack.json").write_text(
+                json.dumps({"id": "ind-u7-growth", "name": "Priya Track", "version": "1.0.0"}),
+                encoding="utf-8",
+            )
+            (ind_dir / "domains" / "ind-u7-focus" / "domain.json").write_text(
+                json.dumps(
+                    {
+                        "id": "ind-u7-focus",
+                        "name": "Focus Area",
+                        "short_name": "Focus",
+                        "ring": 1,
+                        "order": 1,
+                        "description": "Tailored growth area.",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            (ind_dir / "domains" / "ind-u7-focus" / "skills" / "api-design.json").write_text(
+                json.dumps(
+                    {
+                        "id": "ind-u7-focus.api-design",
+                        "domain_id": "ind-u7-focus",
+                        "name": "API Contract Review",
+                        "summary": "Review internal HTTP contracts for backward compatibility.",
+                        "order": 1,
+                        "skill_type": "capability",
+                        "peer_mentorable": False,
+                        "experience_level": "practitioner",
+                        "unlock_rules": None,
+                        "scale": {
+                            "2.0": {"label": "Foundations", "criteria": ["Identifies breaking API schema changes."]},
+                            "3.0": {"label": "Proficient", "criteria": ["Reviews an API diff using a checklist in one session."]},
+                            "4.0": {"label": "Advanced (Complete at least one)", "criteria": ["Publishes an API contract checklist for the team."]},
+                        },
+                        "resources": [],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc_ok = export_bundle.main(
+                    [
+                        str(ind_dir),
+                        "--scope",
+                        "individual",
+                        "--owner-user-id",
+                        "7",
+                        "--strict",
+                        "-o",
+                        str(out_path),
+                    ]
+                )
+            self.assertEqual(rc_ok, 0)
             written = json.loads(out_path.read_text(encoding="utf-8"))
             self.assertEqual(written["scope"], "individual")
             self.assertEqual(written["owner_user_id"], 7)
-            self.assertEqual(written["bundle"]["pack"]["id"], "incident-response-starter")
+            self.assertEqual(written["bundle"]["pack"]["id"], "ind-u7-growth")
 
     def test_dag_cycle_and_day1_habit_root_rejected(self) -> None:
         base_catalog = validate.load_pack_dir(EXAMPLE_PACK_DIR)

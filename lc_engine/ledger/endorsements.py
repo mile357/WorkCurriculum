@@ -47,7 +47,7 @@ def grant_endorsement(
             raise ValidationError(f"Skill '{sid}' is currently disabled.")
         skill_hash = compute_skill_hash(skill_def)
 
-        if conn.in_transaction:
+        def _insert_endorsement() -> int:
             cur = conn.execute(
                 """
                 INSERT INTO endorsements
@@ -56,7 +56,19 @@ def grant_endorsement(
                 """,
                 (int(learner_id), sid, level_x2, approver["id"], authority, now, skill_hash),
             )
-            eid = int(cur.lastrowid)
+            new_eid = int(cur.lastrowid)
+            # If a Peer Mentor endorses directly via POST /api/endorsements, atomically close
+            # their open signoff_request so one request cannot be replayed for repeated rows.
+            if authority == "peer" and not via_signoff_request:
+                conn.execute(
+                    """
+                    UPDATE signoff_requests
+                    SET status = 'approved', resolved_at = ?, endorsement_id = ?
+                    WHERE learner_id = ? AND approver_id = ? AND skill_id = ?
+                      AND status = 'pending' AND expires_at > ?
+                    """,
+                    (now, new_eid, int(learner_id), approver["id"], sid, now),
+                )
             record_security_event(
                 conn,
                 "endorsement_recorded",
@@ -66,32 +78,16 @@ def grant_endorsement(
                     "skill_id": sid,
                     "level": x2_to_level(level_x2),
                     "authority": authority,
-                    "endorsement_id": eid,
+                    "endorsement_id": new_eid,
                 },
             )
+            return new_eid
+
+        if conn.in_transaction:
+            eid = _insert_endorsement()
         else:
             with conn:
-                cur = conn.execute(
-                    """
-                    INSERT INTO endorsements
-                      (learner_id, skill_id, level_x2, approver_id, approver_authority, created_at, revoked_by_batch_id, skill_hash)
-                    VALUES (?, ?, ?, ?, ?, ?, NULL, ?)
-                    """,
-                    (int(learner_id), sid, level_x2, approver["id"], authority, now, skill_hash),
-                )
-                eid = int(cur.lastrowid)
-                record_security_event(
-                    conn,
-                    "endorsement_recorded",
-                    actor_id=approver["id"],
-                    subject_id=int(learner_id),
-                    meta={
-                        "skill_id": sid,
-                        "level": x2_to_level(level_x2),
-                        "authority": authority,
-                        "endorsement_id": eid,
-                    },
-                )
+                eid = _insert_endorsement()
 
     perf_cache.bump_endorsements(conn)
     return {

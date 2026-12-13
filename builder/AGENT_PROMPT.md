@@ -31,7 +31,7 @@ WorkCurriculum is a **developmental capability engine** for adults at work — e
      - `"habit"`: Bounded cadence/practice experiment (e.g., 1–2 week handoff rhythm with graceful reset). **FORBIDDEN on Ring 1 Day-1 roots.**
    - **≤ 1–2 Week Bounded-Vehicle Rule**: Every `work_activity` skill's `3.0` criteria MUST be verifiable within a bounded **≤ 1–2 week** work vehicle (a single sprint, 1-week rotation, single release, or 1–2 week review cycle) — NEVER `"for 6 months"`, `"over a full year"`, `"at all times"`, or `"100% of the time"`.
    - **Default Unlock Gates at `2.0`**: Prefer whole-number `min_level: 2.0` prerequisites (reserve `3.0` gates only for genuine safety or high-risk operational hazards; never use fractional `min_level` like `2.5`).
-   - **Individual Tracks (`ind-*`)**: If authoring a bespoke individual-track pack for a specific team member (user ID `<uid>`), name the pack ID **`ind-u<uid>-<slug>`**, prefix all domain and skill IDs with **`ind-u<uid>-`** (or `ind-`), and ALWAYS set `"peer_mentorable": false` on every skill. Shared-pack skills default to `"peer_mentorable": true`.
+   - **Individual Tracks (`ind-*`)**: If authoring a bespoke individual-track pack for a specific team member (user ID `<uid>`), name the pack ID **`ind-u<uid>-<slug>`** (max 64 chars, lowercase letters/digits/`_`/`-`, no dots), prefix all domain and skill IDs with **`ind-u<uid>-`** (or `ind-`), and ALWAYS set `"peer_mentorable": false` on every skill. Shared-pack IDs cannot start with `ind-` or equal `local-custom`, and shared skills default to `"peer_mentorable": true`.
 3. **Gordon L.E.T. Autonomy & Psychological Safety**:
    - Frame names, summaries, and criteria around capability, autonomy, and shared operational clarity.
    - `4.0` mentoring criteria must model Active Listening, safe struggle, and descriptive criterion-based feedback — never taking over or lecturing.
@@ -52,6 +52,11 @@ Follow the JSON Schemas in `schemas/` (`pack.schema.json`, `domain.schema.json`,
     ├── quiz.json                      # Optional v2 Knowledge Check (max_level: 2.0, partial_coverage allowed)
     └── skills/<skill-slug>.json       # id: "<domain-id>.<skill-slug>"
 ```
+
+**Tree Grouping, Rings, IDs & Icons**:
+- **ID rules (strict server import parity)**: `pack.id` and `domain.id` MUST match `^[a-z0-9][a-z0-9_-]{0,63}$` (max 64 chars, no dots). `skill.id` MUST match `<domain_id>.<slug>` (each segment 1–64 chars of `[a-z0-9_-]`).
+- **Tree grouping (`pack.json`)**: Set `"tree_id"`, `"tree_name"`, `"tree_description"`, `"ring_titles"` (e.g. `{"1": "RING 1 · FOUNDATIONS", "2": "RING 2 · APPLIED OPERATIONS"}`), and `"ring_horizon_label"` (e.g. `"Advanced Tracks Ahead"`) so your workplace tree gets clean headers instead of generic fallbacks. Multiple packs sharing the same `"tree_id"` merge onto one skill tree.
+- **Icons (`icons/<name>.svg` or built-in keys)**: Place clean 24×24 monochrome SVGs in `icons/<icon-name>.svg` (no `<script>`, `<style>`, `<use>`, `on*`, or external `href`; max `<g>` nesting depth 32) and reference `<icon-name>` in `domain.icon` or `skill.badge_icon`. Built-in icon keys include `shield`, `compass`, `flame`, `wrench`, `cpu`, `heart`, `book`, `scale`, `users`, `leaf`, `globe`, `star`, `briefcase`, `terminal`, `lock`, `chart`.
 
 **Resource rules**:
 - `type`: `"book"`, `"video"`, `"guide"`, `"interactive"`, `"runbook"`, `"sandbox"`, or `"internal"`.
@@ -78,4 +83,4 @@ python3 validate.py <pack-dir> --strict
 python3 export_bundle.py <pack-dir> --scope individual --owner-user-id <uid> --strict -o <pack-id>-bundle.json
 ```
 
-Fix every single error reported by `validate.py --strict` before presenting your work, and tell the user the exact exported `*-bundle.json` path ready to upload in WorkCurriculum (**Team → Curriculum & Packs → Encrypted DB Packs & Bundle Import**).
+Fix every single error reported by `validate.py --strict` before presenting your work, and tell the user the exact exported `*-bundle.json` path ready to upload in WorkCurriculum (**Team → Curriculum & Sync → Encrypted DB Packs & Bundle Import**, or directly from a report's card on **Team → My team** for an individual track).

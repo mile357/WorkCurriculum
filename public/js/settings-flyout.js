@@ -9,17 +9,17 @@ import {
   getEffectiveThemeAccent,
   getEffectiveThemeMode,
   getThemeAccents,
-} from "../theme-engine.js?v=45";
-import { apiFetch } from "./api.js?v=45";
+} from "../theme-engine.js?v=46";
+import { apiFetch } from "./api.js?v=46";
 import {
   appHooks,
   appState,
   isSuperAdmin,
   registerSessionResetHook,
   userDisplayName,
-} from "./state.js?v=45";
-import { openHelpModal, openTourModal } from "./tour-and-help.js?v=45";
-import { clear, el, showToast } from "./ui-kit.js?v=45";
+} from "./state.js?v=46";
+import { openHelpModal, openTourModal } from "./tour-and-help.js?v=46";
+import { clear, el, showToast } from "./ui-kit.js?v=46";
 
 let totpSetupState = null; // { secret, otpauth_uri, qr_rows?, recovery_codes? } | null
 
@@ -78,9 +78,51 @@ async function copyToClipboard(text, label) {
       return;
     }
   } catch {
-    // fallback below
+    // fall through to execCommand fallback (plain-HTTP LAN origins)
+  }
+  try {
+    const ta = document.createElement("textarea");
+    ta.value = String(text || "");
+    ta.setAttribute("readonly", "");
+    ta.style.position = "fixed";
+    ta.style.left = "-9999px";
+    ta.style.top = "0";
+    document.body.appendChild(ta);
+    ta.focus();
+    ta.select();
+    const ok = document.execCommand && document.execCommand("copy");
+    document.body.removeChild(ta);
+    if (ok) {
+      showToast(`Copied ${label}.`);
+      return;
+    }
+  } catch {
+    // fall through to manual instruction
   }
   showToast(`Select and copy the ${label} manually.`);
+}
+
+function downloadTextFile(filename, text) {
+  const blob = new Blob([String(text || "")], { type: "text/plain;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+}
+
+function ssoProviderDisplayName(user) {
+  const method = String((user && user.auth_method) || "").toLowerCase();
+  const providers = Array.isArray(appState.oidcProviders) ? appState.oidcProviders : [];
+  const matched = providers.find((p) => String(p.id || "").toLowerCase() === method);
+  if (matched && matched.label) return matched.label;
+  if (method === "google") return "Google Workspace";
+  if (method === "entra") return "Microsoft Entra ID";
+  if (providers.length === 1 && providers[0].label) return providers[0].label;
+  return "your SSO identity provider";
 }
 
 async function persistThemeSettings(nextSettings) {
@@ -169,10 +211,10 @@ function buildAccountSecuritySection() {
     ])
   );
 
-  // 2. Two-Factor Auth (TOTP) — local-credential accounts only; SSO-only users manage MFA in Entra ID
+  // 2. Two-Factor Auth (TOTP) — local-credential accounts only; SSO-only users manage MFA via their IdP
   const totpEnabled = Boolean(user.totp_enabled);
   const hasLocalCreds = Boolean(user.has_local_credentials);
-  const totpCard = el("div", { class: "flyout-security-card" });
+  const totpCard = el("div", { id: "flyoutTotpCard", class: "flyout-security-card" });
 
   if (!hasLocalCreds) {
     totpCard.appendChild(
@@ -181,7 +223,7 @@ function buildAccountSecuritySection() {
         el("p", {
           class: "muted-copy",
           style: { fontSize: "12px", marginTop: "4px" },
-          text: "Two-factor authentication is managed by Microsoft Entra ID.",
+          text: `Two-factor authentication is managed by ${ssoProviderDisplayName(user)}.`,
         }),
       ])
     );
@@ -247,6 +289,18 @@ function buildAccountSecuritySection() {
               class: "metro-btn subtle sm",
               text: "Copy codes",
               onClick: () => copyToClipboard(codes.join("\n"), "recovery codes"),
+            }),
+            el("button", {
+              type: "button",
+              class: "metro-btn subtle sm",
+              text: "Download .txt",
+              onClick: () => {
+                downloadTextFile(
+                  "workcurriculum-recovery-codes.txt",
+                  `WorkCurriculum Recovery Codes\nKeep these in a secure password manager. Each code works once.\n\n${codes.join("\n")}\n`
+                );
+                showToast("Downloaded recovery codes.");
+              },
             }),
             el("button", {
               type: "button",
@@ -405,10 +459,12 @@ function buildAccountSecuritySection() {
         id: "totpDisableCodeInput",
         type: "text",
         class: "metro-input tabular",
-        inputmode: "numeric",
+        inputmode: "text",
+        autocapitalize: "characters",
+        spellcheck: "false",
         autocomplete: "one-time-code",
-        placeholder: "6-digit code",
-        maxlength: "12",
+        placeholder: "6-digit code or recovery code",
+        maxlength: "32",
       });
       const errEl = el("p", { class: "form-error", role: "alert", hidden: true });
       const disableBtn = el("button", {
@@ -764,11 +820,21 @@ export async function openSettingsFlyout({ openTotpSetup = false } = {}) {
   flyout.setAttribute("aria-hidden", "false");
   document.getElementById("settingsToggleBtn").setAttribute("aria-expanded", "true");
   const closeBtn = document.getElementById("settingsCloseBtn");
-  if (closeBtn instanceof HTMLElement) {
-    requestAnimationFrame(() => {
-      if (flyout.classList.contains("open")) closeBtn.focus();
-    });
-  }
+  requestAnimationFrame(() => {
+    if (!flyout.classList.contains("open")) return;
+    if (openTotpSetup) {
+      const totpCard = document.getElementById("flyoutTotpCard");
+      if (totpCard && typeof totpCard.scrollIntoView === "function") {
+        totpCard.scrollIntoView({ behavior: "smooth", block: "start" });
+      }
+      const verifyInput = document.getElementById("totpVerifyCodeInput");
+      if (verifyInput instanceof HTMLElement) {
+        verifyInput.focus();
+        return;
+      }
+    }
+    if (closeBtn instanceof HTMLElement) closeBtn.focus();
+  });
 }
 
 export function closeSettingsFlyout({ restoreFocus = true } = {}) {

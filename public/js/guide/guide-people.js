@@ -2,10 +2,10 @@
  * WorkCurriculum — Super Admin: Directory & Visibility Grants (People CRUD, CSV Import, Grants, Archive/Purge)
  */
 
-import { apiFetch } from "../api.js?v=45";
-import { formatDate } from "../constants.js?v=45";
-import { appState, userDisplayName } from "../state.js?v=45";
-import { clear, confirmActionDialog, el, openDialogModal, showToast } from "../ui-kit.js?v=45";
+import { apiFetch } from "../api.js?v=46";
+import { formatDate } from "../constants.js?v=46";
+import { appState, userDisplayName } from "../state.js?v=46";
+import { clear, confirmActionDialog, el, openDialogModal, showToast } from "../ui-kit.js?v=46";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
@@ -349,7 +349,7 @@ export function openPersonDialog(user, activeUsers = [], onSaved) {
           el("details", { class: "dir-creds-details", open: !isEdit && !appState.oidcEnabled }, [
             el("summary", {
               class: "field-label half-step-summary",
-              text: isEdit ? "Reset local credentials (optional)" : "Local credentials (optional if using Microsoft SSO)",
+              text: isEdit ? "Reset local credentials (optional)" : "Local credentials (optional if using SSO)",
             }),
             el("div", { class: "slot-body", style: { padding: "10px 0 0" } }, [
               el("div", { class: "field-group" }, [
@@ -560,7 +560,7 @@ function openAddGrantDialog(activeUsers, onSaved) {
         [
           el("p", {
             class: "muted-copy",
-            text: "Grant temporary downward visibility for dotted-line managers, mentors, or HRBPs. Grants expire automatically and are logged.",
+            text: "Grant temporary downward visibility for dotted-line managers, cross-team leads, or mentors. Grants expire automatically and are logged.",
           }),
           el("div", { class: "field-group" }, [
             el("label", { class: "field-label", for: "grantViewerSelect", text: "Viewer" }),
@@ -630,7 +630,113 @@ export async function renderDirectoryAndGrantsTab(container, { onRefreshHub } = 
       );
     });
 
-    // Section 1: Active People Directory
+    // Section 1: Active People Directory (update table body in place on filter input)
+    const dirTableContainer = el("div", {});
+
+    const renderDirTable = () => {
+      clear(dirTableContainer);
+      const q = searchQuery.trim().toLowerCase();
+      const filtered = activeUsers.filter((u) => {
+        if (!q) return true;
+        return (
+          userDisplayName(u).toLowerCase().includes(q) ||
+          String(u.email || "").toLowerCase().includes(q) ||
+          String(u.job_title || "").toLowerCase().includes(q)
+        );
+      });
+      if (filtered.length === 0) {
+        dirTableContainer.appendChild(
+          el("div", { class: "slot-body" }, [
+            el("p", { class: "muted-copy", text: "No matching people found." }),
+          ])
+        );
+        return;
+      }
+      const rows = filtered.map((u) => {
+        const name = userDisplayName(u);
+        const isSelf = appState.user && Number(u.id) === Number(appState.user.id);
+        const mgr = u.manager_id != null ? userById.get(Number(u.manager_id)) : null;
+
+        const capChips = [
+          u.is_super_admin ? el("span", { class: "badge accent", text: "Org Admin" }) : null,
+          u.can_author_curricula ? el("span", { class: "badge info", text: "Author" }) : null,
+        ].filter(Boolean);
+
+        const ssoLinked = Boolean(u.sso_linked || u.entra_linked);
+        const ssoProvNames = Array.isArray(u.sso_providers) && u.sso_providers.length
+          ? u.sso_providers
+              .map((p) => (p === "entra" ? "Microsoft" : p === "google" ? "Google" : "OIDC"))
+              .join(", ")
+          : "";
+        const authChips = [
+          ssoLinked
+            ? el("span", {
+                class: "badge subtle",
+                text: "SSO",
+                title: ssoProvNames ? `Linked SSO: ${ssoProvNames}` : "SSO linked",
+              })
+            : null,
+          u.has_local_credentials ? el("span", { class: "badge subtle", text: "Local" }) : null,
+          u.totp_enabled ? el("span", { class: "badge success", text: "2FA" }) : null,
+        ].filter(Boolean);
+
+        return el("tr", {}, [
+          el("td", {}, [
+            el("strong", { text: name }),
+            isSelf ? el("span", { class: "badge info", style: { marginLeft: "6px" }, text: "You" }) : null,
+            u.email ? el("div", { class: "muted-copy", style: { fontSize: "12px" }, text: u.email }) : null,
+          ]),
+          el("td", { class: "muted-copy", text: u.job_title || "—" }),
+          el("td", { class: "muted-copy", text: mgr ? userDisplayName(mgr) : "—" }),
+          el("td", {}, [
+            capChips.length > 0
+              ? el("div", { class: "chip-list" }, capChips)
+              : el("span", { class: "muted-copy", text: "—" }),
+          ]),
+          el("td", {}, [
+            authChips.length > 0
+              ? el("div", { class: "chip-list" }, authChips)
+              : el("span", { class: "muted-copy", text: "—" }),
+          ]),
+          el("td", { style: { textAlign: "right", whiteSpace: "nowrap" } }, [
+            el("div", { class: "pack-actions-bar", style: { justifyContent: "flex-end" } }, [
+              dirIconBtn({
+                icon: "pencil",
+                label: `Edit ${name}`,
+                onClick: () => openPersonDialog(u, activeUsers, reload),
+              }),
+              !isSelf
+                ? dirIconBtn({
+                    icon: "trash",
+                    label: `Archive ${name}`,
+                    danger: true,
+                    onClick: () => confirmDeletePerson(u, reload),
+                  })
+                : null,
+            ]),
+          ]),
+        ]);
+      });
+
+      dirTableContainer.appendChild(
+        el("div", { class: "data-table-wrap" }, [
+          el("table", { class: "data-table" }, [
+            el("thead", {}, [
+              el("tr", {}, [
+                el("th", { text: "Name" }),
+                el("th", { text: "Title" }),
+                el("th", { text: "Manager" }),
+                el("th", { text: "Capabilities" }),
+                el("th", { text: "Sign-in" }),
+                el("th", { style: { textAlign: "right" }, text: "Actions" }),
+              ]),
+            ]),
+            el("tbody", {}, rows),
+          ]),
+        ])
+      );
+    };
+
     const searchInput = el("input", {
       type: "search",
       class: "metro-input",
@@ -641,79 +747,10 @@ export async function renderDirectoryAndGrantsTab(container, { onRefreshHub } = 
     });
     searchInput.addEventListener("input", () => {
       searchQuery = searchInput.value;
-      draw();
-      const restored = container.querySelector('input[type="search"]');
-      if (restored) {
-        restored.focus();
-        restored.setSelectionRange(searchQuery.length, searchQuery.length);
-      }
+      renderDirTable();
     });
 
-    const dirRows = filteredActive.map((u) => {
-      const name = userDisplayName(u);
-      const isSelf = appState.user && Number(u.id) === Number(appState.user.id);
-      const mgr = u.manager_id != null ? userById.get(Number(u.manager_id)) : null;
-
-      const capChips = [
-        u.is_super_admin ? el("span", { class: "badge accent", text: "Org Admin" }) : null,
-        u.can_author_curricula ? el("span", { class: "badge info", text: "Author" }) : null,
-      ].filter(Boolean);
-
-      const ssoLinked = Boolean(u.sso_linked || u.entra_linked);
-      const ssoProvNames = Array.isArray(u.sso_providers) && u.sso_providers.length
-        ? u.sso_providers
-            .map((p) => (p === "entra" ? "Microsoft" : p === "google" ? "Google" : "OIDC"))
-            .join(", ")
-        : "";
-      const authChips = [
-        ssoLinked
-          ? el("span", {
-              class: "badge subtle",
-              text: "SSO",
-              title: ssoProvNames ? `Linked SSO: ${ssoProvNames}` : "SSO linked",
-            })
-          : null,
-        u.has_local_credentials ? el("span", { class: "badge subtle", text: "Local" }) : null,
-        u.totp_enabled ? el("span", { class: "badge success", text: "2FA" }) : null,
-      ].filter(Boolean);
-
-      return el("tr", {}, [
-        el("td", {}, [
-          el("strong", { text: name }),
-          isSelf ? el("span", { class: "badge info", style: { marginLeft: "6px" }, text: "You" }) : null,
-          u.email ? el("div", { class: "muted-copy", style: { fontSize: "12px" }, text: u.email }) : null,
-        ]),
-        el("td", { class: "muted-copy", text: u.job_title || "—" }),
-        el("td", { class: "muted-copy", text: mgr ? userDisplayName(mgr) : "—" }),
-        el("td", {}, [
-          capChips.length > 0
-            ? el("div", { class: "chip-list" }, capChips)
-            : el("span", { class: "muted-copy", text: "—" }),
-        ]),
-        el("td", {}, [
-          authChips.length > 0
-            ? el("div", { class: "chip-list" }, authChips)
-            : el("span", { class: "muted-copy", text: "—" }),
-        ]),
-        el("td", { style: { textAlign: "right", whiteSpace: "nowrap" } }, [
-          el("div", { class: "pack-actions-bar", style: { justifyContent: "flex-end" } }, [
-            dirIconBtn({
-              icon: "pencil",
-              label: `Edit ${name}`,
-              onClick: () => openPersonDialog(u, activeUsers, reload),
-            }),
-            !isSelf
-              ? dirIconBtn({
-                  icon: "trash",
-                  label: `Archive ${name}`,
-                  danger: true,
-                  onClick: () => confirmDeletePerson(u, reload),
-                })
-              : null,
-          ]),
-        ]),
-      ]);
-    });
+    renderDirTable();
 
     container.appendChild(
       el("section", { class: "metro-slot" }, [
@@ -738,25 +775,7 @@ export async function renderDirectoryAndGrantsTab(container, { onRefreshHub } = 
             }),
           ]),
         ]),
-        filteredActive.length === 0
-          ? el("div", { class: "slot-body" }, [
-              el("p", { class: "muted-copy", text: "No matching people found." }),
-            ])
-          : el("div", { class: "data-table-wrap" }, [
-              el("table", { class: "data-table" }, [
-                el("thead", {}, [
-                  el("tr", {}, [
-                    el("th", { text: "Name" }),
-                    el("th", { text: "Title" }),
-                    el("th", { text: "Manager" }),
-                    el("th", { text: "Capabilities" }),
-                    el("th", { text: "Sign-in" }),
-                    el("th", { style: { textAlign: "right" }, text: "Actions" }),
-                  ]),
-                ]),
-                el("tbody", {}, dirRows),
-              ]),
-            ]),
+        dirTableContainer,
       ])
     );
 

@@ -97,6 +97,12 @@ UNBOUNDED_3_0_VEHICLE_PATTERNS: list[tuple[re.Pattern[str], str]] = [
         re.compile(r"\bevery quarter for a year\b", re.I),
         "violates <= 1-2 week Bounded-Vehicle Rule ('every quarter for a year')",
     ),
+    (re.compile(r"\bfor (?:a|1) month\b", re.I), "violates <= 1-2 week Bounded-Vehicle Rule ('for 1 month')"),
+    (re.compile(r"\bfor (?:a|1) quarter\b", re.I), "violates <= 1-2 week Bounded-Vehicle Rule ('for a quarter')"),
+    (
+        re.compile(r"\bfor (?:[3-9]|[1-9]\d+) weeks\b", re.I),
+        "violates <= 1-2 week Bounded-Vehicle Rule (multi-week 3.0 window)",
+    ),
     (
         re.compile(r"\bfor (?:[2-9]|1\d+) months\b", re.I),
         "violates <= 1-2 week Bounded-Vehicle Rule (multi-month 3.0 window)",
@@ -137,6 +143,7 @@ def lint_workplace_catalog(
     Returns a list of human-readable issue strings (empty list means clean pass).
     """
     issues: list[str] = []
+    packs = catalog.get("packs") or {}
     domains = catalog.get("domains") or {}
     skills = catalog.get("skills") or {}
     quizzes = catalog.get("quizzes") or {}
@@ -146,6 +153,23 @@ def lint_workplace_catalog(
             if pat.search(text):
                 issues.append(f"{location}: {reason} -> {text!r}")
 
+    def _scan_due_date(text: str, location: str) -> None:
+        if WORK_CONTEXT_DUE_DATE_RE.search(text):
+            issues.append(f"{location}: hardcoded due date/deadline prohibited -> {text!r}")
+
+    for pid, pack in sorted(packs.items()):
+        if not isinstance(pack, dict):
+            continue
+        for field in ("name", "description", "tree_name", "tree_description", "ring_horizon_label"):
+            val = str(pack.get(field) or "")
+            if val:
+                _scan_banned(val, f"pack '{pid}'.{field}")
+        rt = pack.get("ring_titles")
+        if isinstance(rt, dict):
+            for rk, rv in rt.items():
+                if isinstance(rv, str) and rv.strip():
+                    _scan_banned(rv, f"pack '{pid}'.ring_titles[{rk!r}]")
+
     for did, dom in sorted(domains.items()):
         if not isinstance(dom, dict):
             continue
@@ -153,6 +177,7 @@ def lint_workplace_catalog(
             val = str(dom.get(field) or "")
             if val:
                 _scan_banned(val, f"domain '{did}'.{field}")
+                _scan_due_date(val, f"domain '{did}'.{field}")
 
     for sid, sk in sorted(skills.items()):
         if not isinstance(sk, dict):
@@ -162,6 +187,7 @@ def lint_workplace_catalog(
             val = str(sk.get(field) or "")
             if val:
                 _scan_banned(val, f"skill '{sid}'.{field}")
+                _scan_due_date(val, f"skill '{sid}'.{field}")
 
         stype = sk.get("skill_type", "capability")
         if stype not in VALID_WORKPLACE_SKILL_TYPES:
@@ -214,11 +240,12 @@ def lint_workplace_catalog(
                 for idx, crit in enumerate(tier.get("criteria") or []):
                     txt = str(crit or "")
                     _scan_banned(txt, f"skill '{sid}'.scale['{lvl}'].criteria[{idx}]")
+                    _scan_due_date(txt, f"skill '{sid}'.scale['{lvl}'].criteria[{idx}]")
                     if TICKET_ID_RE.search(txt):
                         issues.append(
                             f"skill '{sid}'.scale['{lvl}'].criteria[{idx}]: hardcoded ticket ID prohibited -> {txt!r}"
                         )
-                    if lvl == "3.0" and stype == "work_activity":
+                    if lvl == "3.0":
                         for pat, reason in UNBOUNDED_3_0_VEHICLE_PATTERNS:
                             if pat.search(txt):
                                 issues.append(
@@ -248,6 +275,10 @@ def lint_workplace_catalog(
                 if not isinstance(res, dict):
                     issues.append(f"skill '{sid}'.resources[{ridx}]: must be an object")
                     continue
+                for rfield in ("title", "notes"):
+                    rval = str(res.get(rfield) or "")
+                    if rval:
+                        _scan_banned(rval, f"skill '{sid}'.resources[{ridx}].{rfield}")
                 rtype = res.get("type")
                 if rtype not in VALID_WORKPLACE_RESOURCE_TYPES:
                     issues.append(
@@ -288,6 +319,14 @@ def lint_workplace_catalog(
                     val = str(q.get(field) or "")
                     if val:
                         _scan_banned(val, f"quiz '{q_did}'.skill_checks[{sidx}].questions[{qidx}].{field}")
+                for oidx, opt in enumerate(q.get("options") or []):
+                    if isinstance(opt, dict):
+                        olbl = str(opt.get("label") or "")
+                        if olbl:
+                            _scan_banned(
+                                olbl,
+                                f"quiz '{q_did}'.skill_checks[{sidx}].questions[{qidx}].options[{oidx}].label",
+                            )
 
     return issues
 

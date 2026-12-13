@@ -12,6 +12,7 @@ import json
 import mimetypes
 import os
 import re
+import secrets
 import signal
 import sqlite3
 import sys
@@ -613,6 +614,10 @@ class WorkCurriculumServer(ThreadingHTTPServer):
             log_event("server_request_error", level="error")
 
 
+OIDC_STATE_COOKIE_NAME_HTTPS = "__Host-wc_oidc_state"
+OIDC_STATE_COOKIE_NAME_DEV = "wc_oidc_state"
+_MUST_CHANGE_ALLOWED_HANDLERS = frozenset({"h_me", "h_me_password", "h_logout", "h_logout_all"})
+
 # ---------------------------------------------------------------------------
 # Request handler
 # ---------------------------------------------------------------------------
@@ -699,12 +704,26 @@ class WorkCurriculumHandler(BaseHTTPRequestHandler):
     def _packs_dir(self) -> Optional[Path]:
         return self.server.packs_dir
 
+    def _header_all(self, name: str) -> List[str]:
+        headers = getattr(self, "headers", None)
+        if headers is None:
+            return []
+        get_all = getattr(headers, "get_all", None)
+        if callable(get_all):
+            vals = get_all(name) or []
+            return [str(v) for v in vals if v]
+        target = name.lower()
+        return [str(v) for k, v in headers.items() if str(k).lower() == target and v]
+
     def _client_ip(self) -> str:
-        hdrs = {k: v for k, v in self.headers.items()}
+        xff_list = self._header_all("X-Forwarded-For")
+        hdrs: Dict[str, str] = {}
+        if xff_list:
+            hdrs["X-Forwarded-For"] = ", ".join(xff_list)
         remote = self.client_address[0] if self.client_address else None
         return extract_client_ip(hdrs, remote)
 
-    def _read_cookie_token(self) -> Optional[str]:
+    def _read_named_cookie(self, names: Tuple[str, ...]) -> Optional[str]:
         raw = self.headers.get("Cookie")
         if not raw:
             return None
@@ -713,11 +732,17 @@ class WorkCurriculumHandler(BaseHTTPRequestHandler):
             cookie.load(raw)
         except Exception:
             return None
-        for name in (SESSION_COOKIE_NAME_HTTPS, SESSION_COOKIE_NAME_DEV):
+        for name in names:
             morsel = cookie.get(name)
             if morsel is not None and morsel.value:
                 return morsel.value
         return None
+
+    def _read_cookie_token(self) -> Optional[str]:
+        return self._read_named_cookie((SESSION_COOKIE_NAME_HTTPS, SESSION_COOKIE_NAME_DEV))
+
+    def _read_oidc_state_cookie(self) -> Optional[str]:
+        return self._read_named_cookie((OIDC_STATE_COOKIE_NAME_HTTPS, OIDC_STATE_COOKIE_NAME_DEV))
 
     def _current_user(self) -> Optional[Dict[str, Any]]:
         if not getattr(self, "_req_user_loaded", False):
@@ -756,6 +781,12 @@ class WorkCurriculumHandler(BaseHTTPRequestHandler):
             user = self._require_admin()
         if route.require_pack_sync and not is_pack_sync_allowed():
             raise ForbiddenError("External GitHub pack sync is disabled (WC_ALLOW_PACK_SYNC=0).")
+        if (
+            user is not None
+            and user.get("must_change_password")
+            and route.handler not in _MUST_CHANGE_ALLOWED_HANDLERS
+        ):
+            raise ForbiddenError("Password change required before continuing.")
         return user
 
     def _verify_same_origin(self) -> None:
@@ -788,9 +819,13 @@ class WorkCurriculumHandler(BaseHTTPRequestHandler):
                 if normalized_origin != public_origin:
                     raise ForbiddenError("Cross-origin requests are not allowed.")
                 return
-            raw_host = (
-                self.headers.get("X-Forwarded-Host") if is_trust_proxy_enabled() else None
-            ) or self.headers.get("Host") or ""
+            raw_host = ""
+            if is_trust_proxy_enabled():
+                xfh_list = self._header_all("X-Forwarded-Host")
+                if xfh_list:
+                    raw_host = ", ".join(xfh_list).split(",", 1)[0].strip()
+            if not raw_host:
+                raw_host = self.headers.get("Host") or ""
             expected_host = _sanitize_host_header(raw_host)
             if not expected_host:
                 raise ForbiddenError("Cross-origin requests are not allowed.")
@@ -808,7 +843,7 @@ class WorkCurriculumHandler(BaseHTTPRequestHandler):
         if _CONTROL_CHARS_RE.search(raw_sec_fetch):
             raise ForbiddenError("Cross-site requests are not allowed.")
         sec_fetch = raw_sec_fetch.strip().lower()
-        if sec_fetch and sec_fetch not in ("same-origin", "same-site", "none"):
+        if sec_fetch and sec_fetch not in ("same-origin", "none"):
             raise ForbiddenError("Cross-site requests are not allowed.")
 
     def _read_json_body(self) -> Dict[str, Any]:
@@ -922,13 +957,38 @@ class WorkCurriculumHandler(BaseHTTPRequestHandler):
             return True
         headers = getattr(self, "headers", None)
         if is_trust_proxy_enabled() and headers is not None:
-            forwarded_proto = (headers.get("X-Forwarded-Proto") or "").split(",", 1)[0].strip().lower()
-            if forwarded_proto == "https":
-                return True
+            proto_vals = self._header_all("X-Forwarded-Proto")
+            if proto_vals:
+                forwarded_proto = ", ".join(proto_vals).split(",", 1)[0].strip().lower()
+                if forwarded_proto == "https":
+                    return True
         return False
 
     def _use_secure_cookie(self) -> bool:
         return self._is_https_request()
+
+    def _oidc_state_cookie_header(self, binding: str) -> Tuple[str, str]:
+        secure = self._use_secure_cookie()
+        name = OIDC_STATE_COOKIE_NAME_HTTPS if secure else OIDC_STATE_COOKIE_NAME_DEV
+        secure_attr = "; Secure" if secure else ""
+        return (
+            "Set-Cookie",
+            f"{name}={binding}; HttpOnly; SameSite=Lax; Path=/; Max-Age=600{secure_attr}",
+        )
+
+    def _clear_oidc_state_cookie_headers(self) -> List[Tuple[str, str]]:
+        secure = self._use_secure_cookie()
+        headers = [
+            ("Set-Cookie", f"{OIDC_STATE_COOKIE_NAME_DEV}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0")
+        ]
+        if secure:
+            headers.append(
+                (
+                    "Set-Cookie",
+                    f"{OIDC_STATE_COOKIE_NAME_HTTPS}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0; Secure",
+                )
+            )
+        return headers
 
     def _session_cookie_header(self, token: str) -> Tuple[str, str]:
         secure = self._use_secure_cookie()
@@ -966,7 +1026,9 @@ class WorkCurriculumHandler(BaseHTTPRequestHandler):
         scheme = "https" if self._is_https_request() else "http"
         host = ""
         if is_trust_proxy_enabled():
-            host = _sanitize_host_header(self.headers.get("X-Forwarded-Host"))
+            xfh_list = self._header_all("X-Forwarded-Host")
+            if xfh_list:
+                host = _sanitize_host_header(", ".join(xfh_list).split(",", 1)[0].strip())
         if not host:
             host = _sanitize_host_header(self.headers.get("Host"))
         if not host:
@@ -1187,6 +1249,7 @@ class WorkCurriculumHandler(BaseHTTPRequestHandler):
             username=body.get("username"),
             password=body.get("password"),
             email=body.get("email"),
+            client_ip=self._client_ip(),
         )
         self._req_user = user
         enriched = self._enriched_me_user(ctx.conn, user)
@@ -1197,6 +1260,7 @@ class WorkCurriculumHandler(BaseHTTPRequestHandler):
                 "active_skill_count": 0,
                 "default_view": compute_default_view(enriched, 0, 0),
                 "mfa_setup_recommended": True,
+                "must_change_password": False,
             },
             extra_headers=[self._session_cookie_header(token)],
         )
@@ -1223,11 +1287,11 @@ class WorkCurriculumHandler(BaseHTTPRequestHandler):
             {
                 "user": enriched,
                 "active_skill_count": active_count,
-                "mfa_setup_recommended": enriched["mfa_setup_recommended"],
+                "must_change_password": bool(enriched.get("must_change_password", False)),
+                "mfa_setup_recommended": bool(res.get("mfa_setup_recommended", False)),
                 "default_view": compute_default_view(
                     enriched, active_count, enriched["incoming_request_count"]
                 ),
-                "mfa_setup_recommended": bool(res.get("mfa_setup_recommended", False)),
             },
             extra_headers=[self._session_cookie_header(token)],
         )
@@ -1249,6 +1313,7 @@ class WorkCurriculumHandler(BaseHTTPRequestHandler):
             {
                 "user": enriched,
                 "active_skill_count": active_count,
+                "must_change_password": bool(enriched.get("must_change_password", False)),
                 "mfa_setup_recommended": enriched["mfa_setup_recommended"],
                 "default_view": compute_default_view(
                     enriched, active_count, enriched["incoming_request_count"]
@@ -1260,33 +1325,41 @@ class WorkCurriculumHandler(BaseHTTPRequestHandler):
     def h_oidc_login(self, ctx: RequestContext) -> None:
         raw_provider = ctx.params.get("provider")
         provider = raw_provider or "entra"
+        binding = secrets.token_urlsafe(24)
         auth_url = start_oidc_login(
             ctx.conn,
             self._oidc_redirect_uri(raw_provider),
             provider=provider,
+            browser_binding=binding,
         )
-        self._send_redirect(auth_url)
+        self._send_redirect(auth_url, extra_headers=[self._oidc_state_cookie_header(binding)])
 
     def h_oidc_callback(self, ctx: RequestContext) -> None:
         raw_provider = ctx.params.get("provider")
         provider = raw_provider or "entra"
+        clear_oidc = self._clear_oidc_state_cookie_headers()
         idp_error = (ctx.q("error") or "").strip()
         if idp_error:
             msg = urllib.parse.quote("Sign-in was cancelled or denied by your identity provider.")
-            self._send_redirect(f"/?auth_error={msg}")
+            self._send_redirect(f"/?auth_error={msg}", extra_headers=clear_oidc)
             return
         code = ctx.q("code") or ""
         state = ctx.q("state") or ""
+        binding = self._read_oidc_state_cookie()
         user, token = complete_oidc_callback(
             ctx.conn,
             code=code,
             state=state,
             redirect_uri=self._oidc_redirect_uri(raw_provider),
             provider=provider,
+            browser_binding=binding,
         )
         revoke_session(ctx.conn, self._read_cookie_token())
         self._req_user = user
-        self._send_redirect("/", extra_headers=[self._session_cookie_header(token)])
+        self._send_redirect(
+            "/",
+            extra_headers=clear_oidc + [self._session_cookie_header(token)],
+        )
 
     def h_logout(self, ctx: RequestContext) -> None:
         revoke_session(ctx.conn, self._read_cookie_token())
@@ -1314,6 +1387,7 @@ class WorkCurriculumHandler(BaseHTTPRequestHandler):
                     "accentColor": enriched["accentColor"],
                 },
                 "active_skill_count": active_count,
+                "must_change_password": bool(enriched.get("must_change_password", False)),
                 "mfa_setup_recommended": enriched["mfa_setup_recommended"],
                 "default_view": compute_default_view(
                     enriched, active_count, enriched["incoming_request_count"]
@@ -1367,6 +1441,7 @@ class WorkCurriculumHandler(BaseHTTPRequestHandler):
             current_password=body.get("current_password"),
             new_password=body.get("new_password"),
             keep_session_token=self._read_cookie_token(),
+            client_ip=self._client_ip(),
         )
         self._send_json(200, {"ok": True})
 
@@ -1382,14 +1457,27 @@ class WorkCurriculumHandler(BaseHTTPRequestHandler):
         user = ctx.user
         assert user is not None
         body = self._read_json_body()
-        codes = enable_totp(ctx.conn, user["id"], body.get("secret"), body.get("code"))
+        codes = enable_totp(
+            ctx.conn,
+            user["id"],
+            body.get("secret"),
+            body.get("code"),
+            keep_session_token=self._read_cookie_token(),
+            client_ip=self._client_ip(),
+        )
         self._send_json(200, {"ok": True, "totp_enabled": True, "recovery_codes": codes})
 
     def h_me_totp_disable(self, ctx: RequestContext) -> None:
         user = ctx.user
         assert user is not None
         body = self._read_json_body()
-        disable_totp(ctx.conn, user["id"], body.get("password"), body.get("code"))
+        disable_totp(
+            ctx.conn,
+            user["id"],
+            body.get("password"),
+            body.get("code"),
+            client_ip=self._client_ip(),
+        )
         self._send_json(200, {"ok": True, "totp_enabled": False})
 
     # --- Learner State, Team, Search, Sign-Off Requests & Endorsements ------------
@@ -1470,6 +1558,10 @@ class WorkCurriculumHandler(BaseHTTPRequestHandler):
             target_id = int(req_lid)
             if not (user.get("is_super_admin") or user["id"] in get_ancestor_ids(ctx.conn, target_id)):
                 raise ForbiddenError("Only a Line Manager or Org Admin can update another person's visible trees.")
+            with DB_LOCK:
+                t_row = ctx.conn.execute("SELECT archived_at FROM users WHERE id = ?", (target_id,)).fetchone()
+            if t_row is None or t_row["archived_at"] is not None:
+                raise ForbiddenError("Cannot update visible trees for an archived or unavailable account.")
         else:
             target_id = int(user["id"])
         result = set_user_tree_visibility(
@@ -1500,20 +1592,30 @@ class WorkCurriculumHandler(BaseHTTPRequestHandler):
             ctx.conn, target_learner_id, sid, body.get("level"), user["id"], catalog
         )
         can_view_full = authz.can_view_progress(ctx.conn, user, target_learner_id)
-        state = build_learner_state(
-            ctx.conn,
-            target_learner_id,
-            catalog,
-            viewer=user,
-            include_approvers=can_view_full,
-        )
-        updated_skill = next((s for s in state["skills"] if s["id"] == sid), None)
-        resp: Dict[str, Any] = {
-            "endorsement": endorsement,
-            "skill": updated_skill,
-        }
-        if "progress_summary" in state:
-            resp["progress_summary"] = state["progress_summary"]
+        if can_view_full:
+            state = build_learner_state(
+                ctx.conn,
+                target_learner_id,
+                catalog,
+                viewer=user,
+                include_approvers=True,
+            )
+            updated_skill = next((s for s in state["skills"] if s["id"] == sid), None)
+            resp: Dict[str, Any] = {
+                "endorsement": endorsement,
+                "skill": updated_skill,
+            }
+            if "progress_summary" in state:
+                resp["progress_summary"] = state["progress_summary"]
+        else:
+            # Peer Mentor without full tree visibility: return only minimal single-skill confirmation
+            # (zero manager history, unmet prerequisites, active pins, or other-peer metadata).
+            resp = {
+                "endorsement": endorsement,
+                "skill": {
+                    "id": sid,
+                },
+            }
         self._send_json(201, resp)
 
     def h_signoff_create(self, ctx: RequestContext) -> None:
@@ -1707,6 +1809,7 @@ class WorkCurriculumHandler(BaseHTTPRequestHandler):
             mentor_listing_opt_in=body.get("mentor_listing_opt_in", False),
             username=body.get("username"),
             password=body.get("password"),
+            must_change=body.get("must_change", False),
             actor_id=admin["id"],
         )
         self._send_json(201, {"user": created})
@@ -1739,6 +1842,7 @@ class WorkCurriculumHandler(BaseHTTPRequestHandler):
             mentor_listing_opt_in=body["mentor_listing_opt_in"] if "mentor_listing_opt_in" in body else _UNSET,
             username=body["username"] if "username" in body else _UNSET,
             password=body["password"] if "password" in body else _UNSET,
+            must_change=body["must_change"] if "must_change" in body else _UNSET,
             actor_id=admin["id"],
         )
         self._send_json(200, {"user": updated})

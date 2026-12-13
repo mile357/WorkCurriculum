@@ -2,7 +2,7 @@
  * WorkCurriculum — DOM Primitives, Modals, Confirmation Dialogs & Shared UI Components
  */
 
-import { registerSessionResetHook } from "./state.js?v=45";
+import { registerSessionResetHook } from "./state.js?v=46";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
@@ -73,22 +73,29 @@ export function showToast(message, type = "info") {
 export const modalStack = [];
 
 function trapModalTabKey(evt) {
-  if (evt.key !== "Tab" || modalStack.length === 0) return;
-  const top = modalStack[modalStack.length - 1];
-  const backdrop = document.getElementById(top.backdropId);
-  if (!backdrop || backdrop.hidden) return;
-  const focusables = Array.from(backdrop.querySelectorAll(FOCUSABLE_SELECTOR)).filter(
+  if (evt.key !== "Tab") return;
+  let container = null;
+  if (modalStack.length > 0) {
+    const top = modalStack[modalStack.length - 1];
+    const backdrop = document.getElementById(top.backdropId);
+    if (backdrop && !backdrop.hidden) container = backdrop;
+  } else {
+    const flyout = document.getElementById("settingsFlyout");
+    if (flyout && flyout.classList.contains("open")) container = flyout;
+  }
+  if (!container) return;
+  const focusables = Array.from(container.querySelectorAll(FOCUSABLE_SELECTOR)).filter(
     (node) => node instanceof HTMLElement && node.offsetParent !== null
   );
   if (focusables.length === 0) return;
   const first = focusables[0];
   const last = focusables[focusables.length - 1];
   if (evt.shiftKey) {
-    if (document.activeElement === first || !backdrop.contains(document.activeElement)) {
+    if (document.activeElement === first || !container.contains(document.activeElement)) {
       evt.preventDefault();
       last.focus();
     }
-  } else if (document.activeElement === last || !backdrop.contains(document.activeElement)) {
+  } else if (document.activeElement === last || !container.contains(document.activeElement)) {
     evt.preventDefault();
     first.focus();
   }
@@ -235,7 +242,42 @@ export function buildViewingBanner({ name, onBack }) {
 // Equal-size icon action button (glyph + accessible tooltip)
 // ============================================================================
 
-export function iconActionButton({ glyph, label, onClick, active = false, disabled = false }) {
+function createActionIconSvg(name) {
+  const svg = document.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("viewBox", "0 0 20 20");
+  svg.setAttribute("width", "17");
+  svg.setAttribute("height", "17");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", "1.7");
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+  svg.setAttribute("aria-hidden", "true");
+  const addPath = (d) => {
+    const p = document.createElementNS(SVG_NS, "path");
+    p.setAttribute("d", d);
+    svg.appendChild(p);
+  };
+  if (name === "quiz") {
+    const r = document.createElementNS(SVG_NS, "rect");
+    r.setAttribute("x", "3.5");
+    r.setAttribute("y", "3");
+    r.setAttribute("width", "13");
+    r.setAttribute("height", "14");
+    r.setAttribute("rx", "2");
+    svg.appendChild(r);
+    addPath("M7 8.5l1.5 1.5 3-3M7 13h6");
+    return svg;
+  }
+  if (name === "scale") {
+    addPath("M4 6h12M4 10h12M4 14h8");
+    return svg;
+  }
+  return null;
+}
+
+export function iconActionButton({ glyph, svgIcon, label, onClick, active = false, disabled = false }) {
+  const visual = svgIcon ? createActionIconSvg(svgIcon) : null;
   return el(
     "button",
     {
@@ -247,7 +289,7 @@ export function iconActionButton({ glyph, label, onClick, active = false, disabl
       disabled,
       onClick,
     },
-    [el("span", { class: "icon-glyph", "aria-hidden": "true", text: glyph })]
+    [visual || el("span", { class: "icon-glyph", "aria-hidden": "true", text: glyph })]
   );
 }
 

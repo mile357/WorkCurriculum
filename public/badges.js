@@ -1120,8 +1120,16 @@ export function appendBadgeGlyphToGroup(parentG, pathsOrIcon, opts = {}) {
       class: className,
       transform: `translate(${tx.toFixed(2)} ${ty.toFixed(2)}) scale(${fitScale.toFixed(4)})`,
     });
+    const ALLOWED_SVG_TAGS = new Set(["path", "circle", "rect", "line", "polyline", "polygon", "ellipse"]);
+    const ALLOWED_SVG_ATTRS = new Set([
+      "d", "cx", "cy", "r", "rx", "ry", "x", "y", "x1", "y1", "x2", "y2",
+      "width", "height", "points", "fill", "stroke", "stroke-width",
+      "stroke-linecap", "stroke-linejoin", "fill-rule", "clip-rule", "opacity",
+    ]);
     for (const shape of pathsOrIcon.shapes) {
       if (!shape || !shape.tag) continue;
+      const tag = String(shape.tag).toLowerCase();
+      if (!ALLOWED_SVG_TAGS.has(tag)) continue;
       const attrs = {
         fill: isFilled ? "currentColor" : "none",
         stroke: isFilled ? "none" : "currentColor",
@@ -1132,11 +1140,12 @@ export function appendBadgeGlyphToGroup(parentG, pathsOrIcon, opts = {}) {
         attrs["stroke-linejoin"] = "round";
       }
       for (const [ak, av] of Object.entries(shape)) {
-        if (ak !== "tag" && av !== undefined && av !== null) {
-          attrs[ak] = String(av);
+        const lk = String(ak).toLowerCase();
+        if (lk !== "tag" && ALLOWED_SVG_ATTRS.has(lk) && av !== undefined && av !== null) {
+          attrs[lk] = String(av);
         }
       }
-      g.appendChild(svgEl(shape.tag, attrs));
+      g.appendChild(svgEl(tag, attrs));
     }
     parentG.appendChild(g);
     return g;

@@ -497,6 +497,50 @@ class TestLoggingAndRouteTable(unittest.TestCase):
         self.assertTrue(srv._request_slots.acquire(blocking=False))
         srv._request_slots.release()
 
+    def test_v4_to_v6_preserves_foreign_keys_pragma_and_repairs_active_skills_fk(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            db_path = Path(td) / "v4_to_v6.db"
+            conn = db.init_db(db_path=db_path)
+            try:
+                # Rewind schema to v4 (without v5/v6 columns & without FK on active_skills)
+                conn.execute("PRAGMA foreign_keys = OFF")
+                with conn:
+                    conn.execute("DROP INDEX IF EXISTS idx_users_email_unique")
+                    conn.execute("DROP TABLE active_skills")
+                    conn.execute(
+                        "CREATE TABLE active_skills (user_id INTEGER NOT NULL, skill_id TEXT NOT NULL, pinned_at TEXT NOT NULL, PRIMARY KEY (user_id, skill_id))"
+                    )
+                    conn.execute("PRAGMA user_version = 4")
+                conn.execute("PRAGMA foreign_keys = ON")
+            finally:
+                conn.close()
+
+            upgraded = db.init_db(db_path=db_path)
+            try:
+                self.assertEqual(migrations.get_user_version(upgraded), migrations.LATEST_VERSION)
+                # Regression: PRAGMA foreign_keys MUST remain ON (1) after v5/v6 migrations!
+                self.assertEqual(upgraded.execute("PRAGMA foreign_keys").fetchone()[0], 1)
+
+                lc_cols = {r[1] for r in upgraded.execute("PRAGMA table_info(local_credentials)").fetchall()}
+                oidc_cols = {r[1] for r in upgraded.execute("PRAGMA table_info(oidc_auth_states)").fetchall()}
+                end_cols = {r[1] for r in upgraded.execute("PRAGMA table_info(endorsements)").fetchall()}
+                self.assertIn("totp_pending_secret", lc_cols)
+                self.assertIn("browser_binding_hash", oidc_cols)
+                self.assertIn("purged_approver_token", end_cols)
+
+                # active_skills now carries a real FK to users(id)
+                fks = upgraded.execute("PRAGMA foreign_key_list(active_skills)").fetchall()
+                self.assertTrue(any(row[2] == "users" for row in fks))
+
+                # Partial unique index on email exists
+                idx = upgraded.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='index' AND name='idx_users_email_unique'"
+                ).fetchone()
+                self.assertIsNotNone(idx)
+                self.assertEqual(upgraded.execute("PRAGMA foreign_key_check").fetchall(), [])
+            finally:
+                upgraded.close()
+
 
 if __name__ == "__main__":
     unittest.main()

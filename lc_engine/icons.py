@@ -1,7 +1,7 @@
 """Safe, zero-dependency SVG icon parser & sanitizer for drop-in curriculum packs.
 
 Parses `packs/<pack-id>/icons/*.svg` into allowlisted vector primitives so custom
-pack icons render natively inside LifeCurriculum's Field Atlas / Star Chart medals
+pack icons render natively inside WorkCurriculum's Field Atlas / Star Chart medals
 with zero raw-SVG XSS risk and zero extra HTTP requests.
 """
 

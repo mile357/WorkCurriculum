@@ -194,45 +194,45 @@ def build_learner_state(
         )
         latest_end_hash = endorsements_list[0].get("skill_hash") if endorsements_list else None
         rubric_changed = bool(latest_end_hash and latest_end_hash != current_skill_hash)
-        skills_out.append(
-            {
-                "id": sid,
-                "domain_id": dom_id,
-                "pack_id": s_def.get("pack_id", ""),
-                "pack_scope": s_def.get("pack_scope", "filesystem"),
-                "is_individual": is_individual,
-                "owner_user_id": s_def.get("owner_user_id"),
-                "cloned_from_skill_id": s_def.get("cloned_from_skill_id"),
-                "name": s_def.get("name", sid),
-                "summary": s_def.get("summary", ""),
-                "order": s_def.get("order", 999),
-                "skill_type": s_def.get("skill_type") or "capability",
-                "work_context": work_context,
-                "work_context_active": bool(len(work_context) > 0 and effective >= 2.0),
-                "peer_mentorable": peer_mentorable,
-                "experience_level": s_def.get("experience_level"),
-                "current_skill_hash": current_skill_hash,
-                "rubric_changed": rubric_changed,
-                "badge_icon": s_def.get("badge_icon") or None,
-                "badge_tier": badge_tier,
-                "badge_earned_at": s_badge["earned_at"] if s_badge else None,
-                "resources": list(raw_resources) if isinstance(raw_resources, list) else [],
-                "has_quiz_check": sid in quiz_covered_by_domain.get(dom_id, set()),
-                "scale": s_def.get("scale", {}),
-                "unlock_rules": s_def.get("unlock_rules"),
-                "status": status,
-                "achieved_level": achieved,
-                "effective_level": effective,
-                "pending_proposed_level": pending_proposed,
-                "last_activity_at": last_activity_at,
-                "unmet_requirements": list(s_eval.get("unmet_requirements", [])),
-                "pending_peer_endorsement": standing["pending_peer_endorsement"] if standing else None,
-                "approval": approval_info,
-                "endorsements": endorsements_list,
-                "is_active": sid in active_set,
-                "is_overridden": bool(s_def.get("is_overridden", False)),
-            }
-        )
+        skill_entry: Dict[str, Any] = {
+            "id": sid,
+            "domain_id": dom_id,
+            "pack_id": s_def.get("pack_id", ""),
+            "pack_scope": s_def.get("pack_scope", "filesystem"),
+            "is_individual": is_individual,
+            "owner_user_id": s_def.get("owner_user_id"),
+            "cloned_from_skill_id": s_def.get("cloned_from_skill_id"),
+            "name": s_def.get("name", sid),
+            "summary": s_def.get("summary", ""),
+            "order": s_def.get("order", 999),
+            "skill_type": s_def.get("skill_type") or "capability",
+            "work_context": work_context,
+            "work_context_active": bool(len(work_context) > 0 and effective >= 2.0),
+            "peer_mentorable": peer_mentorable,
+            "experience_level": s_def.get("experience_level"),
+            "current_skill_hash": current_skill_hash,
+            "rubric_changed": rubric_changed,
+            "badge_icon": s_def.get("badge_icon") or None,
+            "badge_tier": badge_tier,
+            "badge_earned_at": s_badge["earned_at"] if s_badge else None,
+            "resources": list(raw_resources) if isinstance(raw_resources, list) else [],
+            "has_quiz_check": sid in quiz_covered_by_domain.get(dom_id, set()),
+            "scale": s_def.get("scale", {}),
+            "unlock_rules": s_def.get("unlock_rules"),
+            "status": status,
+            "achieved_level": achieved,
+            "effective_level": effective,
+            "pending_proposed_level": pending_proposed,
+            "unmet_requirements": list(s_eval.get("unmet_requirements", [])),
+            "pending_peer_endorsement": standing["pending_peer_endorsement"] if standing else None,
+            "approval": approval_info,
+            "endorsements": endorsements_list,
+            "is_active": sid in active_set,
+            "is_overridden": bool(s_def.get("is_overridden", False)),
+        }
+        if is_self:
+            skill_entry["last_activity_at"] = last_activity_at
+        skills_out.append(skill_entry)
     skills_out.sort(key=lambda s: (s["domain_id"], s["order"], s["name"].lower()))
 
     valid_skill_ids = set(catalog.get("skills", {}).keys())
@@ -261,19 +261,19 @@ def build_learner_state(
         earned_badge_count = sum(1 for s in t_skills if s["effective_level"] >= 3.0) + sum(
             1 for d in domains_out if d["id"] in dom_set and d.get("badge_earned")
         )
-        trees_out.append(
-            {
-                **t,
-                "description": str(t.get("description") or ""),
-                "domain_count": len(dom_ids),
-                "skill_count": len(t_skills),
-                "visible": tid in visible_tree_set,
-                "earned_skill_count": earned_skill_count,
-                "earned_badge_count": earned_badge_count,
-                "pack_scopes": list(t.get("pack_scopes") or ["filesystem"]),
-                "has_individual_packs": bool(t.get("has_individual_packs", False)),
-            }
-        )
+        tree_entry: Dict[str, Any] = {
+            **t,
+            "description": str(t.get("description") or ""),
+            "domain_count": len(dom_ids),
+            "skill_count": len(t_skills),
+            "visible": tid in visible_tree_set,
+            "pack_scopes": list(t.get("pack_scopes") or ["filesystem"]),
+            "has_individual_packs": bool(t.get("has_individual_packs", False)),
+        }
+        if is_self:
+            tree_entry["earned_skill_count"] = earned_skill_count
+            tree_entry["earned_badge_count"] = earned_badge_count
+        trees_out.append(tree_entry)
 
     payload: Dict[str, Any] = {
         "viewer": {

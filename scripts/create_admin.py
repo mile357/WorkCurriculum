@@ -118,7 +118,7 @@ def create_or_reset_admin_cli(
                     subject_id=uid,
                     meta={"reset_totp": bool(reset_totp)},
                 )
-            throttle.clear_throttle_keys(conn, [f"acct:{clean_username.lower()}"])
+            throttle.clear_throttle_keys(conn, throttle.account_throttle_keys(clean_username))
             sessions.revoke_all_user_sessions(conn, uid)
             return f"Updated Super Admin '{shown_name}' (username: {clean_username}); sessions revoked."
     finally:
@@ -126,8 +126,8 @@ def create_or_reset_admin_cli(
 
 
 def _prompt_password() -> str:
-    p1 = getpass.getpass("New password (>= 12 chars): ")
-    local.validate_password(p1)
+    p1 = getpass.getpass("New password (>= 15 chars): ")
+    local.validate_password(p1, has_mfa=False)
     p2 = getpass.getpass("Confirm password: ")
     if p1 != p2:
         raise ValidationError("Passwords do not match.")

@@ -2,15 +2,14 @@
  * WorkCurriculum — Team: Contextual Knowledge Check Review Modal
  */
 
-import { apiFetch } from "../api.js?v=45";
+import { apiFetch } from "../api.js?v=46";
 import {
-  LEVELS_ALL,
   QUIZ_LEVELS,
   clampQuizLevel,
   formatDate,
   formatLevel,
-} from "../constants.js?v=45";
-import { clear, el, openDialogModal, showToast } from "../ui-kit.js?v=45";
+} from "../constants.js?v=46";
+import { clear, el, openDialogModal, showToast } from "../ui-kit.js?v=46";
 
 export function openPlacementReviewModal(submissions, { learnerName = "", onReviewed } = {}) {
   const queue = Array.isArray(submissions) ? [...submissions] : [];
@@ -39,7 +38,6 @@ export function openPlacementReviewModal(submissions, { learnerName = "", onRevi
           const rowsWrap = el("div", { class: "slot-body", style: { padding: "0" } });
           proposals.forEach((p) => {
             const defaultLvl = clampQuizLevel(p.proposed_level);
-            const overrideLevels = LEVELS_ALL.filter((lvl) => lvl > 2.0);
             const placementGroup = el(
               "optgroup",
               { label: "Knowledge check (0.0 – 2.0)" },
@@ -52,16 +50,6 @@ export function openPlacementReviewModal(submissions, { learnerName = "", onRevi
                 return opt;
               })
             );
-            const overrideGroup = el(
-              "optgroup",
-              { label: "Direct manager override (2.5 – 4.0)" },
-              overrideLevels.map((lvl) =>
-                el("option", {
-                  value: lvl,
-                  text: `Override ${formatLevel(lvl)}`,
-                })
-              )
-            );
 
             const select = el(
               "select",
@@ -70,10 +58,10 @@ export function openPlacementReviewModal(submissions, { learnerName = "", onRevi
                 style: { width: "auto", minWidth: "175px" },
                 "aria-label": `Approved level for ${p.skill_name || p.skill_id}`,
                 onChange: (evt) => {
-                  decisions.set(p.skill_id, Number(evt.target.value));
+                  decisions.set(p.skill_id, clampQuizLevel(Number(evt.target.value)));
                 },
               },
-              [placementGroup, overrideGroup]
+              [placementGroup]
             );
 
             const titleRow = el("div", { class: "chip-list", style: { alignItems: "center" } }, [

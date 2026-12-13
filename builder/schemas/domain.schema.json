@@ -8,8 +8,8 @@
   "properties": {
     "id": {
       "type": "string",
-      "pattern": "^[a-z0-9][a-z0-9_-]{0,127}$",
-      "description": "Unique lowercase domain identifier matching the domain folder name."
+      "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+      "description": "Unique lowercase domain identifier (max 64 chars) matching the domain folder name."
     },
     "name": {
       "type": "string",

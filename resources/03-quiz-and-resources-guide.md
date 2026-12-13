@@ -140,9 +140,9 @@ A proficiency scale defines *what mastery looks like*; `resources` eliminates bl
 | `notes` | **Required** | 1 crisp sentence explaining *why* this resource matches this exact skill. |
 
 ### 3. Internal Resource Host Allowlist (`WC_INTERNAL_RESOURCE_HOSTS`)
-For on-prem deployments that want to link `type: "internal"` resources directly to their intranet wiki, Confluence, or Backstage portal while blocking arbitrary external domains:
+For on-prem deployments that want to link `internal`, `runbook`, or `sandbox` resources directly to their intranet wiki, Confluence, staging environment, or Backstage portal while blocking arbitrary external domains:
 - Set `WC_INTERNAL_RESOURCE_HOSTS` (comma-separated hostnames or wildcard suffixes, e.g. `wiki.corp.local,*.internal.corp`).
-- Both WorkCurriculum's validator and `builder/validate.py --internal-hosts ...` verify that any non-empty `https://` URL on an `internal` resource matches the allowlist.
+- Both WorkCurriculum's validator and `builder/validate.py --internal-hosts ...` verify that any non-empty `https://` URL on an `internal`, `runbook`, or `sandbox` resource matches the allowlist.
 
 ### 4. Strict Source-Vetting & Zero-Hallucination Policy
 > **HARD RULE — ZERO HALLUCINATIONS**: Never fabricate a book title, ISBN-13, video ID, or `https://` URL from memory. Every external `https://` URL added to `packs/` must be verified live (`python3 scripts/check_resource_links.py --domain <domain-id> --fail-on-broken`). For internal team docs, runbooks, and staging sandboxes without a public URL, use `type: "runbook"`, `"sandbox"`, or `"internal"` with `url` omitted!

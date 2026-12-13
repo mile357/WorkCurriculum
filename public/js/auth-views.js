@@ -1,10 +1,10 @@
 /**
- * WorkCurriculum — First-Run Setup, Microsoft Entra SSO, Local Password & TOTP Sign-In
+ * WorkCurriculum — First-Run Setup, Enterprise SSO (Entra / Google / OIDC), Local Password & TOTP Sign-In
  */
 
-import { apiFetch } from "./api.js?v=45";
-import { appHooks, appState, syncThemeFromUser, userDisplayName } from "./state.js?v=45";
-import { clear, el, showToast } from "./ui-kit.js?v=45";
+import { apiFetch } from "./api.js?v=46";
+import { appHooks, appState, syncThemeFromUser, userDisplayName } from "./state.js?v=46";
+import { clear, el, showToast } from "./ui-kit.js?v=46";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
@@ -243,7 +243,7 @@ export function renderSetupView() {
         el("span", {
           class: "muted-copy",
           style: { fontSize: "12px" },
-          text: "Minimum 12 characters (15+ recommended until 2FA is enabled).",
+          text: "Minimum 15 characters for single-factor passwords (12+ once 2FA is enabled).",
         }),
       ]),
       errorEl,
@@ -294,7 +294,9 @@ export function renderLoginView() {
         id: "loginMfaCodeInput",
         type: "text",
         class: "metro-input tabular",
-        inputmode: "numeric",
+        inputmode: "text",
+        autocapitalize: "characters",
+        spellcheck: "false",
         autocomplete: "one-time-code",
         placeholder: "6-digit code or recovery code",
         maxlength: "32",
@@ -545,4 +547,131 @@ export function renderLoginView() {
   );
 
   renderStep();
+}
+
+export function renderMustChangePasswordView() {
+  const container = document.getElementById("loginView");
+  clear(container);
+
+  const user = appState.user || {};
+  const hasMfa = Boolean(user.totp_enabled);
+  const minLen = hasMfa ? 12 : 15;
+
+  const curInput = el("input", {
+    id: "forceCurPwInput",
+    type: "password",
+    class: "metro-input",
+    autocomplete: "current-password",
+    placeholder: "Current password",
+  });
+  const newInput = el("input", {
+    id: "forceNewPwInput",
+    type: "password",
+    class: "metro-input",
+    autocomplete: "new-password",
+    placeholder: `New passphrase (${minLen}+ characters)`,
+  });
+  const confirmInput = el("input", {
+    id: "forceConfirmPwInput",
+    type: "password",
+    class: "metro-input",
+    autocomplete: "new-password",
+    placeholder: "Confirm new password",
+  });
+  const errEl = el("p", { class: "form-error", role: "alert", hidden: true });
+  const submitBtn = el("button", {
+    type: "submit",
+    class: "metro-btn accent",
+    style: { width: "100%" },
+    text: "Update password and continue",
+  });
+
+  const form = el(
+    "form",
+    {
+      class: "auth-form-stack",
+      onSubmit: async (evt) => {
+        evt.preventDefault();
+        if (submitBtn.disabled) return;
+        errEl.hidden = true;
+        const cur = curInput.value;
+        const next = newInput.value;
+        if (!cur || next.length < minLen) {
+          errEl.textContent = `Enter your current password and a new password (${minLen}+ characters).`;
+          errEl.hidden = false;
+          return;
+        }
+        if (next !== confirmInput.value) {
+          errEl.textContent = "New passwords do not match.";
+          errEl.hidden = false;
+          confirmInput.focus();
+          return;
+        }
+        submitBtn.disabled = true;
+        submitBtn.textContent = "Updating…";
+        try {
+          await apiFetch("/api/me/password", {
+            method: "PUT",
+            body: { current_password: cur, new_password: next },
+          });
+          const me = await apiFetch("/api/auth/me");
+          appState.user = me.user || me;
+          showToast("Password updated.");
+          await appHooks.routeAfterAuth(me);
+        } catch (err) {
+          errEl.textContent = err.message || "Could not update password.";
+          errEl.hidden = false;
+          submitBtn.disabled = false;
+          submitBtn.textContent = "Update password and continue";
+        }
+      },
+    },
+    [
+      el("p", {
+        class: "muted-copy",
+        text: "Your administrator requires a password update before continuing.",
+      }),
+      el("div", { class: "field-group" }, [
+        el("label", { class: "field-label", for: "forceCurPwInput", text: "Current password" }),
+        curInput,
+      ]),
+      el("div", { class: "field-group" }, [
+        el("label", { class: "field-label", for: "forceNewPwInput", text: "New password" }),
+        newInput,
+        el("span", {
+          class: "muted-copy",
+          style: { fontSize: "12px" },
+          text: hasMfa
+            ? "Minimum 12 characters."
+            : "Minimum 15 characters for single-factor passwords (12+ once 2FA is enabled).",
+        }),
+      ]),
+      el("div", { class: "field-group" }, [
+        el("label", { class: "field-label", for: "forceConfirmPwInput", text: "Confirm new password" }),
+        confirmInput,
+      ]),
+      errEl,
+      submitBtn,
+      el("button", {
+        type: "button",
+        class: "metro-btn subtle sm",
+        style: { width: "100%" },
+        text: "Sign out",
+        onClick: () => appHooks.logout(),
+      }),
+    ]
+  );
+
+  container.appendChild(
+    el("div", { class: "metro-slot auth-card auth-card--compact" }, [
+      el("div", { class: "slot-header" }, [
+        el("div", { class: "slot-title-group" }, [
+          el("span", { class: "eyebrow", text: "Account security" }),
+          el("h2", { class: "slot-title", text: "Update your password" }),
+        ]),
+      ]),
+      el("div", { class: "slot-body" }, [form]),
+    ])
+  );
+  requestAnimationFrame(() => curInput.focus());
 }

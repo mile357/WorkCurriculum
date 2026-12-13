@@ -44,7 +44,7 @@
           "questions": {
             "type": "array",
             "minItems": 3,
-            "maxItems": 4,
+            "maxItems": 6,
             "items": {
               "type": "object",
               "required": ["id", "criterion_index", "prompt", "options", "explanation"],

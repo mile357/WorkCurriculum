@@ -1,5 +1,8 @@
 # LifeCurriculum — Approved Core Curriculum Architecture & Redesign Blueprint
 
+> [!NOTE]
+> **Historical Archive**: This blueprint documents the design of the optional bundled starter packs (`packs/life-ring-1..3`, originally authored for LifeCurriculum). For authoring **workplace** curricula in WorkCurriculum (including EPA `work_activity` skills, non-fungible badges without XP/levels, and `WorkCurriculumBuilder`), follow [`README.md`](README.md) and [`01`](01-domain-design-guide.md)–[`04`](04-review-rubric.md) instead.
+
 > **Status**: **APPROVED & IMPLEMENTED** (All 6 architectural decisions confirmed by Josh; Phase 3 platform/contracts updates and Phase 4 `5 · 7 · 5` core domain splits, re-ringings, whole-number unlock gates, cross-domain deduplication, and v2 quizzes completed).
 > **Authoring Standards**: Synthesized across all four lenses documented in [`README.md`](README.md) and [`01`](01-domain-design-guide.md)–[`04`](04-review-rubric.md) (Marzano Proficiency Scales, Gordon Autonomy, Child & Adolescent Developmental Psychology ~8–18, and BJ Fogg Behavior Design `B = MAP`).
 

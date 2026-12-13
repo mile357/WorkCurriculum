@@ -55,9 +55,18 @@ def x2_to_level(level_x2: int) -> float:
     return round(int(level_x2) / 2.0, 1)
 
 
-def _peer_distinct_key(row: Mapping[str, Any]) -> int:
+def _peer_distinct_key(row: Mapping[str, Any]) -> Any:
     aid = row["approver_id"]
-    return int(aid) if aid is not None else -int(row["id"])
+    if aid is not None:
+        return int(aid)
+    try:
+        keys = row.keys()  # type: ignore[attr-defined]
+        ptok = row["purged_approver_token"] if "purged_approver_token" in keys else None
+    except Exception:
+        ptok = None
+    if ptok:
+        return str(ptok)
+    return -int(row["id"])
 
 
 def _first_threshold_reached_at(
@@ -201,7 +210,7 @@ def get_learners_achieved_levels_batch(
 
     # Track per (learner_id, skill_id): max single-authority x2 and peer endorsements
     single_max: Dict[int, Dict[str, int]] = defaultdict(dict)
-    peer_by_skill: Dict[int, Dict[str, List[Tuple[int, int]]]] = defaultdict(
+    peer_by_skill: Dict[int, Dict[str, List[Tuple[int, Any]]]] = defaultdict(
         lambda: defaultdict(list)
     )
 
@@ -211,7 +220,7 @@ def get_learners_achieved_levels_batch(
             placeholders = ",".join("?" for _ in chunk)
             rows = conn.execute(
                 f"""
-                SELECT id, learner_id, skill_id, level_x2, approver_id, approver_authority
+                SELECT id, learner_id, skill_id, level_x2, approver_id, approver_authority, purged_approver_token
                 FROM endorsements
                 WHERE learner_id IN ({placeholders}) AND revoked_by_batch_id IS NULL
                 """,
@@ -228,7 +237,8 @@ def get_learners_achieved_levels_batch(
                         single_max[lid][sid] = lvl_x2
                 elif auth == "peer":
                     aid = r[4]
-                    pkey = int(aid) if aid is not None else -int(r[0])
+                    ptok = r[6]
+                    pkey: Any = int(aid) if aid is not None else (str(ptok) if ptok else -int(r[0]))
                     peer_by_skill[lid][sid].append((lvl_x2, pkey))
 
     result: Dict[int, Dict[str, float]] = {uid: {} for uid in unique_ids}

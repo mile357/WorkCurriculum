@@ -13,7 +13,7 @@ import {
   getDomainBadgePaths,
   getSkillBadgePaths,
   resolveIconNamePaths,
-} from "./badges.js?v=45";
+} from "./badges.js?v=46";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 const VIEW_MODE_STORAGE_KEY = "lc_tree_view_mode";
@@ -1209,7 +1209,7 @@ export function createSkillTree(containerEl, callbacks = {}) {
   const root = el("div", { class: "lc-tree-root is-zoom-far" });
   const svg = svgEl("svg", {
     class: "lc-tree-svg",
-    role: "img",
+    role: "group",
     "aria-label": "Skill tree",
   });
   const defsEl = svgEl("defs");
@@ -1423,7 +1423,36 @@ export function createSkillTree(containerEl, callbacks = {}) {
 
   function buildLegendPopover() {
     const box = el("div", { class: "lc-tree-legend", role: "dialog", "aria-label": "Skill node state legend" });
-    box.appendChild(el("h3", { class: "lc-tree-legend-title" }, "Skill states"));
+    const headRow = el("div", {
+      style: "display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;",
+    });
+    headRow.appendChild(el("h3", { class: "lc-tree-legend-title", style: "margin:0;" }, "Skill states"));
+    const closeLegendBtn = el(
+      "button",
+      {
+        type: "button",
+        class: "lc-tree-icon-btn",
+        "aria-label": "Close legend",
+        title: "Close legend",
+        style: "width:32px;height:32px;min-width:32px;min-height:32px;font-size:13px;",
+      },
+      "✕"
+    );
+    closeLegendBtn.addEventListener("click", () => {
+      box.classList.remove("is-open");
+      btnLegend.setAttribute("aria-expanded", "false");
+      btnLegend.focus();
+    });
+    headRow.appendChild(closeLegendBtn);
+    box.appendChild(headRow);
+    box.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        box.classList.remove("is-open");
+        btnLegend.setAttribute("aria-expanded", "false");
+        btnLegend.focus();
+      }
+    });
     const grid = el("div", { class: "lc-tree-legend-grid" });
 
     const items = [
@@ -2472,7 +2501,8 @@ export function createSkillTree(containerEl, callbacks = {}) {
         svgEl("text", { class: "lc-tree-core-rank", x: 0, y: 22 }, truncateText(String(coreLabel).toUpperCase(), 16))
       );
     }
-    for (const d of layout.domainsByRing[1]) {
+    const innerRing = layout.activeRings && layout.activeRings.length > 0 ? layout.activeRings[0] : 1;
+    for (const d of layout.domainsByRing[innerRing] || []) {
       const dl = layout.domainLayouts.get(d.id);
       if (!dl) continue;
       const dist = Math.hypot(dl.x, dl.y) || 1;
@@ -2954,10 +2984,11 @@ export function createSkillTree(containerEl, callbacks = {}) {
         );
       }
 
-      // Dotted amber rim arc for proposed Level Check progress awaiting manager confirmation
+      // Dotted amber rim arc for proposed Level Check or pending Sign-off Request awaiting confirmation
       if (pendingProposed > lvl) {
-        const startRatio = lvl > 0 ? clamp(lvl / 4.0 + 0.025, 0, 1) : 0;
-        const endRatio = clamp(pendingProposed / 4.0, startRatio, 0.5);
+        const startRatio = lvl > 0 ? clamp(lvl / 4.0 + 0.025, 0, 0.98) : 0;
+        const maxRatio = pendingProposed > 2.0 ? 0.9999 : 0.5;
+        const endRatio = clamp(pendingProposed / 4.0, startRatio, maxRatio);
         const arcD = buildRimArcPath(NODE_R, startRatio, endRatio);
         if (arcD) {
           visualG.appendChild(svgEl("path", { class: "lc-node-proposed-arc", d: arcD }));
@@ -3085,6 +3116,34 @@ export function createSkillTree(containerEl, callbacks = {}) {
         selectedSkillId = s.id;
         updateIllumination();
         cb.onSelectSkill?.(s.id);
+      });
+      g.addEventListener("focus", () => {
+        hoveredKey = key;
+        updateIllumination();
+        if (typeof animateTo === "function") {
+          const rect = svg.getBoundingClientRect();
+          if (rect.width > 0 && rect.height > 0) {
+            const sx = cam.tx + sLayout.x * cam.scale;
+            const sy = cam.ty + sLayout.y * cam.scale;
+            const margin = 80;
+            if (sx < margin || sx > rect.width - margin || sy < margin || sy > rect.height - margin) {
+              animateTo(
+                rect.width / 2 - sLayout.x * cam.scale,
+                rect.height / 2 - sLayout.y * cam.scale,
+                cam.scale,
+                200
+              );
+            }
+          }
+        }
+        showSkillTooltip(sLayout, discEl, isFrontierNext, key);
+      });
+      g.addEventListener("blur", () => {
+        if (hoveredKey === key) {
+          hoveredKey = null;
+          updateIllumination();
+          scheduleHideTooltip();
+        }
       });
       g.addEventListener("keydown", (e) => {
         if (e.key === "Enter" || e.key === " ") {

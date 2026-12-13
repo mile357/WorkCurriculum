@@ -65,6 +65,7 @@ SCHEMA_STATEMENTS = [
       username TEXT NOT NULL UNIQUE COLLATE NOCASE,
       password_hash TEXT NOT NULL,
       totp_secret TEXT,
+      totp_pending_secret TEXT,
       totp_enabled_at TEXT,
       totp_last_step INTEGER,
       recovery_codes_json TEXT,
@@ -96,6 +97,7 @@ SCHEMA_STATEMENTS = [
       provider TEXT NOT NULL DEFAULT 'entra',
       nonce TEXT NOT NULL,
       code_verifier TEXT NOT NULL,
+      browser_binding_hash TEXT NOT NULL DEFAULT '',
       created_at REAL NOT NULL,
       expires_at REAL NOT NULL
     )
@@ -146,7 +148,8 @@ SCHEMA_STATEMENTS = [
       approver_authority TEXT NOT NULL CHECK(approver_authority IN ('guide', 'line', 'peer')),
       created_at TEXT NOT NULL,
       revoked_by_batch_id INTEGER REFERENCES revocation_batches(id),
-      skill_hash TEXT DEFAULT NULL
+      skill_hash TEXT DEFAULT NULL,
+      purged_approver_token TEXT DEFAULT NULL
     )
     """,
     """
@@ -286,6 +289,7 @@ SCHEMA_STATEMENTS = [
     """,
     "CREATE INDEX IF NOT EXISTS idx_users_manager ON users(manager_id)",
     "CREATE INDEX IF NOT EXISTS idx_users_email ON users(email)",
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email_unique ON users(lower(email)) WHERE email IS NOT NULL",
     "CREATE INDEX IF NOT EXISTS idx_user_identities_user ON user_identities(user_id)",
     "CREATE INDEX IF NOT EXISTS idx_sessions_user_id ON sessions(user_id)",
     "CREATE INDEX IF NOT EXISTS idx_sessions_expires_at ON sessions(expires_at)",
@@ -411,7 +415,7 @@ def init_db(
     key_file: Optional[Union[str, Path]] = None,
     require_encryption: Optional[bool] = None,
 ) -> Any:
-    """Create base v3 schema on fresh DBs, or apply ordered migrations on existing DBs."""
+    """Create latest base schema on fresh DBs, or apply ordered migrations on existing DBs."""
     from lc_engine.migrations import LATEST_VERSION, maybe_snapshot_before_migration, run_migrations
 
     target = (

@@ -303,8 +303,16 @@ def _download_github_repo_root(
 ) -> tuple[Path, Path, str, str, str, Optional[str]]:
     """Download and safely extract a GitHub zipball, returning (staging_root, repo_root, canonical_repo, branch, subpath, commit_sha)."""
     owner, repo, effective_branch, effective_subpath = _parse_github_repo(repo_url, branch, subpath)
+    if (
+        not effective_branch
+        or effective_branch.startswith("/")
+        or ".." in effective_branch.split("/")
+        or any(ord(ch) < 32 or ord(ch) == 127 for ch in effective_branch)
+    ):
+        raise ValueError("Invalid GitHub branch name.")
     canonical_repo = f"https://github.com/{owner}/{repo}"
-    zip_url = f"https://github.com/{owner}/{repo}/archive/{urllib.parse.quote(effective_branch)}.zip"
+    quoted_branch = "/".join(urllib.parse.quote(seg, safe="") for seg in effective_branch.split("/"))
+    zip_url = f"https://github.com/{owner}/{repo}/archive/{quoted_branch}.zip"
     staging_root = Path(tempfile.mkdtemp(prefix="lc_gh_sync_"))
     zip_path = staging_root / "archive.zip"
     extract_dir = staging_root / "extracted"

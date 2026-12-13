@@ -2,16 +2,16 @@
  * WorkCurriculum — Home Dashboard (Progress band, Focus slots & calm recognition)
  */
 
-import { createBadgeSvg, formatBadgeTitle } from "../badges.js?v=45";
-import { apiFetch } from "./api.js?v=45";
+import { createBadgeSvg, formatBadgeTitle } from "../badges.js?v=46";
+import { apiFetch } from "./api.js?v=46";
 import {
   formatLevel,
   formatModalityLabel,
   isIndividualTrack,
   isSafeHttpsUrl,
-} from "./constants.js?v=45";
-import { openDomainModal, openSignoffModal, openSkillModal } from "./modals.js?v=45";
-import { extractSkillMinRefs, openQuizModal } from "./quiz-modal.js?v=45";
+} from "./constants.js?v=46";
+import { openDomainModal, openSignoffModal, openSkillModal } from "./modals.js?v=46";
+import { extractSkillMinRefs, openQuizModal } from "./quiz-modal.js?v=46";
 import {
   appHooks,
   appState,
@@ -23,7 +23,7 @@ import {
   prefersReducedMotion,
   registerSessionResetHook,
   userDisplayName,
-} from "./state.js?v=45";
+} from "./state.js?v=46";
 import {
   buildPrivateTrackChip,
   buildViewingBanner,
@@ -32,7 +32,7 @@ import {
   iconActionButton,
   openDialogModal,
   showToast,
-} from "./ui-kit.js?v=45";
+} from "./ui-kit.js?v=46";
 
 export async function acknowledgeCelebrations(scope, sourceSkillIds = null) {
   if (!isViewingOwnLearnerState()) return;
@@ -822,6 +822,23 @@ export function renderHomeView() {
       );
     }
 
+    if (
+      skill.status !== "locked_suspended" &&
+      isWorkActivity &&
+      effLvl >= 2.0 &&
+      hasWorkContexts &&
+      !nextInfo.isMastered
+    ) {
+      const ctxPreview = skill.work_context.slice(0, 2);
+      const moreCtx = skill.work_context.length > 2 ? ` (+${skill.work_context.length - 2} more)` : "";
+      nextBoxChildren.push(
+        el("div", { class: "focus-work-context-cue", style: { marginTop: "6px", fontSize: "12.5px" } }, [
+          el("strong", { text: "Applied work contexts: " }),
+          el("span", { class: "muted-copy", text: `${ctxPreview.join(" · ")}${moreCtx}` }),
+        ])
+      );
+    }
+
     // Matching Learn & Practice resources inline 
     const allRes = Array.isArray(skill.resources) ? skill.resources.filter((r) => r && r.title) : [];
     const targetedRes = allRes.filter(
@@ -844,7 +861,14 @@ export function renderHomeView() {
             })
           );
         } else {
-          resRow.appendChild(el("span", { class: "badge", text: label }));
+          const hint = [res.author_or_source, res.notes].filter(Boolean).join(" — ");
+          resRow.appendChild(
+            el("span", {
+              class: "badge",
+              title: hint || label,
+              text: res.author_or_source ? `${label} (${res.author_or_source})` : label,
+            })
+          );
         }
       });
       nextBoxChildren.push(resRow);
@@ -855,33 +879,43 @@ export function renderHomeView() {
       skill.status === "unlocked" &&
       Number(skill.effective_level || 0) < 2.0;
 
+    const signoffDisabled = skill.status === "locked" || skill.status === "locked_suspended";
+    const viewer = appState.learnerState?.viewer || {};
+    const canShowSignoff = Boolean(viewer.is_self || (skill.approval && skill.approval.viewer_can_approve));
+
     const actions = el("div", { class: "card-actions-row" }, [
-      !nextInfo.isMastered
+      !nextInfo.isMastered && canShowSignoff
         ? el("button", {
             type: "button",
             class: "metro-btn accent sm",
             text: "Sign off\u2026",
-            disabled: skill.status === "locked",
+            disabled: signoffDisabled,
+            title:
+              skill.status === "locked_suspended"
+                ? "Re-verify missing prerequisite before signing off"
+                : undefined,
             onClick: () => openSignoffModal(skill.id),
           })
-        : el("button", {
-            type: "button",
-            class: "metro-btn accent sm",
-            text: "Find next skill in tree",
-            onClick: async () => {
-              await appHooks.openTreeView(appState.inspectingLearnerId);
-              if (appState.treeController) appState.treeController.focusDomain(skill.domain_id);
-            },
-          }),
+        : nextInfo.isMastered
+          ? el("button", {
+              type: "button",
+              class: "metro-btn accent sm",
+              text: "Find next skill in tree",
+              onClick: async () => {
+                await appHooks.openTreeView(appState.inspectingLearnerId);
+                if (appState.treeController) appState.treeController.focusDomain(skill.domain_id);
+              },
+            })
+          : null,
       canKnowledgeCheck
         ? iconActionButton({
-            glyph: "?",
-            label: "Knowledge check",
+            svgIcon: "quiz",
+            label: "Knowledge check (up to 2.0)",
             onClick: () => openQuizModal(skill.domain_id, { focusSkillId: skill.id }),
           })
         : null,
       iconActionButton({
-        glyph: "\u2922",
+        svgIcon: "scale",
         label: "Full scale",
         onClick: () => openSkillModal(skill.id),
       }),

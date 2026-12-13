@@ -62,7 +62,7 @@ packs/
   "unlock_rules": {
     "all_of": [
       { "type": "skill_min", "skill_id": "outdoors-wilderness.leave-no-trace", "min_level": 2.0 },
-      { "type": "skill_min", "skill_id": "first-aid-health.cpr-choking", "min_level": 2.0 }
+      { "type": "skill_min", "skill_id": "movement-body-health.water-pool-safety", "min_level": 2.0 }
     ]
   }
 }
@@ -183,7 +183,7 @@ Icons are resolved in this order:
 - **Design**: Standard `24×24` single-color line-art SVGs (such as Lucide, Tabler, Heroicons, Figma, or Inkscape exports) look sharpest. Any positive `viewBox` is scaled and centered automatically, and filled monochrome icons (`stroke="none"` with a non-none `fill`) are also supported.
 - **Allowed vector elements**: `<path>`, `<circle>`, `<ellipse>`, `<rect>`, `<line>`, `<polyline>`, `<polygon>`, and `<g>` containers (up to `64` shapes and `64 KB` per file).
 - **Disallowed**: `<script>`, `<foreignObject>`, `<style>`, `<image>`, `<use>`, `<a>`, `on*` event attributes, `href`/`xlink:href`, and `<!DOCTYPE>`/`<!ENTITY>` declarations. Invalid or unsafe SVGs are flagged by `scripts/validate_packs.py`.
-- **GitHub Sync**: When outbound pack sync is enabled (`WC_ALLOW_PACK_SYNC=1`) and a pack is installed or synced from GitHub (**Team → Curriculum & Packs**), `icons/*.svg` files are automatically downloaded, validated, and kept in sync alongside your JSON files. See [`packs/example-extension/icons/kayak.svg`](example-extension/icons/kayak.svg) for a minimal working example.
+- **GitHub Sync**: When outbound pack sync is enabled (`WC_ALLOW_PACK_SYNC=1`) and a pack is installed or synced from GitHub (**Team → Curriculum & Sync**), `icons/*.svg` files are automatically downloaded, validated, and kept in sync alongside your JSON files. See [`packs/example-extension/icons/kayak.svg`](example-extension/icons/kayak.svg) for a minimal working example.
 
 ---
 
@@ -212,6 +212,6 @@ python3 scripts/validate_packs.py
 python3 scripts/validate_packs.py --strict-v2
 ```
 
-When outbound pack sync is enabled (`WC_ALLOW_PACK_SYNC=1`; disabled by default in hardened Docker deployments), syncing upstream packs from GitHub (**Team → Curriculum & Packs**) performs a 3-way hash merge against `curriculum_overrides` and `pack_sources.file_hashes_json`:
+When outbound pack sync is enabled (`WC_ALLOW_PACK_SYNC=1`; disabled by default in hardened Docker deployments), syncing upstream packs from GitHub (**Team → Curriculum & Sync**) performs a 3-way hash merge against `curriculum_overrides` and `pack_sources.file_hashes_json`:
 - Unmodified upstream updates apply cleanly.
 - Locally edited or disabled items never get silently overwritten — conflicts surface side-by-side (`keep_mine` / `take_upstream` / `keep_disabled` / `enable_update`).

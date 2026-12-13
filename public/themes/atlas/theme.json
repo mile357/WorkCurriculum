@@ -5,23 +5,23 @@
   "order": 1,
   "modes": ["dark", "light"],
   "defaultMode": "dark",
-  "defaultAccent": "#1F8A88",
+  "defaultAccent": "#177573",
   "accents": [
-    { "name": "Compass Teal", "hex": "#1F8A88" },
+    { "name": "Compass Teal", "hex": "#177573" },
     { "name": "Atlas Cobalt", "hex": "#2D6CDF" },
     { "name": "Ocean Cerulean", "hex": "#0E7C9E" },
     { "name": "Celestial Indigo", "hex": "#635BFF" },
     { "name": "Sextant Plum", "hex": "#8B4FA8" },
     { "name": "Canyon Rose", "hex": "#B84A6E" },
-    { "name": "Terracotta", "hex": "#C85A32" }
+    { "name": "Terracotta", "hex": "#B34B24" }
   ],
   "metaThemeColor": {
     "dark": "#0B111A",
     "light": "#F4F0E6"
   },
   "preview": {
-    "dark": { "canvas": "#0B111A", "tile": "#131C2A", "accent": "#1F8A88" },
-    "light": { "canvas": "#F4F0E6", "tile": "#FAF7F0", "accent": "#1F8A88" }
+    "dark": { "canvas": "#0B111A", "tile": "#131C2A", "accent": "#177573" },
+    "light": { "canvas": "#F4F0E6", "tile": "#FAF7F0", "accent": "#177573" }
   },
   "stylesheet": "theme.css"
 }

@@ -12,6 +12,7 @@ import base64
 import hashlib
 import hmac
 import json
+import math
 import os
 import re
 import secrets
@@ -226,14 +227,20 @@ def _validate_common_id_token_claims(
     if isinstance(aud, list):
         if client_id not in aud:
             raise AuthError("ID token audience mismatch.")
+        if len(aud) > 1 and str(claims.get("azp") or "") != client_id:
+            raise AuthError("ID token authorized party mismatch.")
     elif str(aud or "") != client_id:
         raise AuthError("ID token audience mismatch.")
+    if "azp" in claims and claims["azp"] is not None and str(claims["azp"]) != client_id:
+        raise AuthError("ID token authorized party mismatch.")
 
     ts = now if now is not None else _CLOCK()
     try:
         exp = float(claims["exp"])
     except (KeyError, TypeError, ValueError) as exc:
         raise AuthError("ID token missing exp claim.") from exc
+    if not math.isfinite(exp):
+        raise AuthError("ID token invalid exp claim.")
     if ts > exp + CLOCK_SKEW_SECONDS:
         raise AuthError("ID token has expired.")
 
@@ -242,6 +249,8 @@ def _validate_common_id_token_claims(
             nbf = float(claims["nbf"])
         except (TypeError, ValueError) as exc:
             raise AuthError("ID token invalid nbf claim.") from exc
+        if not math.isfinite(nbf):
+            raise AuthError("ID token invalid nbf claim.")
         if ts + CLOCK_SKEW_SECONDS < nbf:
             raise AuthError("ID token is not yet valid.")
 
@@ -323,10 +332,20 @@ def decode_and_validate_oidc_id_token(
     return claims, f"{expected_iss}:{sub}"
 
 
+def _hash_browser_binding(raw_binding: Optional[str]) -> str:
+    if not raw_binding:
+        return ""
+    return hashlib.sha256(str(raw_binding).encode("utf-8")).hexdigest()
+
+
 def start_oidc_login(
-    conn: sqlite3.Connection, redirect_uri: str, provider: str = "entra"
+    conn: sqlite3.Connection,
+    redirect_uri: str,
+    provider: str = "entra",
+    *,
+    browser_binding: Optional[str] = None,
 ) -> str:
-    """Create PKCE/state/nonce row bound to `provider` and return the authorize redirect URL."""
+    """Create PKCE/state/nonce row bound to `provider` (and optional browser cookie) and return authorize URL."""
     slug = _normalize_provider(provider)
     cfg = get_oidc_config(slug)
     if not is_provider_configured(slug):
@@ -336,6 +355,7 @@ def start_oidc_login(
     nonce = secrets.token_urlsafe(24)
     verifier = secrets.token_urlsafe(48)
     challenge = _pkce_challenge_s256(verifier)
+    binding_hash = _hash_browser_binding(browser_binding)
     now = _CLOCK()
 
     with DB_LOCK:
@@ -343,10 +363,11 @@ def start_oidc_login(
             conn.execute("DELETE FROM oidc_auth_states WHERE expires_at <= ?", (now,))
             conn.execute(
                 """
-                INSERT INTO oidc_auth_states (state, provider, nonce, code_verifier, created_at, expires_at)
-                VALUES (?, ?, ?, ?, ?, ?)
+                INSERT INTO oidc_auth_states
+                  (state, provider, nonce, code_verifier, browser_binding_hash, created_at, expires_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
                 """,
-                (state, slug, nonce, verifier, now, now + OIDC_STATE_TTL_SECONDS),
+                (state, slug, nonce, verifier, binding_hash, now, now + OIDC_STATE_TTL_SECONDS),
             )
 
     params: Dict[str, str] = {
@@ -370,6 +391,11 @@ def start_oidc_login(
     return f"{cfg['authorize_url']}{sep}{urllib.parse.urlencode(params)}"
 
 
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req: Any, fp: Any, code: int, msg: str, headers: Any, newurl: str) -> Any:
+        raise AuthError("OIDC token endpoint must not redirect.")
+
+
 def _default_token_fetcher(token_url: str, form_data: Dict[str, str]) -> Dict[str, Any]:
     if not _is_valid_https_url(token_url):
         raise AuthError("OIDC token endpoint must be a valid HTTPS URL.")
@@ -380,9 +406,12 @@ def _default_token_fetcher(token_url: str, form_data: Dict[str, str]) -> Dict[st
         headers={"Content-Type": "application/x-www-form-urlencoded", "Accept": "application/json"},
         method="POST",
     )
+    opener = urllib.request.build_opener(_NoRedirectHandler())
     try:
-        with urllib.request.urlopen(req, timeout=15) as resp:
+        with opener.open(req, timeout=15) as resp:
             raw = resp.read().decode("utf-8")
+    except AuthError:
+        raise
     except urllib.error.HTTPError as exc:
         raise AuthError(f"OIDC token exchange failed with status {exc.code}.") from exc
     except urllib.error.URLError as exc:
@@ -423,6 +452,8 @@ def complete_oidc_callback(
     redirect_uri: str,
     token_fetcher: Optional[Callable[[str, Dict[str, str]], Dict[str, Any]]] = None,
     provider: str = "entra",
+    *,
+    browser_binding: Optional[str] = None,
 ) -> Tuple[Dict[str, Any], str]:
     """Exchange OIDC code, validate claims, resolve/link immutable `(provider, subject)`, and issue session."""
     from lc_engine.identity.sessions import create_session
@@ -438,7 +469,7 @@ def complete_oidc_callback(
     now = _CLOCK()
     with DB_LOCK:
         row = conn.execute(
-            "SELECT provider, nonce, code_verifier, expires_at FROM oidc_auth_states WHERE state = ?",
+            "SELECT provider, nonce, code_verifier, browser_binding_hash, expires_at FROM oidc_auth_states WHERE state = ?",
             (state,),
         ).fetchone()
         if row is not None:
@@ -446,6 +477,16 @@ def complete_oidc_callback(
                 conn.execute("DELETE FROM oidc_auth_states WHERE state = ?", (state,))
     if row is None or float(row["expires_at"]) <= now:
         raise AuthError("Invalid or expired OIDC state.")
+    expected_binding = str(row["browser_binding_hash"] or "")
+    if expected_binding:
+        actual_binding = _hash_browser_binding(browser_binding)
+        if not actual_binding or not hmac.compare_digest(actual_binding, expected_binding):
+            record_security_event(
+                conn,
+                "oidc_state_binding_mismatch",
+                meta={"provider": slug},
+            )
+            raise AuthError("Invalid or expired OIDC session state.")
     if str(row["provider"] or "entra") != slug:
         record_security_event(
             conn,

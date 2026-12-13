@@ -93,6 +93,7 @@ def get_session_user(conn: sqlite3.Connection, raw_token: Optional[str]) -> Opti
                    s.expires_at,
                    EXISTS(SELECT 1 FROM local_credentials lc WHERE lc.user_id = u.id) AS has_local_credentials,
                    EXISTS(SELECT 1 FROM local_credentials lc WHERE lc.user_id = u.id AND lc.totp_enabled_at IS NOT NULL) AS totp_enabled,
+                   COALESCE((SELECT lc.must_change FROM local_credentials lc WHERE lc.user_id = u.id), 0) AS must_change_password,
                    EXISTS(SELECT 1 FROM user_identities ui WHERE ui.user_id = u.id AND ui.provider = 'entra') AS entra_linked,
                    EXISTS(SELECT 1 FROM user_identities ui WHERE ui.user_id = u.id AND ui.provider != 'local') AS sso_linked,
                    EXISTS(SELECT 1 FROM users r WHERE r.manager_id = u.id AND r.archived_at IS NULL) AS has_reports
@@ -120,6 +121,7 @@ def get_session_user(conn: sqlite3.Connection, raw_token: Optional[str]) -> Opti
             )
     user = serialize_user(row)
     user["auth_method"] = row["session_auth_method"]
+    user["must_change_password"] = bool(row["must_change_password"])
     return user
 
 
@@ -137,6 +139,7 @@ def revoke_all_user_sessions(
 ) -> int:
     with DB_LOCK:
         with conn:
+            conn.execute("DELETE FROM mfa_challenges WHERE user_id = ?", (user_id,))
             if except_token:
                 cur = conn.execute(
                     "DELETE FROM sessions WHERE user_id = ? AND token_hash != ?",

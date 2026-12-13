@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check external https:// resource links across all LifeCurriculum packs.
+"""Check external https:// resource links across all WorkCurriculum packs.
 
 Run manually (or in CI) after adding or editing skill resources to catch link rot:
     python3 scripts/check_resource_links.py
@@ -22,7 +22,7 @@ if str(ROOT_DIR) not in sys.path:
 
 from lc_engine.packs import get_packs_dir, load_catalog
 
-USER_AGENT = "LifeCurriculum-ResourceLinkChecker/1.0 (+https://github.com/mile357/lifeCurriculum)"
+USER_AGENT = "WorkCurriculum-ResourceLinkChecker/1.0 (+https://github.com/mile357/WorkCurriculum)"
 
 
 def _check_one_url(url: str, timeout: float) -> Tuple[str, int, str]:

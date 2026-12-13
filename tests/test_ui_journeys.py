@@ -475,6 +475,37 @@ class TestUiDay1JourneysLiveContracts(unittest.TestCase):
         )
         self.assertEqual(out, "EPA_PRINT_OK")
 
+    def test_atlas_accents_meet_wcag_aa_contrast_on_light_and_dark_surfaces(self) -> None:
+        te_src = (PUBLIC_DIR / "theme-engine.js").read_text(encoding="utf-8")
+        # Strip ES exports so constants & contrast helpers evaluate directly in jsc
+        te_eval = re.sub(r"^\s*export\s+", "", te_src, flags=re.M)
+        out = _run_jsc(
+            f"""
+            globalThis.window = {{}};
+            globalThis.document = {{ documentElement: {{ setAttribute() {{}}, style: {{ setProperty() {{}} }} }} }};
+            globalThis.localStorage = {{ getItem() {{ return null; }}, setItem() {{}} }};
+            {te_eval}
+            const failures = [];
+            for (const a of ATLAS_ACCENTS) {{
+              const btnRatio = contrastRatio(a.hex, getContrastColor(a.hex));
+              if (btnRatio < 4.5) failures.push(a.name + " button " + btnRatio.toFixed(2));
+              for (const [label, surf] of [
+                ["light canvas", "#F4F0E6"],
+                ["light surface", "#FAF7F0"],
+                ["dark canvas", "#0B111A"],
+                ["dark surface", "#131C2A"],
+              ]) {{
+                const readable = ensureReadableOnSurface(a.hex, surf, 4.5);
+                const r = contrastRatio(readable, surf);
+                if (r < 4.5) failures.push(a.name + " " + label + " " + r.toFixed(2));
+              }}
+            }}
+            if (failures.length) throw new Error("WCAG AA failures: " + failures.join(", "));
+            print("CONTRAST_OK:" + ATLAS_ACCENTS.length);
+            """
+        )
+        self.assertEqual(out, "CONTRAST_OK:7")
+
 
 if __name__ == "__main__":
     unittest.main()

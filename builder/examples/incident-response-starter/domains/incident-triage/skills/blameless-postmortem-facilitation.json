@@ -1,8 +1,8 @@
 {
   "id": "incident-triage.blameless-postmortem-facilitation",
   "domain_id": "incident-triage",
-  "name": "Blameless Postmortem Writing & Facilitation",
-  "summary": "Reconstruct an incident timeline factually and facilitate a blameless review that yields concrete systemic improvements.",
+  "name": "Blameless Postmortem Authoring & Review",
+  "summary": "Reconstruct an incident timeline factually and produce a blameless post-incident review that yields durable systemic improvements.",
   "order": 3,
   "skill_type": "work_activity",
   "work_context": [
@@ -33,8 +33,8 @@
     "3.0": {
       "label": "Entrusted (Target)",
       "criteria": [
-        "Drafts a complete, factual postmortem document for one real incident or near-miss within a single 1-to-2-week review cycle using the team template.",
-        "Facilitates the review session constructively—redirecting blame into systemic questions, surfacing multiple perspectives via Active Listening, and keeping discussion anchored to evidence.",
+        "Drafts a complete, factual postmortem document for one real incident or near-miss within a single 1-to-2-week review cycle using the team template and self-chosen checklists or prompts.",
+        "Walks stakeholders through the timeline and contributing factors constructively (synchronously or via structured written review)—redirecting blame into systemic questions and keeping discussion anchored to evidence.",
         "Produces clearly scoped, owner-agreed systemic follow-up actions (tracked in the team's external work tracker) with zero blaming language."
       ]
     },
@@ -66,7 +66,7 @@
       "covers_levels": ["2.0", "3.0"],
       "duration_or_scope": "10 min template + guide",
       "co_review_recommended": false,
-      "notes": "Standard document sections, neutral facilitation prompts, and systemic action-item checklist."
+      "notes": "Standard document sections, neutral review prompts, and systemic action-item checklist. (Team template — link your internal postmortem doc template before rollout.)"
     },
     {
       "title": "Post-Incident Review Facilitation Runbook",
@@ -76,7 +76,7 @@
       "covers_levels": ["3.0"],
       "duration_or_scope": "5 min session checklist",
       "co_review_recommended": false,
-      "notes": "Prep steps, meeting agenda pacing, and follow-up handoff protocol for live review meetings."
+      "notes": "Prep steps, structured agenda or async review checklist, and follow-up handoff protocol. (Team template — link your internal review guide before rollout.)"
     }
   ]
 }

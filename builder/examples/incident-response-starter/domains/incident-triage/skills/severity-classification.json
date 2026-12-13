@@ -53,7 +53,7 @@
       "covers_levels": ["2.0", "3.0"],
       "duration_or_scope": "5 min reference card",
       "co_review_recommended": false,
-      "notes": "Quick-reference table of SEV-1 through SEV-4 criteria and direct escalation channels."
+      "notes": "Quick-reference table of SEV-1 through SEV-4 criteria and direct escalation channels. (Team template — link your internal wiki or #incident-ops pinned doc before rollout.)"
     }
   ]
 }

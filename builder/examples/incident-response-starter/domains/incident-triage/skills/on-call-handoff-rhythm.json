@@ -1,0 +1,67 @@
+{
+  "id": "incident-triage.on-call-handoff-rhythm",
+  "domain_id": "incident-triage",
+  "name": "Structured Shift Handoff Rhythm",
+  "summary": "Practice a consistent, low-friction shift handoff routine across a bounded two-week on-call or triage cadence so incoming responders start with clear context.",
+  "order": 4,
+  "skill_type": "habit",
+  "peer_mentorable": true,
+  "experience_level": "foundational",
+  "unlock_rules": {
+    "all_of": [
+      {
+        "type": "skill_min",
+        "skill_id": "incident-triage.initial-alert-triage",
+        "min_level": 2.0
+      }
+    ]
+  },
+  "scale": {
+    "2.0": {
+      "label": "Foundational Knowledge",
+      "criteria": [
+        "Identifies the four core elements of a clean shift handoff: open incidents or noisy alerts, recent mitigating changes, known degradations, and explicit follow-up links.",
+        "Explains how a repeatable anchor prompt (such as a calendar reminder 15 minutes before rotation end) keeps handoffs calm and prevents end-of-shift knowledge loss.",
+        "Describes a practical reset plan for recovering smoothly if a busy shift causes a handoff entry to be posted late or missed."
+      ]
+    },
+    "3.0": {
+      "label": "Proficient (Target)",
+      "criteria": [
+        "Posts a concise, structured handoff note using the team template or a self-chosen checklist across one bounded 1-to-2-week shift cadence (recovering gracefully without self-criticism if one entry runs late).",
+        "Flags every active mitigation, silenced monitor, or pending investigation accurately so the incoming responder can verify live state in under five minutes.",
+        "Adjusts the personal handoff anchor or checklist once based on brief feedback from the incoming responder."
+      ]
+    },
+    "4.0": {
+      "label": "Advanced (Complete at least one)",
+      "criteria": [
+        "Streamlines the team's handoff template or automation (for example, pre-populating open alert links) so handoffs take less effort across the whole rotation.",
+        "Pairs with a teammate running their first rotation handoff, reviewing their draft notes constructively using descriptive criterion feedback."
+      ]
+    }
+  },
+  "resources": [
+    {
+      "title": "On-Call Shift Handoff Template & Checklist",
+      "type": "internal",
+      "author_or_source": "Internal Reliability Operations",
+      "experience_level": "foundational",
+      "covers_levels": ["2.0", "3.0"],
+      "duration_or_scope": "5 min checklist",
+      "co_review_recommended": false,
+      "notes": "Standard four-part shift handoff template posted in the team on-call channel. (Team template — link your internal handoff doc or channel template before rollout.)"
+    },
+    {
+      "title": "Being On-Call — Sustainable Practices",
+      "type": "guide",
+      "author_or_source": "Google SRE Book",
+      "url": "https://sre.google/sre-book/being-on-call/",
+      "experience_level": "foundational",
+      "covers_levels": ["2.0", "3.0"],
+      "duration_or_scope": "15 min read",
+      "co_review_recommended": false,
+      "notes": "Covers sustainable on-call cadence, operational load boundaries, and crisp handoff practices."
+    }
+  ]
+}

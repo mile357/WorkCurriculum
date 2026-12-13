@@ -22,7 +22,7 @@ export const HALF_STEP_GUIDE = [
 export const HALF_STEP_GUIDE_WORK = [
   ["4.0", "Advanced. Transfers the work to new contexts, systematizes it, or mentors others."],
   ["3.5", "Entrusted on this class of work, with partial success on 4.0 criteria."],
-  ["3.0", "Entrusted. Does the real work end-to-end independently."],
+  ["3.0", "Entrusted. Does the real work end-to-end independently. Self-chosen checklists, templates, and runbooks are welcome."],
   ["2.5", "Doing the work with review. Building toward solo entrustment."],
   ["2.0", "Foundations. Cleared for supervised work."],
   ["1.5", "Meets some, but not all, 2.0 criteria independently."],

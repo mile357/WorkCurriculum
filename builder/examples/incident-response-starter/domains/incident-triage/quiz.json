@@ -17,17 +17,17 @@
           "options": [
             {
               "id": "a",
-              "label": "The total number of internal chat messages posted about the alert",
+              "label": "The total engineering effort estimated to ship a permanent code fix",
               "correct": false
             },
             {
               "id": "b",
-              "label": "Broad customer-facing blast radius affecting a core revenue workflow",
+              "label": "Broad customer blast radius impacting a core revenue workflow",
               "correct": true
             },
             {
               "id": "c",
-              "label": "Whether the failing service was deployed during business hours",
+              "label": "Whether the failing component was deployed within the past 24 hours",
               "correct": false
             },
             {
@@ -77,17 +77,17 @@
           "options": [
             {
               "id": "a",
-              "label": "Early declaration mobilizes help fast, and downgrading safely costs far less than delayed response",
+              "label": "Early escalation mobilizes help fast; stepping down later costs far less than delay",
               "correct": true
             },
             {
               "id": "b",
-              "label": "Incident channels can only be renamed when severity moves from higher to lower",
+              "label": "Waiting for full root-cause confirmation prevents paging the wrong service owner",
               "correct": false
             },
             {
               "id": "c",
-              "label": "Declaring a higher severity automatically pauses all customer traffic until resolved",
+              "label": "Declaring SEV-2 automatically rolls back recent deploys across dependent services",
               "correct": false
             },
             {
@@ -142,17 +142,17 @@
           "options": [
             {
               "id": "a",
-              "label": "Quarterly roadmap slides and team onboarding checklists",
+              "label": "Recent git commit blame history and open pull-request review comments",
               "correct": false
             },
             {
               "id": "b",
-              "label": "The service runbook alongside recent deployment logs and dependency dashboards",
+              "label": "The service runbook, recent deployment logs, and dependency dashboards",
               "correct": true
             },
             {
               "id": "c",
-              "label": "Historical billing invoices and archived sprint retros from last year",
+              "label": "Full-service load test benchmarks and capacity planning spreadsheets",
               "correct": false
             },
             {
@@ -172,12 +172,12 @@
           "options": [
             {
               "id": "a",
-              "label": "Run manual SQL table drops directly in production until errors stop",
+              "label": "Re-run the rollback script with force flags to bypass the schema version check",
               "correct": false
             },
             {
               "id": "b",
-              "label": "Force-restart every database replica simultaneously to reset state",
+              "label": "Restart database replicas in sequence to see whether connection pools recover",
               "correct": false
             },
             {

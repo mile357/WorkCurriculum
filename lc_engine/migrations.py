@@ -31,7 +31,7 @@ from lc_engine.crypto import (
     resolve_db_key_file,
 )
 
-LATEST_VERSION = 5
+LATEST_VERSION = 6
 
 # Keys that only ever fed the retired XP / Character Level / Rank celebration engine
 # (plus the 24h "Celebrate" replay record, retired with it).
@@ -579,12 +579,87 @@ def _migration_v5(conn: sqlite3.Connection) -> None:
             )
 
 
+def _migration_v6(conn: sqlite3.Connection) -> None:
+    """Security & schema parity hardening:
+    - Add `browser_binding_hash` to `oidc_auth_states` (OIDC Login CSRF cookie binding)
+    - Add `totp_pending_secret` to `local_credentials` (server-bound TOTP setup secret)
+    - Add `purged_approver_token` to `endorsements` (single purged peer cannot self-quorum)
+    - Ensure `active_skills` carries `REFERENCES users(id) ON DELETE CASCADE` (v0 parity)
+    - Add partial unique index `idx_users_email_unique` when no duplicate emails exist
+    """
+    if _table_exists(conn, "oidc_auth_states"):
+        cols = _column_names(conn, "oidc_auth_states")
+        if "browser_binding_hash" not in cols:
+            conn.execute(
+                "ALTER TABLE oidc_auth_states ADD COLUMN browser_binding_hash TEXT NOT NULL DEFAULT ''"
+            )
+
+    if _table_exists(conn, "local_credentials"):
+        cols = _column_names(conn, "local_credentials")
+        if "totp_pending_secret" not in cols:
+            conn.execute("ALTER TABLE local_credentials ADD COLUMN totp_pending_secret TEXT DEFAULT NULL")
+
+    if _table_exists(conn, "endorsements"):
+        cols = _column_names(conn, "endorsements")
+        if "purged_approver_token" not in cols:
+            conn.execute(
+                "ALTER TABLE endorsements ADD COLUMN purged_approver_token TEXT DEFAULT NULL"
+            )
+
+    # Ensure `active_skills` has ON DELETE CASCADE FK on databases upgraded from v0.
+    if _table_exists(conn, "active_skills"):
+        fk_rows = conn.execute("PRAGMA foreign_key_list(active_skills)").fetchall()
+        has_user_fk = any(
+            str(r[2] or "").lower() == "users" and str(r[3] or "").lower() == "user_id"
+            for r in fk_rows
+        )
+        if not has_user_fk:
+            conn.execute(
+                """
+                CREATE TABLE active_skills_v6_new (
+                  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                  skill_id TEXT NOT NULL,
+                  pinned_at TEXT NOT NULL,
+                  PRIMARY KEY (user_id, skill_id)
+                )
+                """
+            )
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO active_skills_v6_new (user_id, skill_id, pinned_at)
+                SELECT a.user_id, a.skill_id, a.pinned_at
+                FROM active_skills a
+                JOIN users u ON u.id = a.user_id
+                """
+            )
+            conn.execute("DROP TABLE active_skills")
+            conn.execute("ALTER TABLE active_skills_v6_new RENAME TO active_skills")
+
+    # Enforce case-insensitive email uniqueness at the DB layer if no legacy duplicates conflict.
+    if _table_exists(conn, "users"):
+        dup = conn.execute(
+            """
+            SELECT lower(email)
+            FROM users
+            WHERE email IS NOT NULL
+            GROUP BY lower(email)
+            HAVING COUNT(*) > 1
+            LIMIT 1
+            """
+        ).fetchone()
+        if dup is None:
+            conn.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email_unique ON users(lower(email)) WHERE email IS NOT NULL"
+            )
+
+
 MIGRATIONS: List[Tuple[int, Callable[[sqlite3.Connection], None]]] = [
     (1, _migration_v1),
     (2, _migration_v2),
     (3, _migration_v3),
     (4, _migration_v4),
     (5, _migration_v5),
+    (6, _migration_v6),
 ]
 
 
@@ -702,14 +777,14 @@ def run_migrations(
             continue
         if conn.in_transaction:
             conn.commit()
-        if version in (3, 5):
+        if version in (3, 5, 6):
             # SQLite ignores PRAGMA foreign_keys changes inside a transaction.
             conn.execute("PRAGMA foreign_keys = OFF")
         try:
             conn.execute("BEGIN IMMEDIATE")
             try:
                 fn(conn)
-                if version in (3, 5):
+                if version in (3, 5, 6):
                     fk_violations = conn.execute("PRAGMA foreign_key_check").fetchall()
                     if fk_violations:
                         raise RuntimeError(
@@ -721,7 +796,7 @@ def run_migrations(
                 conn.rollback()
                 raise
         finally:
-            if version == 3:
+            if version in (3, 5, 6):
                 conn.execute(f"PRAGMA foreign_keys = {1 if prev_fk else 0}")
         result["applied"].append(version)
         result["to_version"] = version

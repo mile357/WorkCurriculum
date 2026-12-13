@@ -464,7 +464,7 @@ When `WC_ADMIN_MFA_REQUIRED=1` (the default), local Super Admins are guided to e
 
 WorkCurriculum is **zero self-signup** — every employee account is pre-provisioned by an Org Admin so reporting lines and emails are authoritative before SSO linking occurs.
 
-Open **Team → People & Org → Bulk Import CSV** (or `POST /api/admin/users/import-csv`) with a CSV using these headers:
+Open **Team → Directory & Grants → Bulk Import CSV** (or `POST /api/admin/users/import-csv`) with a CSV using these headers:
 
 ```csv
 display_name,email,job_title,manager_email,is_super_admin,can_author_curricula
@@ -603,7 +603,7 @@ Every `.zip` backup archive (`workcurriculum-backup-YYYYMMDD-HHMMSS.zip`) contai
 ### 10.2 Scheduled, UI & CLI Backups
 
 - **Automatic Daily Backups**: Setting `WC_BACKUP_DIR` enables the built-in background backup scheduler (`WC_BACKUP_INTERVAL_HOURS=24`, `WC_BACKUP_RETENTION_DAYS=30`, `WC_BACKUP_MIN_KEEP=7`).
-- **One-Click Admin UI Backup**: Org Admins can download an immediate, verified, separate-key encrypted `.zip` from **Team → Operations / Backups** (`GET /api/admin/backup`).
+- **One-Click Admin UI Backup**: Org Admins can download an immediate, verified, separate-key encrypted `.zip` from the top toolbar's **Download backup (.zip)** button (`GET /api/admin/backup`).
 - **On-Demand CLI Backup**:
   ```bash
   # Docker Compose
@@ -709,7 +709,7 @@ WorkCurriculum requires **zero internet connectivity** at runtime:
 
 ### 11.2 Managing Curriculum Packs in Production
 WorkCurriculum supports three layered pack sources:
-1. **Encrypted DB Packs (`db_packs`) — Recommended for workplace curricula**: Uploaded as single-file JSON bundles from [`WorkCurriculumBuilder`](../builder/README.md) via **Team → Curriculum & Packs → Encrypted DB Packs & Bundle Import** (or `POST /api/curricula/import`). Supports org-wide, subtree, or user-scoped `shared_db` packs and private `individual` (`ind-u<id>-*`) tracks — all encrypted inside SQLCipher and included in every backup.
+1. **Encrypted DB Packs (`db_packs`) — Recommended for workplace curricula**: Uploaded as single-file JSON bundles from [`WorkCurriculumBuilder`](../builder/README.md) via **Team → Curriculum & Sync → Encrypted DB Packs & Bundle Import** (or `POST /api/curricula/import`). Supports org-wide, subtree, or user-scoped `shared_db` packs and private `individual` (`ind-u<id>-*`) tracks — all encrypted inside SQLCipher and included in every backup.
 2. **Bundled Core Packs (`WC_PACKS_CORE_DIR`)**: Read-only starter packs shipped with the image. Any Org Admin can disable starter packs cleanly in the UI (`pack_settings`) once your team tracks are live.
 3. **Filesystem Local Packs (`WC_PACKS_LOCAL_DIR`)**: Optional writable folder for drop-in JSON packs mounted on disk.
 

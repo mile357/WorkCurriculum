@@ -47,7 +47,7 @@ WorkCurriculum separates **authoring curricula** from **running them in producti
 ```
 
 1. **[`builder/`](builder/README.md) (`WorkCurriculumBuilder`)** is a standalone, zero-dependency, AI-agent-ready authoring kit (also usable as a standalone GitHub template repo). Hand your existing JDs, task lists, or runbooks to an AI coding agent (Antigravity, Claude Code, Cursor, or a local LLM), iterate in plain English, validate with `validate.py --strict`, and export a single `*-bundle.json`.
-2. **WorkCurriculum** imports that bundle straight through the UI (**Team → Curriculum & Packs → Encrypted DB Packs & Bundle Import**) or API (`POST /api/curricula/import`) — assigning it to the whole org, a manager's subtree, or a single teammate as a private individual track.
+2. **WorkCurriculum** imports that bundle straight through the UI (**Team → Curriculum & Sync → Encrypted DB Packs & Bundle Import**) or API (`POST /api/curricula/import`) — assigning it to the whole org, a manager's subtree, or a single teammate as a private individual track.
 
 *Want to explore immediately before building a workplace pack?* WorkCurriculum ships with 3 optional starter packs (`life-ring-1` through `life-ring-3`, 17 domains · 158 skills) plus a working workplace mini-pack in [`builder/examples/incident-response-starter/`](builder/examples/incident-response-starter/) so you can click around a full multi-ring tree on Day 1 and toggle off the starter packs whenever your own team tracks are ready.
 

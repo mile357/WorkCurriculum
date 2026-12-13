@@ -300,15 +300,19 @@ def review_placement_submission(
             (submission_id,),
         ).fetchone()
     if row is None:
-        raise NotFoundError("Placement submission not found.")
-    if row["status"] != "pending":
-        raise ConflictError("Placement submission has already been reviewed.")
+        if reviewer.get("is_super_admin"):
+            raise NotFoundError("Placement submission not found.")
+        raise ForbiddenError(
+            "Only a Line Manager or Org Admin for this member (never self) can review knowledge checks."
+        )
 
     authority = _confirm_authority_for_learner(conn, reviewer, int(row["learner_id"]))
     if authority is None:
         raise ForbiddenError(
             "Only a Line Manager or Org Admin for this member (never self) can review knowledge checks."
         )
+    if row["status"] != "pending":
+        raise ConflictError("Placement submission has already been reviewed.")
 
     skills_map = catalog.get("skills", {})
     sub_domain_id = row["domain_id"]
@@ -325,7 +329,12 @@ def review_placement_submission(
         if sid in seen_sids:
             continue
         seen_sids.add(sid)
-        x2 = min(level_to_x2(item.get("approved_level", 0.0), allow_zero=True), 8)
+        raw_x2 = level_to_x2(item.get("approved_level", 0.0), allow_zero=True)
+        if raw_x2 > 4:
+            raise ValidationError(
+                "Knowledge check review is strictly capped at Level 2.0. Use direct skill sign-off for 2.5–4.0."
+            )
+        x2 = min(raw_x2, 4)
         if x2 > 0:
             authz.require_can_endorse(conn, reviewer, int(row["learner_id"]), sid, x2, catalog)
         validated_decisions.append((sid, x2))

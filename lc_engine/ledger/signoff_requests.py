@@ -244,9 +244,13 @@ def resolve_signoff_request(
     now = utc_now_iso()
 
     with DB_LOCK:
+        actor_row = conn.execute("SELECT is_super_admin FROM users WHERE id = ?", (aid,)).fetchone()
+        actor_is_admin = bool(actor_row and int(actor_row["is_super_admin"]) == 1)
         row = conn.execute("SELECT * FROM signoff_requests WHERE id = ?", (rid,)).fetchone()
         if row is None:
-            raise NotFoundError("Sign-off request not found.")
+            if actor_is_admin:
+                raise NotFoundError("Sign-off request not found.")
+            raise ForbiddenError("Only the addressed approver can resolve this sign-off request.")
         if int(row["approver_id"]) != aid:
             raise ForbiddenError("Only the addressed approver can resolve this sign-off request.")
         if row["status"] != "pending":
@@ -335,9 +339,13 @@ def cancel_signoff_request(
     aid = int(actor_id)
     now = utc_now_iso()
     with DB_LOCK:
+        actor_row = conn.execute("SELECT is_super_admin FROM users WHERE id = ?", (aid,)).fetchone()
+        actor_is_admin = bool(actor_row and int(actor_row["is_super_admin"]) == 1)
         row = conn.execute("SELECT * FROM signoff_requests WHERE id = ?", (rid,)).fetchone()
         if row is None:
-            raise NotFoundError("Sign-off request not found.")
+            if actor_is_admin:
+                raise NotFoundError("Sign-off request not found.")
+            raise ForbiddenError("Only the requester can cancel this sign-off request.")
         if int(row["learner_id"]) != aid:
             raise ForbiddenError("Only the requester can cancel this sign-off request.")
         if row["status"] != "pending":

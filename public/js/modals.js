@@ -2,9 +2,9 @@
  * WorkCurriculum — Domain, Skill Detail & Capability-Driven Sign-Off Modals
  */
 
-import { createBadgeSvg, formatBadgeTitle } from "../badges.js?v=45";
-import { printProficiencyScale } from "../print.js?v=45";
-import { apiFetch, cloneSkillToIndividual } from "./api.js?v=45";
+import { createBadgeSvg, formatBadgeTitle } from "../badges.js?v=46";
+import { printProficiencyScale } from "../print.js?v=46";
+import { apiFetch, cloneSkillToIndividual } from "./api.js?v=46";
 import {
   LEVELS_ALL,
   SKILL_TYPE_CHIP_LABELS,
@@ -18,9 +18,9 @@ import {
   isIndividualTrack,
   isSafeHttpsUrl,
   tierFallbackLabel,
-} from "./constants.js?v=45";
-import { renderHomeView, showShineToast, toggleActiveSkill } from "./home-view.js?v=45";
-import { openQuizModal } from "./quiz-modal.js?v=45";
+} from "./constants.js?v=46";
+import { renderHomeView, showShineToast, toggleActiveSkill } from "./home-view.js?v=46";
+import { openQuizModal } from "./quiz-modal.js?v=46";
 import {
   appHooks,
   appState,
@@ -29,7 +29,7 @@ import {
   getSkillById,
   isViewingOwnLearnerState,
   userDisplayName,
-} from "./state.js?v=45";
+} from "./state.js?v=46";
 import {
   buildCalmCheckTip,
   buildPrivateTrackChip,
@@ -40,7 +40,7 @@ import {
   openDialogModal,
   openModal,
   showToast,
-} from "./ui-kit.js?v=45";
+} from "./ui-kit.js?v=46";
 
 function approverRelationLabel(relation) {
   const rel = String(relation || "").toLowerCase();
@@ -224,18 +224,30 @@ export function openSkillModal(skillId) {
     skill.status === "unlocked" &&
     Number(skill.effective_level || 0) < 2.0;
 
+  const canShowSignoff = Boolean(
+    canPinSelf || (skill.approval && skill.approval.viewer_can_approve)
+  );
+  const signoffDisabled = skill.status === "locked" || skill.status === "locked_suspended";
+
   const actionRow = el("div", { class: "card-actions-row" }, [
-    el("button", {
-      type: "button",
-      class: "metro-btn accent",
-      text: "Sign off\u2026",
-      disabled: skill.status === "locked",
-      onClick: () => openSignoffModal(skill.id),
-    }),
+    canShowSignoff
+      ? el("button", {
+          type: "button",
+          class: canFastForward && canPinSelf ? "metro-btn subtle" : "metro-btn accent",
+          text: "Sign off\u2026",
+          disabled: signoffDisabled,
+          title:
+            skill.status === "locked_suspended"
+              ? "Re-verify missing prerequisite before signing off"
+              : undefined,
+          onClick: () => openSignoffModal(skill.id),
+        })
+      : el("span", { class: "badge subtle", text: "Read-only view" }),
     canFastForward
-      ? iconActionButton({
-          glyph: "?",
-          label: "Knowledge check",
+      ? el("button", {
+          type: "button",
+          class: canPinSelf ? "metro-btn accent" : "metro-btn subtle",
+          text: "Knowledge check (up to 2.0)",
           onClick: () => openQuizModal(skill.domain_id, { focusSkillId: skill.id }),
         })
       : null,
@@ -509,10 +521,10 @@ export function openSkillModal(skillId) {
     }
   }
 
-  // 2.0 / 3.0 / 4.0 Skill Scale
+  // 2.0 / 3.0 / 4.0 Skill Scale (Foundations first)
   const tiersWrap = el("div", { class: "scale-tiers" });
   const scale = skill.scale || {};
-  ["4.0", "3.0", "2.0"].forEach((scoreKey) => {
+  ["2.0", "3.0", "4.0"].forEach((scoreKey) => {
     const tier = scale[scoreKey] || {};
     const numScore = Number(scoreKey);
     const isCurrent =
@@ -694,11 +706,208 @@ export function openSkillModal(skillId) {
     ])
   );
 
-  // Unobtrusive manager/admin footer action: Tailor a shared skill into a private individual track
+  // Unobtrusive manager/admin footer action: Tailor a shared skill or edit a private individual track
   const isSelf = canPinSelf;
-  const canTailorForMember =
+  function openPrivateSkillEditor({ mode, baseSkill, packId = null, revision = null, rawPayload = null }) {
+    const isEdit = mode === "edit";
+    const srcScale = (rawPayload && rawPayload.scale) || baseSkill.scale || {};
+    const linesFrom = (arr) => (Array.isArray(arr) ? arr.join("\n") : "");
+    const splitLines = (text) =>
+      String(text || "")
+        .split("\n")
+        .map((s) => s.trim())
+        .filter(Boolean);
+
+    const nameInput = el("input", {
+      type: "text",
+      class: "metro-input",
+      value: (rawPayload && rawPayload.name) || baseSkill.name || "",
+      maxlength: "140",
+    });
+    const summaryInput = el("textarea", {
+      class: "metro-textarea",
+      rows: "2",
+      text: (rawPayload && rawPayload.summary) || baseSkill.summary || "",
+    });
+    const c2Input = el("textarea", {
+      class: "metro-textarea",
+      rows: "3",
+      text: linesFrom(srcScale["2.0"] && srcScale["2.0"].criteria),
+    });
+    const c3Input = el("textarea", {
+      class: "metro-textarea",
+      rows: "3",
+      text: linesFrom(srcScale["3.0"] && srcScale["3.0"].criteria),
+    });
+    const c4Input = el("textarea", {
+      class: "metro-textarea",
+      rows: "3",
+      text: linesFrom(srcScale["4.0"] && srcScale["4.0"].criteria),
+    });
+    const wcInput = el("textarea", {
+      class: "metro-textarea",
+      rows: "3",
+      placeholder: "Optional — one swappable applied-work context per line (no ticket IDs or due dates)",
+      text: linesFrom((rawPayload && rawPayload.work_context) || baseSkill.work_context),
+    });
+    const errEl = el("p", { class: "form-error", role: "alert", hidden: true });
+    let currentRev = revision;
+
+    openDialogModal({
+      eyebrow: isEdit ? `Private track · ${learnerName}` : `Tailor skill · ${learnerName}`,
+      title: isEdit ? `Edit private skill` : `Tailor "${baseSkill.name}" for ${learnerName}`,
+      renderBody: (dlgBody, closeDlg) => {
+        const saveBtn = el("button", {
+          type: "submit",
+          class: "metro-btn accent",
+          text: isEdit ? "Save private skill" : `Create tailored skill for ${learnerName}`,
+        });
+        const form = el(
+          "form",
+          {
+            class: "auth-form-stack",
+            onSubmit: async (evt) => {
+              evt.preventDefault();
+              if (saveBtn.disabled) return;
+              errEl.hidden = true;
+              const cleanName = nameInput.value.trim();
+              const cleanSummary = summaryInput.value.trim();
+              const c2 = splitLines(c2Input.value);
+              const c3 = splitLines(c3Input.value);
+              const c4 = splitLines(c4Input.value);
+              const wc = splitLines(wcInput.value);
+              if (!cleanName || !cleanSummary || !c2.length || !c3.length || !c4.length) {
+                errEl.textContent = "Name, summary, and at least one criterion for 2.0, 3.0, and 4.0 are required.";
+                errEl.hidden = false;
+                return;
+              }
+              const nextScale = {
+                "2.0": {
+                  label: (srcScale["2.0"] && srcScale["2.0"].label) || tierFallbackLabel(baseSkill.skill_type, "2.0"),
+                  criteria: c2,
+                },
+                "3.0": {
+                  label: (srcScale["3.0"] && srcScale["3.0"].label) || tierFallbackLabel(baseSkill.skill_type, "3.0"),
+                  criteria: c3,
+                },
+                "4.0": {
+                  label: (srcScale["4.0"] && srcScale["4.0"].label) || tierFallbackLabel(baseSkill.skill_type, "4.0"),
+                  criteria: c4,
+                },
+              };
+              saveBtn.disabled = true;
+              saveBtn.textContent = "Saving…";
+              try {
+                let targetSkillId = baseSkill.id;
+                if (isEdit) {
+                  const nextPayload = {
+                    ...(rawPayload || {}),
+                    id: baseSkill.id,
+                    domain_id: baseSkill.domain_id,
+                    name: cleanName,
+                    summary: cleanSummary,
+                    scale: nextScale,
+                    work_context: wc,
+                    peer_mentorable: false,
+                  };
+                  await apiFetch(`/api/curricula/db-packs/${encodeURIComponent(packId)}/entities`, {
+                    method: "PUT",
+                    body: {
+                      expected_revision: currentRev,
+                      entity_type: "skill",
+                      entity_id: baseSkill.id,
+                      payload: nextPayload,
+                    },
+                  });
+                } else {
+                  const res = await cloneSkillToIndividual({
+                    owner_user_id: state.learner.id,
+                    source_skill_id: baseSkill.id,
+                    overrides: {
+                      name: cleanName,
+                      summary: cleanSummary,
+                      scale: nextScale,
+                      work_context: wc,
+                    },
+                  });
+                  targetSkillId = (res && res.skill && res.skill.id) || baseSkill.id;
+                }
+                closeDlg();
+                await appHooks.refreshLearnerState();
+                if (appState.view === "home") {
+                  renderHomeView();
+                } else if (appState.view === "tree" && appState.treeController) {
+                  appHooks.renderTreeView();
+                }
+                showToast(
+                  isEdit
+                    ? `Updated private skill for ${learnerName}.`
+                    : `Created tailored private skill for ${learnerName}.`
+                );
+                if (getSkillById(targetSkillId)) openSkillModal(targetSkillId);
+              } catch (err) {
+                if (err && err.status === 409 && err.data && err.data.current_revision != null) {
+                  currentRev = Number(err.data.current_revision);
+                  errEl.textContent = `This private track was updated elsewhere (Rev ${currentRev}). Review your changes and click Save again.`;
+                } else {
+                  errEl.textContent = (err && err.message) || "Could not save private skill.";
+                }
+                errEl.hidden = false;
+                saveBtn.disabled = false;
+                saveBtn.textContent = isEdit ? "Save private skill" : `Create tailored skill for ${learnerName}`;
+              }
+            },
+          },
+          [
+            el("p", {
+              class: "muted-copy",
+              text: isEdit
+                ? "Changes apply only to this member's private track (manager sign-off only)."
+                : `Creates a private copy in ${learnerName}'s individual track without changing the shared team skill.`,
+            }),
+            el("div", { class: "field-group" }, [
+              el("label", { class: "field-label", text: "Skill name" }),
+              nameInput,
+            ]),
+            el("div", { class: "field-group" }, [
+              el("label", { class: "field-label", text: "Summary" }),
+              summaryInput,
+            ]),
+            el("div", { class: "field-group" }, [
+              el("label", { class: "field-label", text: "2.0 Foundations criteria (one per line)" }),
+              c2Input,
+            ]),
+            el("div", { class: "field-group" }, [
+              el("label", { class: "field-label", text: "3.0 Target criteria (one per line)" }),
+              c3Input,
+            ]),
+            el("div", { class: "field-group" }, [
+              el("label", { class: "field-label", text: "4.0 Advanced criteria (one per line)" }),
+              c4Input,
+            ]),
+            el("div", { class: "field-group" }, [
+              el("label", { class: "field-label", text: "Applied work contexts (optional, one per line)" }),
+              wcInput,
+            ]),
+            errEl,
+            el("div", { class: "card-actions-row" }, [
+              saveBtn,
+              el("button", {
+                type: "button",
+                class: "metro-btn subtle",
+                text: "Cancel",
+                onClick: closeDlg,
+              }),
+            ]),
+          ]
+        );
+        dlgBody.appendChild(form);
+      },
+    });
+  }
+
+  const canManageLineMember =
     !isSelf &&
-    !isIndividual &&
     Boolean(
       viewer.is_super_admin ||
         (skill.approval &&
@@ -708,41 +917,13 @@ export function openSkillModal(skillId) {
     state.learner &&
     state.learner.id != null;
 
-  if (canTailorForMember) {
+  if (canManageLineMember && !isIndividual) {
     const tailorBtn = el("button", {
       type: "button",
       class: "metro-btn subtle sm",
       text: `Tailor for ${learnerName}`,
+      onClick: () => openPrivateSkillEditor({ mode: "clone", baseSkill: skill }),
     });
-    tailorBtn.addEventListener("click", async () => {
-      if (tailorBtn.disabled) return;
-      tailorBtn.disabled = true;
-      tailorBtn.textContent = "Creating private track…";
-      try {
-        const res = await cloneSkillToIndividual({
-          owner_user_id: state.learner.id,
-          source_skill_id: skill.id,
-        });
-        await appHooks.refreshLearnerState();
-        if (appState.view === "home") {
-          renderHomeView();
-        } else if (appState.view === "tree" && appState.treeController) {
-          appHooks.renderTreeView();
-        }
-        showToast(`Created a private track skill for ${learnerName}.`);
-        const clonedId = res && res.skill && res.skill.id;
-        if (clonedId && getSkillById(clonedId)) {
-          openSkillModal(clonedId);
-        } else {
-          openSkillModal(skill.id);
-        }
-      } catch (err) {
-        tailorBtn.disabled = false;
-        tailorBtn.textContent = `Tailor for ${learnerName}`;
-        showToast((err && err.message) || "Could not create private skill track.", "error");
-      }
-    });
-
     body.appendChild(
       el("div", { class: "skill-modal-footer" }, [
         el("span", {
@@ -750,6 +931,45 @@ export function openSkillModal(skillId) {
           text: "Need a role-specific version?",
         }),
         tailorBtn,
+      ])
+    );
+  } else if (canManageLineMember && isIndividual && skill.pack_id) {
+    const editPrivBtn = el("button", {
+      type: "button",
+      class: "metro-btn subtle sm",
+      text: "Edit private skill",
+      onClick: async () => {
+        if (editPrivBtn.disabled) return;
+        editPrivBtn.disabled = true;
+        editPrivBtn.textContent = "Loading…";
+        try {
+          const packRes = await apiFetch(`/api/curricula/db-packs/${encodeURIComponent(skill.pack_id)}`);
+          const packMeta = (packRes && packRes.pack) || packRes || {};
+          const ents = (packRes && packRes.entities) || [];
+          const ent = ents.find((e) => e.entity_type === "skill" && e.entity_id === skill.id);
+          editPrivBtn.disabled = false;
+          editPrivBtn.textContent = "Edit private skill";
+          openPrivateSkillEditor({
+            mode: "edit",
+            baseSkill: skill,
+            packId: skill.pack_id,
+            revision: Number(packMeta.revision || 1),
+            rawPayload: ent && ent.payload ? ent.payload : null,
+          });
+        } catch (err) {
+          editPrivBtn.disabled = false;
+          editPrivBtn.textContent = "Edit private skill";
+          showToast((err && err.message) || "Could not load private skill for editing.", "error");
+        }
+      },
+    });
+    body.appendChild(
+      el("div", { class: "skill-modal-footer" }, [
+        el("span", {
+          class: "muted-copy",
+          text: "Private individual track (manager sign-off only).",
+        }),
+        editPrivBtn,
       ])
     );
   }
@@ -768,48 +988,48 @@ export function openSignoffModal(skillId) {
   const learnerName = userDisplayName(state.learner) || "Team member";
   const approval = skill.approval || {};
 
+  if (!viewer.is_self && !approval.viewer_can_approve) {
+    showToast("You have read-only visibility on this skill.", "error");
+    return;
+  }
+
   const titleEl = document.getElementById("signoffModalTitle");
   const body = document.getElementById("signoffModalBody");
   titleEl.textContent = `Sign off: ${skill.name}`;
   clear(body);
 
-  // Build approver chips strictly excluding self (no self-sign-off for anyone)
+  // Build approver chips:
+  // - When viewing someone else, restrict strictly to the logged-in viewer (direct approval only)
+  //   so managers/visibility-grant viewers can never accidentally create self-requests.
+  // - When viewing self, exclude self (zero self-sign-off) and list eligible managers/mentors.
   const rawChips = Array.isArray(approval.chips) ? approval.chips : [];
   const chips = [];
   const seenIds = new Set();
-  for (const c of rawChips) {
-    if (!c || c.id == null) continue;
-    const cid = Number(c.id);
-    if (cid === learnerId || seenIds.has(cid)) continue;
-    seenIds.add(cid);
-    chips.push({
-      id: cid,
-      name: c.name || c.display_name || `Member #${cid}`,
-      relation: c.relation || "line",
-      max_level: c.max_level != null ? Number(c.max_level) : approverMaxLevel(c),
-    });
-  }
-
-  // If viewer can approve this learner directly and isn't already in chips, include viewer first
-  if (
-    approval.viewer_can_approve &&
-    !viewer.is_self &&
-    viewerId &&
-    viewerId !== learnerId &&
-    !seenIds.has(viewerId)
-  ) {
-    const vmax = approval.viewer_max_level != null ? Number(approval.viewer_max_level) : 4.0;
-    chips.unshift({
-      id: viewerId,
-      name: userDisplayName(appState.user) || "You",
-      relation: vmax <= 3.0 ? "mentor" : viewer.is_super_admin ? "guide" : "line",
-      max_level: vmax,
-    });
+  if (!viewer.is_self) {
+    if (approval.viewer_can_approve && viewerId && viewerId !== learnerId) {
+      const vmax = approval.viewer_max_level != null ? Number(approval.viewer_max_level) : 4.0;
+      chips.push({
+        id: viewerId,
+        name: userDisplayName(appState.user) || "You",
+        relation: vmax <= 3.0 ? "mentor" : viewer.is_super_admin ? "guide" : "line",
+        max_level: vmax,
+      });
+      seenIds.add(viewerId);
+    }
   } else {
-    // Prefer the logged-in viewer first when viewing a report's skill
+    for (const c of rawChips) {
+      if (!c || c.id == null) continue;
+      const cid = Number(c.id);
+      if (cid === learnerId || seenIds.has(cid)) continue;
+      seenIds.add(cid);
+      chips.push({
+        id: cid,
+        name: c.name || c.display_name || `Member #${cid}`,
+        relation: c.relation || "line",
+        max_level: c.max_level != null ? Number(c.max_level) : approverMaxLevel(c),
+      });
+    }
     chips.sort((a, b) => {
-      if (a.id === viewerId && b.id !== viewerId) return -1;
-      if (b.id === viewerId && a.id !== viewerId) return 1;
       const aIsLine = a.relation !== "mentor" && a.relation !== "peer";
       const bIsLine = b.relation !== "mentor" && b.relation !== "peer";
       if (aIsLine !== bIsLine) return aIsLine ? -1 : 1;
@@ -1253,6 +1473,31 @@ export function openSignoffModal(skillId) {
       levelGrid.appendChild(b);
     });
 
+    const signoffScale = skill.scale || {};
+    const criteriaPreview = el("details", { class: "flyout-disclosure" }, [
+      el("summary", { text: "View proficiency criteria (2.0 – 4.0)" }),
+      el(
+        "div",
+        { class: "scale-tiers", style: { marginTop: "8px" } },
+        ["2.0", "3.0", "4.0"].map((k) => {
+          const tier = signoffScale[k] || {};
+          const items = Array.isArray(tier.criteria) ? tier.criteria : [];
+          return el("div", { class: "scale-tier" }, [
+            el("div", { class: "scale-tier-head" }, [
+              el("span", { class: "scale-score-tag", text: k }),
+              el("strong", { text: tier.label || tierFallbackLabel(skill.skill_type, k) }),
+            ]),
+            el(
+              "ul",
+              { class: "criteria-ul" },
+              items.length ? items.map((c) => el("li", { text: c })) : [el("li", { text: "No criteria defined." })]
+            ),
+          ]);
+        })
+      ),
+    ]);
+
+    body.appendChild(criteriaPreview);
     body.appendChild(
       el("div", { class: "field-group" }, [
         el("span", { class: "field-label", text: "Proficiency level" }),

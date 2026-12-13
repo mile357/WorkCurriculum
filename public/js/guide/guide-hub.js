@@ -2,18 +2,18 @@
  * WorkCurriculum — Team & Admin Surface Orchestrator (Capability-Gated Tabs)
  */
 
-import { apiFetch } from "../api.js?v=45";
+import { apiFetch } from "../api.js?v=46";
 import {
   appState,
   canAuthorCurricula,
   canSeeMyTeamTab,
   isSuperAdmin,
-} from "../state.js?v=45";
-import { clear, el, showToast } from "../ui-kit.js?v=45";
-import { renderGuideAuditTab } from "./guide-audit.js?v=45";
-import { renderGuideCurriculumTab } from "./guide-curriculum.js?v=45";
-import { renderGuideOverviewTab } from "./guide-overview.js?v=45";
-import { renderDirectoryAndGrantsTab } from "./guide-people.js?v=45";
+} from "../state.js?v=46";
+import { clear, el, showToast } from "../ui-kit.js?v=46";
+import { renderGuideAuditTab } from "./guide-audit.js?v=46";
+import { renderGuideCurriculumTab } from "./guide-curriculum.js?v=46";
+import { renderGuideOverviewTab } from "./guide-overview.js?v=46";
+import { renderDirectoryAndGrantsTab } from "./guide-people.js?v=46";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 

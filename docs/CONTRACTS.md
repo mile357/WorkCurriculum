@@ -21,7 +21,7 @@
   - Auth verification (`/api/auth/login`, `/api/auth/mfa/verify`) enforces atomic pre-verify throttling persisted in SQLite (`auth_throttle`, surviving restarts, keyed by both `acct:<username>` and `ip:<client_ip>` using the rightmost `X-Forwarded-For` entry only when `TRUST_PROXY=1`), with escalating cooldown (`429 Too Many Requests` + `Retry-After`) and generic `401 Invalid credentials.` responses (zero account-existence oracle).
   - All `/api/*` responses MUST include `Cache-Control: no-store`.
   - Container hardening (`Dockerfile`, `docker-compose.yml`, `docs/DEPLOYMENT.md`): pinned `python:3.12.8-slim-bookworm`, deterministic non-root UID/GID `10001:10001`, `read_only: true`, `tmpfs: /tmp:rw,noexec,nosuid,size=64m`, `cap_drop: [ALL]`, `no-new-privileges:true`, loopback-only `127.0.0.1:8080:8080`, Docker `secrets` for `/run/secrets/wc_db_key` & `/run/secrets/wc_backup_key`.
-  - All static asset references (`styles.css`, `tree.css`, `app.js`, `js/*.js`, `js/guide/*.js`, `tree.js`, `print.js`, `badges.js`, `theme-boot.js`, `theme-engine.js`, `manifest.webmanifest`) use `?v=45` matching `ASSET_VERSION = "45"` in `public/theme-engine.js`.
+  - All static asset references (`styles.css`, `tree.css`, `app.js`, `js/*.js`, `js/guide/*.js`, `tree.js`, `print.js`, `badges.js`, `theme-boot.js`, `theme-engine.js`, `manifest.webmanifest`) use `?v=46` matching `ASSET_VERSION = "46"` in `public/theme-engine.js`.
 - **Bounded Invalidation-Safe Performance Cache (`lc_engine/perf_cache.py`)**: Per-DB-identity bounded LRU caches for base filesystem catalogs (`64`), subject-scoped catalogs (`512`), and pure graph evaluations (`1024`), with fresh copy materialization (`TrackedCatalogDict` + `MappingProxyType` metadata), batched endorsement/active-skill lookups, and explicit generation-counter invalidation across every catalog/org/endorsement mutation. Verified at **300 users × 150-skill `CyberCurriculum` under SQLCipher AES-256** (`GET /api/state` p95 ≈ 25 ms, `GET /api/team` p95 ≈ 86 ms, mentor search p95 ≈ 8 ms — all well under the 250 ms target).
 - **Target Form Factors**: Personal desktop/laptop browsers (employees picking their next skill, or a manager sitting alongside a report) and printed offline 1-on-1 / desk-side skill sheets (`public/print.js`).
 
@@ -73,8 +73,8 @@
 ### 3.1 Users, Capability Flags & Org Hierarchy (`lc_engine/org.py`, `lc_engine/authz.py`)
 - **Identity fields**: `display_name` (non-unique), `email` (optional, `COLLATE NOCASE`), `job_title`, `manager_id` (single direct manager adjacency list, cycle-checked on write), `is_super_admin` (`0|1`), `can_author_curricula` (`0|1` — grants curriculum catalog/pack editing with **zero** people progress visibility), `mentor_listing_opt_in` (`0|1`).
 - **Downward Subtree Visibility**: Resolved via recursive CTE (`WITH RECURSIVE ... UNION`) over active users + active, non-revoked, unexpired `visibility_grants(viewer_id, subject_root_id, include_subtree, granted_by, expires_at, revoked_at)`. Super Admins see all users. Every subject-bearing route passes through central deny-by-default `lc_engine/authz.py`.
-- **Primary Auth — Multi-Provider OpenID Connect SSO (Microsoft Entra ID, Google Workspace, Generic OIDC)**: One or more OIDC providers may be active simultaneously (`lc_engine/identity/oidc.py`). All use Authorization Code + PKCE (`S256`), bind `oidc_auth_states.provider` to prevent cross-provider mix-up attacks, validate ID tokens over the direct TLS token endpoint (OIDC Core §3.1.3.7), and pin immutable `(provider, subject)` identities (`entra` → `tid:oid`; `google` → `sub` with strict `email_verified: true` and optional `WC_GOOGLE_HOSTED_DOMAIN` `hd` enforcement; `oidc` → `issuer:sub` with strict `https://` endpoints and `email_verified: true`). First SSO login per provider links a pre-created active user by email once; the same user account may link multiple providers simultaneously.
-- **Backup Auth — Local Username + Password + Optional TOTP**: Controlled by `WC_LOCAL_AUTH` (`enabled` [default] | `admins-only` | `disabled`; break-glass local Super Admin always permitted). Passwords enforce NIST SP 800-63B-4 (`>= 12` chars min; `>= 15` chars when single-factor without MFA; common-password blocklist; zero arbitrary composition rules) hashed with PBKDF2-HMAC-SHA256 (`600,000` iterations, versioned `pbkdf2_sha256$600000$<salt>$<hash>`, run outside `DB_LOCK`). RFC 6238 TOTP (30s step, ±1 window, replay-protected via `totp_last_step`, 10 hashed single-use recovery codes) is optional for members and mandatory (`mfa_setup_required` prompt) for local Super Admins.
+- **Primary Auth — Multi-Provider OpenID Connect SSO (Microsoft Entra ID, Google Workspace, Generic OIDC)**: One or more OIDC providers may be active simultaneously (`lc_engine/identity/oidc.py`). All use Authorization Code + PKCE (`S256`), bind `oidc_auth_states.provider` and an `HttpOnly; SameSite=Lax` browser-binding cookie (`__Host-wc_oidc_state` / `wc_oidc_state` hashed in `oidc_auth_states.browser_binding_hash`) to block cross-provider mix-up and Login CSRF attacks, validate ID tokens over the direct TLS token endpoint (OIDC Core §3.1.3.7, including `azp` and finite `exp`/`nbf` checks with redirects disabled), and pin immutable `(provider, subject)` identities (`entra` → `tid:oid`; `google` → `sub` with strict `email_verified: true` and optional `WC_GOOGLE_HOSTED_DOMAIN` `hd` enforcement; `oidc` → `issuer:sub` with strict `https://` endpoints and `email_verified: true`). First SSO login per provider links a pre-created active user by email once; the same user account may link multiple providers simultaneously.
+- **Backup Auth — Local Username + Password + Optional TOTP**: Controlled by `WC_LOCAL_AUTH` (`enabled` [default] | `admins-only` | `disabled`; break-glass local Super Admin always permitted). Passwords enforce NIST SP 800-63B-4 (`>= 12` chars min; `>= 15` chars when single-factor without MFA; common-password blocklist; zero arbitrary composition rules) hashed with PBKDF2-HMAC-SHA256 (`600,000` iterations, versioned `pbkdf2_sha256$600000$<salt>$<hash>`, run outside `DB_LOCK`). When `local_credentials.must_change = 1`, authenticated API access is restricted to `GET /api/auth/me`, `PUT /api/me/password`, `POST /api/auth/logout`, and `POST /api/auth/logout-all` until the password is rotated. RFC 6238 TOTP (30s step, ±1 window, replay-protected via `totp_last_step`, server-bound `totp_pending_secret`, 10 hashed single-use recovery codes) is optional for members and mandatory (`mfa_setup_required` prompt, disable blocked) for local Super Admins.
 - **First-Run Bootstrap**: Protected by a one-time setup token (`WC_SETUP_TOKEN` or auto-generated token logged once on boot when `users` is empty, verified via `hmac.compare_digest`) or CLI `scripts/create_admin.py`. `GET /api/auth/bootstrap-status` returns **only** `{"needs_setup", "oidc_enabled", "local_auth_mode"}` — zero user names or badges.
 - **Sessions**: Rotated on login; `HttpOnly; SameSite=Lax; Path=/` cookie (`__Host-wc_session` with `Secure` over HTTPS, `wc_session` on local HTTP dev). Idle timeout (`WC_SESSION_IDLE_MINUTES`, default `60`) + absolute timeout (`WC_SESSION_ABSOLUTE_HOURS`, default `12`).
 - **Departed Employees (Soft-Archive + Explicit Post-Archival Purge)**: `DELETE /api/admin/users/<id>` soft-archives (`archived_at`, revokes sessions). Super Admins may subsequently invoke `POST /api/admin/users/<id>/purge` (only when `archived_at IS NOT NULL`) to permanently delete the user's own progress, credentials, sessions, requests, and user row while **anonymizing `endorsements.approver_id = NULL` (displayed as `"Former member"`) on coworkers' endorsements** so nobody loses earned mastery or breaks 2-peer quorum.
@@ -201,7 +201,7 @@ packs/
   }
 }
 ```
-- `ring`: `1` (Roots, unlocked Day 1), `2` (Practical Independence), `3` (Adulthood & Mastery).
+- `ring`: Positive integer `1..20` (e.g., `1` for Roots / Foundations unlocked Day 1, `2` for Applied / Practical Craft, `3` for Independence / Mastery, `4+` for deeper custom tiers). Custom ring titles can be configured in `pack.json`'s `ring_titles`.
 
 ### 5.4 `<skill-slug>.json` (One File Per Skill!)
 ```json
@@ -296,7 +296,7 @@ Placement quizzes are **objective, criterion-referenced checks of Level `2.0` ON
   - `max_level` MUST be `<= 2.0`. Hard-clamped to `<= 2.0` (`{0.0, 0.5, 1.0, 1.5, 2.0}`) across validator, API, ledger, and UI.
   - **100% enabled skill coverage** in `skill_checks` by default, OR optional **`"partial_coverage": true`** on workplace packs to cover a non-empty subset of enabled skills (every covered skill still requires **3–4 questions**, 4 when `scale["2.0"].criteria` has 4 bullets, and every `criterion_index` `0..k-1` covered); **3–4 non-unsure options** + **1 `"is_unsure": true`** option + 1-sentence `explanation`.
   - **Deterministic Scoring**: 3-item (`0→0.0, 1→0.5, 2→1.5, 3→2.0`); 4-item (`0→0.0, 1→0.5, 2→1.0, 3→1.5, 4→2.0`). Any missed/unsure `"critical_safety": true` item caps that skill at **`min(computed, 1.0)`** and sets `safety_review_required: true`.
-  - Submitting a placement check either queues a `"pending"` row in `placement_submissions` for Guide/Admin review (with per-proposal `score` & `safety_review_required` metadata) OR confirms immediately inline via Guide PIN (`approver_id` + `approver_pin`, or Admin `confirm_immediately: true`), writing Admin endorsement events directly into `endorsements`.
+  - Submitting a Knowledge Check queues a `"pending"` row in `placement_submissions` for Manager/Admin review (with per-proposal `score` & `safety_review_required` metadata; review decisions are strictly capped at `<= 2.0`), OR when an authorized reviewer submits for a learner with `confirm_immediately: true`, confirms the `<= 2.0` endorsements directly into `endorsements`.
 
 ---
 
@@ -335,7 +335,7 @@ Placement quizzes are **objective, criterion-referenced checks of Level `2.0` ON
 
 ---
 
-## 7. SQLite Schema (`lc_engine/db.py`, `lc_engine/migrations.py` — `user_version = 5`)
+## 7. SQLite Schema (`lc_engine/db.py`, `lc_engine/migrations.py` — `user_version = 6`)
 
 ```sql
 users (
@@ -370,6 +370,7 @@ local_credentials (
   username TEXT NOT NULL UNIQUE COLLATE NOCASE,
   password_hash TEXT NOT NULL,
   totp_secret TEXT,
+  totp_pending_secret TEXT,
   totp_enabled_at TEXT,
   totp_last_step INTEGER,
   recovery_codes_json TEXT,
@@ -398,6 +399,7 @@ oidc_auth_states (
   provider TEXT NOT NULL DEFAULT 'entra',
   nonce TEXT NOT NULL,
   code_verifier TEXT NOT NULL,
+  browser_binding_hash TEXT,
   created_at REAL NOT NULL,
   expires_at REAL NOT NULL
 )
@@ -444,8 +446,12 @@ endorsements (
   approver_authority TEXT NOT NULL CHECK(approver_authority IN ('guide', 'line', 'peer')),
   created_at TEXT NOT NULL,
   revoked_by_batch_id INTEGER REFERENCES revocation_batches(id),
-  skill_hash TEXT DEFAULT NULL
+  skill_hash TEXT DEFAULT NULL,
+  purged_approver_token TEXT DEFAULT NULL
 )
+
+-- Partial unique index enforcing case-insensitive uniqueness on non-empty user emails:
+-- CREATE UNIQUE INDEX idx_users_email_unique ON users(LOWER(TRIM(email))) WHERE email IS NOT NULL AND TRIM(email) != '';
 
 signoff_requests (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -673,7 +679,7 @@ export function createSkillTree(containerEl, callbacks)
   - **HUD & Roots Progress Crest**: In `"frontier"` mode, the domain quick-jump bar displays unlocked domains only (no padlock wall); when `state.ring_breadth["1"]` is present, renders a compact **Roots Progress Crest** pill (`Roots X/5` → accent-glowing `Roots Ready 5/5` when `roots_ready_2` is true).
 - Distinct, immediately readable visual states:
   - **Locked**: subtle muted node + dashed prereq edges.
-  - **Available / Unlocked (`0.0`)**: crisp outlined node with glow on hover (welcoming Day-1 starter highlight when `total_xp === 0`).
+  - **Available / Unlocked (`0.0`)**: crisp outlined node with glow on hover (welcoming Day-1 starter highlight when the learner has no mastered skills yet).
   - **In Progress (`0.5–2.5`)**: partial radial progress ring around node + numeric badge (`1.5`, `2.0`, etc.) + subtle indicator if marked **Working On**.
   - **Proficient / Entrusted (`3.0–3.5`)**: solid accent fill + crisp ring (labeled **`Entrusted`** for `work_activity` skills, **`Proficient`** for `capability`/`habit`; **`With review`** at `2.5` on `work_activity`).
   - **Mastered (`4.0`)**: ornate double-ring / star halo (indicates peer-mentor status on shared skills!).

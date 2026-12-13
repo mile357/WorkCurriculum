@@ -2,10 +2,10 @@
  * WorkCurriculum — Team: Curriculum & Sync (Unified Installed Packs View)
  */
 
-import { apiFetch, fetchDbPacks } from "../api.js?v=45";
-import { appState } from "../state.js?v=45";
-import { clear, el } from "../ui-kit.js?v=45";
-import { renderDbPacksSection, renderInstalledPacksSection } from "./guide-packs-panel.js?v=45";
+import { apiFetch, fetchDbPacks } from "../api.js?v=46";
+import { appState } from "../state.js?v=46";
+import { clear, el } from "../ui-kit.js?v=46";
+import { renderDbPacksSection, renderInstalledPacksSection } from "./guide-packs-panel.js?v=46";
 
 export async function renderGuideCurriculumTab(container) {
   const [curr, srcData, dbPackData] = await Promise.all([
@@ -16,6 +16,7 @@ export async function renderGuideCurriculumTab(container) {
   appState.curriculumData = curr;
   appState.syncSources = srcData.sources || [];
   const dbPacks = Array.isArray(dbPackData && dbPackData.packs) ? dbPackData.packs : [];
+  const packSyncAllowed = srcData && srcData.pack_sync_allowed !== false;
 
   const draw = () => {
     clear(container);
@@ -52,6 +53,7 @@ export async function renderGuideCurriculumTab(container) {
         domainsMap: curr.domains || {},
         skillsMap: curr.skills || {},
         syncSources: appState.syncSources,
+        packSyncAllowed,
         onUiChange: draw,
         onRefresh: () => renderGuideCurriculumTab(container),
       })

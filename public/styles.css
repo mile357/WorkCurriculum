@@ -1,5 +1,5 @@
 /* ==========================================================================
-   LifeCurriculum — Modern Field Atlas Design System
+   WorkCurriculum — Modern Field Atlas Design System
    Dark Mode:  Night Observatory / Star Chart
    Light Mode: Field Atlas / Cartographic Roadmap
    ========================================================================== */
@@ -57,10 +57,10 @@
   --text-secondary: #b4c2d4;
   --text-muted: #7e90a8;
 
-  --accent: #1f8a88;
+  --accent: #177573;
   --accent-fg: #ffffff;
   --accent-text: #45c7c4;
-  --slot-accent: #1f8a88;
+  --slot-accent: #177573;
   --slot-accent-fg: #ffffff;
   --slot-accent-text: #45c7c4;
 
@@ -146,7 +146,8 @@
   --success-soft: rgba(31, 122, 83, 0.12);
   --master-gold: #b88212;
   --master-gold-glow: rgba(184, 130, 18, 0.22);
-  --warning-color: #b4690e;
+  --warning-color: #8c4f06;
+  --warning-pip-fg: #ffffff;
   --info-color: #1d6fa5;
 
   /* Tree Atmosphere Tokens (Day Field Atlas) */
@@ -630,7 +631,6 @@ a {
   gap: 10px;
 }
 
-.sso-microsoft-btn,
 .sso-provider-btn {
   width: 100%;
   display: inline-flex;
@@ -649,10 +649,13 @@ a {
 .login-local-disclosure > summary {
   cursor: pointer;
   list-style: none;
+  display: flex;
+  align-items: center;
+  min-height: 44px;
   font-size: 13.5px;
   font-weight: 500;
   color: var(--text-secondary);
-  padding: 6px 0;
+  padding: 8px 0;
   user-select: none;
 }
 
@@ -1443,23 +1446,6 @@ a {
   gap: 8px;
 }
 
-.domain-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
-  gap: 12px;
-}
-
-.domain-card {
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  gap: 10px;
-}
-
-.domain-card.locked {
-  opacity: 0.68;
-}
-
 /* ==========================================================================
    Skill Tree Full-Viewport Container
    ========================================================================== */
@@ -1722,7 +1708,7 @@ a {
   padding: 0 5px;
   border-radius: 999px;
   background: var(--warning-color);
-  color: #11161C;
+  color: var(--warning-pip-fg, #11161C);
   font-size: 11px;
   font-weight: 700;
   line-height: 18px;
@@ -1788,6 +1774,12 @@ a {
   cursor: pointer;
   transition: background 0.16s ease, border-color 0.16s ease;
   flex-shrink: 0;
+}
+
+.metro-switch::after {
+  content: "";
+  position: absolute;
+  inset: -8px 0;
 }
 
 .metro-switch.is-on {
@@ -1888,13 +1880,6 @@ a {
   flex-direction: column;
   gap: 10px;
   background: color-mix(in srgb, var(--bg-appbar) 25%, var(--bg-surface));
-}
-
-.audit-toolbar-filters {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
 }
 
 .audit-filter-tray {
@@ -2001,7 +1986,7 @@ a {
   align-items: center;
   gap: 8px;
   padding: 8px;
-  min-height: 38px;
+  min-height: 44px;
   cursor: pointer;
 }
 
@@ -2089,7 +2074,10 @@ a {
 .team-crumb-btn {
   background: none;
   border: none;
-  padding: 4px 2px;
+  padding: 8px 4px;
+  min-height: 44px;
+  display: inline-flex;
+  align-items: center;
   color: var(--accent-text);
   font: inherit;
   font-weight: 600;
@@ -2280,6 +2268,10 @@ a {
 
 .flyout-disclosure > summary {
   cursor: pointer;
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 6px 0;
   font-size: 13px;
   font-weight: 600;
   color: var(--text-secondary);
@@ -2891,16 +2883,6 @@ a {
   border-left: 3px solid var(--warning-color);
 }
 
-.quiz-inline-confirm-box {
-  padding: 14px 16px;
-  border: 1px solid var(--accent);
-  border-radius: var(--radius-card);
-  background: var(--bg-tile);
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
 /* ==========================================================================
    Learn & Practice Resources (Skill Detail Drawer)
    ========================================================================== */
@@ -3047,8 +3029,9 @@ a {
   list-style: none;
   display: inline-flex;
   align-items: center;
+  min-height: 44px;
   gap: 6px;
-  padding: 2px 0;
+  padding: 6px 0;
 }
 
 .work-context-preview-summary::-webkit-details-marker {
@@ -3268,20 +3251,6 @@ a {
   text-transform: uppercase;
   letter-spacing: 0.06em;
   color: var(--text-muted);
-}
-
-.conflict-compare {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 12px;
-}
-
-.conflict-pane {
-  padding: 10px 12px;
-  border: 1px solid var(--border-color);
-  border-radius: var(--radius-card);
-  background: var(--bg-surface);
-  font-size: 13px;
 }
 
 /* ==========================================================================
@@ -3515,6 +3484,7 @@ a {
 }
 
 .tour-step-dot {
+  position: relative;
   height: 10px;
   width: 28px;
   padding: 0;
@@ -3523,6 +3493,12 @@ a {
   background: var(--bg-tile-subtle);
   cursor: pointer;
   transition: background-color 0.16s ease, border-color 0.16s ease, width 0.16s ease;
+}
+
+.tour-step-dot::after {
+  content: "";
+  position: absolute;
+  inset: -17px -8px;
 }
 
 .tour-step-dot.is-done {
@@ -3601,8 +3577,8 @@ a {
 }
 
 .help-jump-pill {
-  min-height: 36px;
-  padding: 6px 12px;
+  min-height: 44px;
+  padding: 8px 14px;
   border: 1px solid var(--border-color);
   border-radius: var(--radius-pill);
   background: var(--bg-tile-subtle);
@@ -3664,9 +3640,6 @@ a {
   }
   .workspace-view {
     padding: 14px 14px 36px;
-  }
-  .conflict-compare {
-    grid-template-columns: 1fr;
   }
   .cards-grid {
     grid-template-columns: 1fr;

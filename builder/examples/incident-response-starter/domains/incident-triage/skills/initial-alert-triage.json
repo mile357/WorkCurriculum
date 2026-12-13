@@ -55,7 +55,7 @@
       "covers_levels": ["2.0", "3.0"],
       "duration_or_scope": "10 min read + checklist",
       "co_review_recommended": false,
-      "notes": "Canonical step-by-step stabilization commands, dashboard links, and safety stop-conditions."
+      "notes": "Canonical step-by-step stabilization commands, dashboard links, and safety stop-conditions. (Team template — link your internal runbook repo or wiki before rollout.)"
     },
     {
       "title": "Incident Game-Day Fault-Injection Sandbox",
@@ -65,7 +65,7 @@
       "covers_levels": ["3.0"],
       "duration_or_scope": "45 min guided simulation",
       "co_review_recommended": false,
-      "notes": "Isolated staging environment with safe synthetic alerts for practicing triage and rollback."
+      "notes": "Isolated staging environment with safe synthetic alerts for practicing triage and rollback. (Team template — point to your team's staging/game-day channel or sandbox URL before rollout.)"
     },
     {
       "title": "Effective Troubleshooting",

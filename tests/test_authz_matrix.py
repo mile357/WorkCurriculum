@@ -955,6 +955,74 @@ class TestAuthzMatrix(unittest.TestCase):
             )
         self.assertEqual(team_cat_called["count"], 0)
 
+    def test_holistic_authz_placements_cap_peer_closure_and_state_privacy(self) -> None:
+        # 1. Placements: pre-lookup anti-oracle (403 on missing ID or already-reviewed for non-Super-Admin) & strict <= 2.0 cap
+        sub = ledger.submit_placement_quiz(
+            self.conn,
+            self.ic_a1a["id"],
+            "d1",
+            [{"skill_id": "d1.triage", "proposed_level": 2.0}],
+            self.catalog,
+        )
+        # Manager cannot approve above 2.0 from a Knowledge Check review
+        with self.assertRaises(ValidationError):
+            ledger.review_placement_submission(
+                self.conn,
+                sub["id"],
+                self.mgr_a1["id"],
+                [{"skill_id": "d1.triage", "approved_level": 3.0}],
+                self.catalog,
+            )
+        # Approve validly at 2.0
+        ledger.review_placement_submission(
+            self.conn,
+            sub["id"],
+            self.mgr_a1["id"],
+            [{"skill_id": "d1.triage", "approved_level": 2.0}],
+            self.catalog,
+        )
+        # Unauthorized manager (Mgr B1) probing already-reviewed OR missing submission ID gets identical ForbiddenError (zero 409/404 oracle!)
+        with self.assertRaises(ForbiddenError) as e_rev:
+            ledger.review_placement_submission(
+                self.conn, sub["id"], self.mgr_b1["id"], [{"skill_id": "d1.triage", "approved_level": 2.0}], self.catalog
+            )
+        with self.assertRaises(ForbiddenError) as e_miss:
+            ledger.review_placement_submission(
+                self.conn, 999999, self.mgr_b1["id"], [{"skill_id": "d1.triage", "approved_level": 2.0}], self.catalog
+            )
+        self.assertEqual(str(e_rev.exception), str(e_miss.exception))
+
+        # 2. Sign-off request resolve & cancel return uniform 403 on missing IDs for non-Super-Admins
+        with self.assertRaises(ForbiddenError):
+            ledger.resolve_signoff_request(self.conn, 999999, self.mgr_b1["id"], "approve", self.catalog)
+        with self.assertRaises(ForbiddenError):
+            ledger.cancel_signoff_request(self.conn, 999999, self.ic_b1a["id"])
+
+        # 3. Direct grant_endorsement by Peer Mentor atomically closes their open signoff_request
+        req = ledger.create_signoff_request(
+            self.conn, self.ic_a1a["id"], "d1.triage", 3.0, self.mentor_opt_in["id"], self.catalog
+        )
+        ledger.grant_endorsement(
+            self.conn, self.ic_a1a["id"], "d1.triage", 3.0, self.mentor_opt_in["id"], self.catalog
+        )
+        req_row = self.conn.execute("SELECT status, endorsement_id FROM signoff_requests WHERE id = ?", (req["id"],)).fetchone()
+        self.assertEqual(req_row["status"], "approved")
+        self.assertIsNotNone(req_row["endorsement_id"])
+        # Single-skill read scope revoked immediately after direct peer endorsement
+        self.assertFalse(
+            authz.can_view_single_skill(self.conn, self.mentor_opt_in, self.ic_a1a["id"], "d1.triage")
+        )
+
+        # 4. Manager viewing a report's state does NOT receive comparative/surveillance fields
+        mgr_view = ledger.build_learner_state(self.conn, self.ic_a1a["id"], self.catalog, viewer=self.mgr_a1)
+        self.assertNotIn("earned_skill_count", mgr_view["trees"][0])
+        self.assertNotIn("earned_badge_count", mgr_view["trees"][0])
+        self.assertNotIn("last_activity_at", mgr_view["skills"][0])
+        self_view = ledger.build_learner_state(self.conn, self.ic_a1a["id"], self.catalog, viewer=self.ic_a1a)
+        self.assertIn("earned_skill_count", self_view["trees"][0])
+        self.assertIn("earned_badge_count", self_view["trees"][0])
+        self.assertIn("last_activity_at", self_view["skills"][0])
+
 
 if __name__ == "__main__":
     unittest.main()

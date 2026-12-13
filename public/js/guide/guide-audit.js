@@ -2,10 +2,10 @@
  * WorkCurriculum — Team: Direct-Manipulation Sign-Off Ledger & Inline Rollback
  */
 
-import { apiFetch } from "../api.js?v=45";
-import { formatAuthorityLabel, formatDate, formatLevel } from "../constants.js?v=45";
-import { appState, userDisplayName } from "../state.js?v=45";
-import { clear, confirmActionDialog, el, showToast } from "../ui-kit.js?v=45";
+import { apiFetch } from "../api.js?v=46";
+import { formatAuthorityLabel, formatDate, formatLevel } from "../constants.js?v=46";
+import { appState, userDisplayName } from "../state.js?v=46";
+import { clear, confirmActionDialog, el, showToast } from "../ui-kit.js?v=46";
 
 let auditLoadSeq = 0;
 
@@ -101,7 +101,7 @@ function buildApproverMultiSelect(users, onChange) {
           ? el("button", {
               type: "button",
               class: "metro-btn subtle sm",
-              style: { minHeight: "28px", padding: "2px 8px", fontSize: "12px" },
+              style: { minHeight: "44px", padding: "4px 12px", fontSize: "12px" },
               text: "Clear",
               onClick: (e) => {
                 e.stopPropagation();
@@ -382,18 +382,47 @@ export async function renderGuideAuditTab(container) {
         class: "metro-btn danger sm",
         disabled: selectedCount === 0,
         text: selectedCount > 0 ? `Rollback (${selectedCount})` : "Rollback",
-        onClick: () => {
-          if (selectedCount === 0) return;
+        onClick: async () => {
+          if (selectedCount === 0 || rollbackBtn.disabled) return;
+          const ids = selectedRows.map((r) => r.id);
           const uniqueLearners = new Set(selectedRows.map((r) => r.learner_id));
           const lCount = uniqueLearners.size;
+          let previewSummary = `Roll back ${selectedCount} sign-off${selectedCount === 1 ? "" : "s"} affecting ${lCount} ${lCount === 1 ? "person" : "people"}? You can undo this later from Rollbacks.`;
+          rollbackBtn.disabled = true;
+          rollbackBtn.textContent = "Previewing…";
+          try {
+            const preview = await apiFetch("/api/admin/rollbacks/preview", {
+              method: "POST",
+              body: { endorsement_ids: ids },
+            });
+            if (preview && typeof preview === "object") {
+              const affectedPeople = Number(preview.affected_learners_count ?? lCount);
+              const affectedEndorsements = Number(preview.affected_endorsements_count ?? selectedCount);
+              const suspendedCount = Number(preview.newly_suspended_count ?? 0);
+              const dropsCount = Number(preview.skill_drops_count ?? 0);
+              const bits = [
+                `${affectedEndorsements} sign-off${affectedEndorsements === 1 ? "" : "s"}`,
+                `${affectedPeople} ${affectedPeople === 1 ? "person" : "people"}`,
+              ];
+              if (dropsCount > 0) bits.push(`${dropsCount} skill level drop${dropsCount === 1 ? "" : "s"}`);
+              if (suspendedCount > 0) {
+                bits.push(`${suspendedCount} downstream skill${suspendedCount === 1 ? "" : "s"} paused (locked_suspended)`);
+              }
+              previewSummary = `Impact preview: ${bits.join(" · ")}. Earned history is preserved and can be undone later from Rollbacks.`;
+            }
+          } catch {
+            // Fall back to local count summary if preview fails
+          } finally {
+            rollbackBtn.disabled = false;
+            rollbackBtn.textContent = `Rollback (${selectedCount})`;
+          }
           confirmActionDialog({
             eyebrow: "Confirm Rollback",
             title: "Rollback selected sign-offs?",
-            message: `Are you sure you'd like to rollback ${selectedCount} sign-off${selectedCount === 1 ? "" : "s"} affecting ${lCount} ${lCount === 1 ? "person" : "people"}? You can undo this later from Rollbacks.`,
+            message: previewSummary,
             confirmLabel: `Rollback ${selectedCount}`,
             danger: true,
             onConfirm: async () => {
-              const ids = selectedRows.map((r) => r.id);
               const res = await apiFetch("/api/admin/rollbacks", {
                 method: "POST",
                 body: { endorsement_ids: ids },

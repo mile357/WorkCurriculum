@@ -15,43 +15,62 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, List
 
-ROOT_DIR = Path(__file__).resolve().parent.parent
-if str(ROOT_DIR) not in sys.path:
-    sys.path.insert(0, str(ROOT_DIR))
 
-from lc_engine import graph, packs  # noqa: E402
+def _is_empty_unlock_rule(rule: Any) -> bool:
+    if rule is None:
+        return True
+    if isinstance(rule, dict):
+        if len(rule) == 0:
+            return True
+        if "all_of" in rule and isinstance(rule["all_of"], list) and len(rule["all_of"]) == 0:
+            return True
+        if "any_of" in rule and isinstance(rule["any_of"], list) and len(rule["any_of"]) == 0:
+            return True
+    return False
+
+
+def _load_single_pack_dir(pack_dir: Path) -> Dict[str, Any]:
+    pack_meta = json.loads((pack_dir / "pack.json").read_text(encoding="utf-8"))
+    domains: Dict[str, Any] = {}
+    skills: Dict[str, Any] = {}
+    quizzes: Dict[str, Any] = {}
+    dom_root = pack_dir / "domains"
+    if dom_root.is_dir():
+        for ddir in sorted(p for p in dom_root.iterdir() if p.is_dir() and not p.name.startswith(".")):
+            dfile = ddir / "domain.json"
+            if dfile.is_file():
+                d = json.loads(dfile.read_text(encoding="utf-8"))
+                domains[str(d.get("id") or ddir.name)] = d
+            qfile = ddir / "quiz.json"
+            if qfile.is_file():
+                q = json.loads(qfile.read_text(encoding="utf-8"))
+                quizzes[str(q.get("domain_id") or ddir.name)] = q
+            sdir = ddir / "skills"
+            if sdir.is_dir():
+                for sfile in sorted(sdir.glob("*.json")):
+                    if sfile.name.startswith("."):
+                        continue
+                    s = json.loads(sfile.read_text(encoding="utf-8"))
+                    skills[str(s.get("id") or f"{ddir.name}.{sfile.stem}")] = s
+    return {
+        "packs": {str(pack_meta.get("id") or pack_dir.name): pack_meta},
+        "domains": domains,
+        "skills": skills,
+        "quizzes": quizzes,
+    }
 
 
 def _load_from_pack_dir(pack_dir: Path) -> Dict[str, Any]:
-    # Support passing either a single pack directory (contains pack.json) or a packs root
+    # Support passing either a single pack directory (contains pack.json) or a parent directory of packs
     if (pack_dir / "pack.json").is_file():
-        pack_meta = json.loads((pack_dir / "pack.json").read_text(encoding="utf-8"))
-        domains: Dict[str, Any] = {}
-        skills: Dict[str, Any] = {}
-        quizzes: Dict[str, Any] = {}
-        dom_root = pack_dir / "domains"
-        if dom_root.is_dir():
-            for ddir in sorted(p for p in dom_root.iterdir() if p.is_dir()):
-                dfile = ddir / "domain.json"
-                if dfile.is_file():
-                    d = json.loads(dfile.read_text(encoding="utf-8"))
-                    domains[str(d.get("id") or ddir.name)] = d
-                qfile = ddir / "quiz.json"
-                if qfile.is_file():
-                    q = json.loads(qfile.read_text(encoding="utf-8"))
-                    quizzes[str(q.get("domain_id") or ddir.name)] = q
-                sdir = ddir / "skills"
-                if sdir.is_dir():
-                    for sfile in sorted(sdir.glob("*.json")):
-                        s = json.loads(sfile.read_text(encoding="utf-8"))
-                        skills[str(s.get("id") or f"{ddir.name}.{sfile.stem}")] = s
-        return {
-            "packs": {str(pack_meta.get("id") or pack_dir.name): pack_meta},
-            "domains": domains,
-            "skills": skills,
-            "quizzes": quizzes,
-        }
-    return packs.load_catalog(None, packs_dir=pack_dir, include_disabled=False)
+        return _load_single_pack_dir(pack_dir)
+    merged: Dict[str, Dict[str, Any]] = {"packs": {}, "domains": {}, "skills": {}, "quizzes": {}}
+    if pack_dir.is_dir():
+        for sub in sorted(p for p in pack_dir.iterdir() if p.is_dir() and (p / "pack.json").is_file()):
+            part = _load_single_pack_dir(sub)
+            for k in merged:
+                merged[k].update(part[k])
+    return merged
 
 
 def _load_from_bundle(bundle_path: Path) -> Dict[str, Any]:
@@ -79,8 +98,8 @@ def render_dossier(cat: Dict[str, Any], source_label: str, max_skills: int = 30)
     day1_roots = [
         sid
         for sid, sk in sorted(skills.items())
-        if graph.is_empty_unlock_rule(sk.get("unlock_rules"))
-        and graph.is_empty_unlock_rule((domains.get(sk.get("domain_id", "")) or {}).get("unlock_rules"))
+        if _is_empty_unlock_rule(sk.get("unlock_rules"))
+        and _is_empty_unlock_rule((domains.get(sk.get("domain_id", "")) or {}).get("unlock_rules"))
     ]
 
     lines.append(f"# Persona Simulation Dossier — `{source_label}`")
@@ -101,7 +120,7 @@ def render_dossier(cat: Dict[str, Any], source_label: str, max_skills: int = 30)
     lines.append("## Domains & Unlock Rules")
     for did, dom in sorted(domains.items(), key=lambda kv: (kv[1].get("ring", 1), kv[1].get("order", 999), kv[0])):
         unlock = dom.get("unlock_rules")
-        unlock_str = "Unlocked Day 1" if graph.is_empty_unlock_rule(unlock) else json.dumps(unlock)
+        unlock_str = "Unlocked Day 1" if _is_empty_unlock_rule(unlock) else json.dumps(unlock)
         lines.append(f"- **`{did}`** (Ring {dom.get('ring', 1)}): {dom.get('name')} — {dom.get('description', '')}")
         lines.append(f"  - Unlock: `{unlock_str}`")
     lines.append("")
@@ -113,7 +132,7 @@ def render_dossier(cat: Dict[str, Any], source_label: str, max_skills: int = 30)
         peer = sk.get("peer_mentorable", True)
         lines.append(f"### `{sid}` — {sk.get('name')} (`{stype}`, peer_mentorable={peer})")
         lines.append(f"- **Summary**: {sk.get('summary', '')}")
-        if not graph.is_empty_unlock_rule(sk.get("unlock_rules")):
+        if not _is_empty_unlock_rule(sk.get("unlock_rules")):
             lines.append(f"- **Unlock**: `{json.dumps(sk.get('unlock_rules'))}`")
         wc = sk.get("work_context") or []
         if wc:
@@ -142,8 +161,9 @@ def render_dossier(cat: Dict[str, Any], source_label: str, max_skills: int = 30)
         for did, q in sorted(quizzes.items()):
             checks = q.get("skill_checks") or []
             q_count = sum(len(sc.get("questions") or []) for sc in checks)
+            schema_ver = int(q.get("schema_version") or (2 if checks else 1))
             lines.append(
-                f"- **`{did}`**: schema v{graph.get_quiz_schema_version(q)}, max_level={q.get('max_level')}, "
+                f"- **`{did}`**: schema v{schema_ver}, max_level={q.get('max_level')}, "
                 f"partial_coverage={bool(q.get('partial_coverage'))}, {len(checks)} skill(s), {q_count} question(s)"
             )
             for sc in checks[:2]:

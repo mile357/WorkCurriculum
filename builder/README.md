@@ -75,12 +75,18 @@ Treat the first generated tree as a draft and refine it in plain English until i
 
 After each tweak, the agent re-runs `validate.py --strict` and regenerates `<pack-id>-bundle.json`.
 
+*(Run the commands below from inside `builder/` in a `WorkCurriculum` checkout, or from the root of your standalone `WorkCurriculumBuilder` repository.)*
+
 ### 5. Import Into WorkCurriculum
 
-1. **Via the WorkCurriculum UI**: Sign in as an **Org Admin** or a **`can_author_curricula`** author (or a **Line Manager** for a direct report's `individual` track), open **Team → Curriculum & Packs → Encrypted DB Packs & Bundle Import**, and upload `<pack-id>-bundle.json`.
+1. **Via the WorkCurriculum UI**:
+   - **Shared org/team packs (`shared_db`)**: Sign in as an **Org Admin** or **`can_author_curricula`** author, open **Team → Curriculum & Sync → Encrypted DB Packs & Bundle Import**, and upload `<pack-id>-bundle.json`.
+   - **Individual private tracks (`individual`)**: Any **Line Manager** (even without `can_author_curricula`) can click **Import private track** directly on a direct report's card in **Team → My team** — the owner is bound automatically without looking up a numeric user ID.
 2. Click **Validate & Preview** to inspect the domains, skills, quizzes, and revision number with zero database writes.
-3. For a `shared_db` pack, leave **Assign to entire organization on import** checked (or uncheck to assign later to specific teams/subtrees/users).
+3. For a `shared_db` pack, leave **Assign to entire organization on import** checked, or uncheck it and click **Assignments** on the imported DB pack card to assign it to a specific team subtree or person.
 4. Click **Import Pack** — your new encrypted track is live immediately.
+
+*(Optional pre-rollout quality check: run `python3 ../scripts/persona_sim_brief.py --bundle <pack-id>-bundle.json` from a `WorkCurriculum` checkout to generate a 5-persona simulation brief before onboarding real teammates.)*
 
 *(Updating an existing pack later? Edit your pack in Git, bump `"version"` in `pack.json`, re-export `<pack-id>-bundle.json`, and re-upload — WorkCurriculum increments the pack revision cleanly while preserving everyone's endorsement history.)*
 
@@ -90,7 +96,7 @@ After each tweak, the agent re-runs `validate.py --strict` and regenerates `<pac
 
 ## Try the Built-In Reference Pack First
 
-Before authoring your own tree, inspect and export the included **`examples/incident-response-starter/`** mini-pack (1 domain, 3 skills covering `capability` + `work_activity` + `habit`, a Level-2.0-capped v2 Knowledge Check, and a custom monochrome SVG badge):
+Before authoring your own tree, inspect and export the included **`examples/incident-response-starter/`** mini-pack (1 domain, 4 skills covering `capability` + `work_activity` + `habit`, a Level-2.0-capped v2 Knowledge Check, and a custom monochrome SVG badge):
 
 ```bash
 python3 validate.py examples/incident-response-starter --strict
@@ -125,7 +131,7 @@ WorkCurriculumBuilder/
 │   ├── skill-habit.json               # Bounded cadence/habit experiment (never a Day-1 root)
 │   └── quiz-v2-partial.json           # Level 2.0-capped Knowledge Check (partial_coverage: true)
 ├── examples/
-│   └── incident-response-starter/     # Complete working workplace mini-pack (1 domain, 3 skills, quiz v2, SVG)
+│   └── incident-response-starter/     # Complete working workplace mini-pack (1 domain, 4 skills, quiz v2, SVG)
 └── tests/
     └── test_builder_standalone.py     # Standalone unittest suite
 ```

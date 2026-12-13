@@ -2,7 +2,7 @@
  * WorkCurriculum — Domain Knowledge Check & Results Modal
  */
 
-import { apiFetch } from "./api.js?v=45";
+import { apiFetch } from "./api.js?v=46";
 import {
   QUIZ_LEVELS,
   clampQuizLevel,
@@ -10,9 +10,9 @@ import {
   getQuestionOptionKey,
   scoreSkillCheck,
   shuffleQuestionOptions,
-} from "./constants.js?v=45";
-import { renderHomeView } from "./home-view.js?v=45";
-import { openSkillModal } from "./modals.js?v=45";
+} from "./constants.js?v=46";
+import { renderHomeView } from "./home-view.js?v=46";
+import { openSkillModal } from "./modals.js?v=46";
 import {
   appHooks,
   appState,
@@ -20,14 +20,14 @@ import {
   getSkillById,
   isViewingOtherLearner,
   isViewingOwnLearnerState,
-} from "./state.js?v=45";
+} from "./state.js?v=46";
 import {
   clear,
   closeModal,
   el,
   openModal,
   showToast,
-} from "./ui-kit.js?v=45";
+} from "./ui-kit.js?v=46";
 
 export function getShineTierLabel(level) {
   const lvl = clampQuizLevel(level);
@@ -485,6 +485,26 @@ export async function openQuizModal(domainId, { focusSkillId = null } = {}) {
                 : "Select any skills you already know a bit about. Everything else starts at 0.0.",
           })
         );
+        body.appendChild(
+          el("p", {
+            class: "muted-copy",
+            style: { fontSize: "12.5px", marginTop: "-4px" },
+            text: "Already doing this independently in production? Skip the check and request a 3.0 sign-off directly from the skill card.",
+          })
+        );
+        const totalDomainSkills = (appState.learnerState?.skills || []).filter(
+          (s) => s.domain_id === domainId
+        ).length;
+        if (quiz.partial_coverage && totalDomainSkills > allChecks.length) {
+          const uncovered = totalDomainSkills - allChecks.length;
+          body.appendChild(
+            el("p", {
+              class: "muted-copy",
+              style: { fontSize: "12.5px", marginTop: "-4px" },
+              text: `${allChecks.length} of ${totalDomainSkills} skills in this domain have a Level 2.0 check; the other ${uncovered} ${uncovered === 1 ? "is" : "are"} verified through direct conversation or applied work.`,
+            })
+          );
+        }
 
         const activeOrdered = getOrderedSelectedChecks();
         const selectedQuestionTotal = activeOrdered.reduce(
@@ -701,6 +721,17 @@ export async function openQuizModal(domainId, { focusSkillId = null } = {}) {
         const q = entry.question;
         const pct = Math.round(((currentQIdx + 1) / flatQuestions.length) * 100);
 
+        if (isSingleSkillMode && latestSub && latestSub.status === "pending") {
+          body.appendChild(
+            el("div", { class: "banner-info" }, [
+              el("strong", { text: "Awaiting manager confirmation" }),
+              el("span", {
+                text: " \u2014 A previous knowledge check is waiting for manager confirmation. Completing a new one replaces it.",
+              }),
+            ])
+          );
+        }
+
         if (skipBannerMessage) {
           body.appendChild(
             el("div", { class: "callout-banner info" }, [
@@ -738,25 +769,33 @@ export async function openQuizModal(domainId, { focusSkillId = null } = {}) {
 
         const chosenId = answersByQId.get(q.id);
         const optsWrap = el("div", { class: "quiz-options-list" });
+        const optionButtons = [];
+        let nextActionBtn = null;
         opts.forEach((opt, optIdx) => {
           const optKey = opt && opt._optKey != null ? String(opt._optKey) : getQuestionOptionKey(opt, optIdx);
           const isSelected = chosenId != null && String(chosenId) === optKey;
           const isUnsure = opt && opt.is_unsure === true;
-          optsWrap.appendChild(
-            el(
-              "button",
-              {
-                type: "button",
-                class: `quiz-option-btn${isSelected ? " selected" : ""}${isUnsure ? " unsure" : ""}`,
-                "aria-pressed": String(isSelected),
-                onClick: () => {
-                  answersByQId.set(q.id, optKey);
-                  renderV2();
-                },
+          const optBtn = el(
+            "button",
+            {
+              type: "button",
+              class: `quiz-option-btn${isSelected ? " selected" : ""}${isUnsure ? " unsure" : ""}`,
+              "aria-pressed": String(isSelected),
+              onClick: () => {
+                answersByQId.set(q.id, optKey);
+                // Update selection in place so keyboard and screen-reader focus stays on the button.
+                optionButtons.forEach(({ btn, key }) => {
+                  const sel = key === optKey;
+                  btn.classList.toggle("selected", sel);
+                  btn.setAttribute("aria-pressed", String(sel));
+                });
+                if (nextActionBtn) nextActionBtn.disabled = false;
               },
-              [el("span", { text: opt.label })]
-            )
+            },
+            [el("span", { text: opt.label })]
           );
+          optionButtons.push({ btn: optBtn, key: optKey });
+          optsWrap.appendChild(optBtn);
         });
 
         body.appendChild(
@@ -808,15 +847,12 @@ export async function openQuizModal(domainId, { focusSkillId = null } = {}) {
           );
         }
 
-        body.appendChild(
-          el("div", { class: "admin-toolbar" }, [
-            leftNav,
-            el("button", {
-              type: "button",
-              class: "metro-btn accent",
-              disabled: !hasAnswer,
-              text: isLast ? "See My Results →" : "Next Question →",
-              onClick: () => {
+        nextActionBtn = el("button", {
+          type: "button",
+          class: "metro-btn accent",
+          disabled: !hasAnswer,
+          text: isLast ? "See My Results →" : "Next Question →",
+          onClick: () => {
                 skipBannerMessage = null;
                 const isLastInSkill = entry.skillQIndex === entry.skillQTotal - 1;
                 if (isLastInSkill) {
@@ -848,9 +884,8 @@ export async function openQuizModal(domainId, { focusSkillId = null } = {}) {
                 }
                 renderV2();
               },
-            }),
-          ])
-        );
+            });
+        body.appendChild(el("div", { class: "admin-toolbar" }, [leftNav, nextActionBtn]));
         return;
       }
 
@@ -880,7 +915,7 @@ export async function openQuizModal(domainId, { focusSkillId = null } = {}) {
           ? "Confirm these starting levels now, or review the explanations below."
           : "Send these starting levels to your manager to confirm.";
       } else if (anyCredit) {
-        heroHeadline = "A solid start";
+        heroHeadline = "Partial foundations demonstrated";
         heroSub = canConfirmNow
           ? "Review the explanations below, then confirm now or retake later."
           : "Review the explanations below, then send to your manager or retake to reach 2.0.";
@@ -1024,7 +1059,7 @@ export async function openQuizModal(domainId, { focusSkillId = null } = {}) {
         el("button", {
           type: "button",
           class: "metro-btn subtle",
-          text: "Try Again Anytime",
+          text: "Retake check",
           onClick: () => {
             prepareAttempt();
             step = "questions";

@@ -9,7 +9,7 @@ import {
   isIndividualTrack,
   isSafeHttpsUrl,
   tierFallbackLabel,
-} from "./js/constants.js?v=45";
+} from "./js/constants.js?v=46";
 
 function escHtml(value) {
   return String(value == null ? "" : value)
@@ -196,9 +196,9 @@ function buildWorksheetBody(skill, domain, learnerName) {
       ${renderWorkContextsBlock(skill)}
 
       <div class="tiers-grid">
-        ${renderTierSection("4.0", tierFallbackLabel(skillType, "4.0"), scale["4.0"])}
-        ${renderTierSection("3.0", tier3Fallback, scale["3.0"])}
         ${renderTierSection("2.0", tierFallbackLabel(skillType, "2.0"), scale["2.0"])}
+        ${renderTierSection("3.0", tier3Fallback, scale["3.0"])}
+        ${renderTierSection("4.0", tierFallbackLabel(skillType, "4.0"), scale["4.0"])}
       </div>
 
       <section class="guide-block">
@@ -531,14 +531,19 @@ export function printProficiencyScale(skill, domain, learnerName) {
   }
 
   if (opened) {
-    opened.addEventListener("load", () => {
+    const triggerPrint = () => {
       try {
         opened.focus();
         opened.print();
       } catch (e) {
         // User can trigger print manually from the opened tab
       }
-    });
+    };
+    if (opened.document && opened.document.readyState === "complete") {
+      setTimeout(triggerPrint, 60);
+    } else {
+      opened.addEventListener("load", triggerPrint);
+    }
     setTimeout(() => URL.revokeObjectURL(blobUrl), 60000);
     return;
   }

@@ -8,8 +8,8 @@
   "properties": {
     "id": {
       "type": "string",
-      "pattern": "^[a-z0-9][a-z0-9._-]{0,127}$",
-      "description": "Unique skill ID formatted as '<domain-id>.<skill-slug>' (or 'ind-<domain-id>.<slug>' for individual-track clones)."
+      "pattern": "^[a-z0-9][a-z0-9_-]{0,63}\\.[a-z0-9][a-z0-9_-]{0,63}$",
+      "description": "Unique skill ID formatted as '<domain-id>.<skill-slug>' (each segment max 64 chars; 'ind-*' for individual-track clones)."
     },
     "domain_id": {
       "type": "string",
@@ -38,11 +38,13 @@
     },
     "work_context": {
       "type": "array",
+      "maxItems": 20,
       "items": {
         "type": "string",
-        "minLength": 1
+        "minLength": 1,
+        "maxLength": 240
       },
-      "description": "Swappable applied work contexts surfaced from Level 2.0 onward (required and non-empty for skill_type='work_activity'; zero hardcoded ticket IDs or due dates)."
+      "description": "Swappable applied work contexts surfaced from Level 2.0 onward (required and non-empty for skill_type='work_activity'; max 20 items, max 240 chars each; zero hardcoded ticket IDs or due dates)."
     },
     "peer_mentorable": {
       "type": "boolean",

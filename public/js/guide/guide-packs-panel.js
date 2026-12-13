@@ -2,8 +2,15 @@
  * WorkCurriculum — Team: Unified Installed Packs, Inline Domain/Skill Editor & GitHub Sync
  */
 
-import { apiFetch, importCurriculumBundle } from "../api.js?v=45";
-import { formatDate } from "../constants.js?v=45";
+import {
+  apiFetch,
+  createCurriculumAssignment,
+  fetchCurriculumAssignments,
+  importCurriculumBundle,
+  revokeCurriculumAssignment,
+} from "../api.js?v=46";
+import { EXPERIENCE_LEVEL_LABELS, formatDate } from "../constants.js?v=46";
+import { appState, isSuperAdmin } from "../state.js?v=46";
 import {
   buildPrivateTrackChip,
   clear,
@@ -11,7 +18,7 @@ import {
   el,
   openDialogModal,
   showToast,
-} from "../ui-kit.js?v=45";
+} from "../ui-kit.js?v=46";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
@@ -901,16 +908,16 @@ function openCreateCustomSkillDialog(domain, onCreated) {
   const nameInput = el("input", {
     type: "text",
     class: "metro-input",
-    placeholder: "e.g., Team Bike Maintenance",
+    placeholder: "e.g., Incident Severity Triage",
   });
   const summaryInput = el("input", {
     type: "text",
     class: "metro-input",
-    placeholder: "Inspect, clean, and tune a bicycle safely.",
+    placeholder: "Classify operational impact and escalate incidents safely.",
   });
   const c20 = el("textarea", { class: "metro-textarea", placeholder: "One foundational criterion per line" });
-  const c30 = el("textarea", { class: "metro-textarea", placeholder: "One target mastery criterion per line" });
-  const c40 = el("textarea", { class: "metro-textarea", placeholder: "One above & beyond criterion per line" });
+  const c30 = el("textarea", { class: "metro-textarea", placeholder: "One proficient target criterion per line" });
+  const c40 = el("textarea", { class: "metro-textarea", placeholder: "One advanced transfer or mentoring criterion per line" });
 
   const toLines = (txt) =>
     txt
@@ -924,9 +931,9 @@ function openCreateCustomSkillDialog(domain, onCreated) {
     renderBody: (body, close) => {
       body.appendChild(el("div", { class: "field-group" }, [el("label", { class: "field-label", text: "Skill Name" }), nameInput]));
       body.appendChild(el("div", { class: "field-group" }, [el("label", { class: "field-label", text: "Summary" }), summaryInput]));
-      body.appendChild(el("div", { class: "field-group" }, [el("label", { class: "field-label", text: "2.0 Foundational Criteria" }), c20]));
-      body.appendChild(el("div", { class: "field-group" }, [el("label", { class: "field-label", text: "3.0 Target Mastery Criteria" }), c30]));
-      body.appendChild(el("div", { class: "field-group" }, [el("label", { class: "field-label", text: "4.0 Above & Beyond Criteria" }), c40]));
+      body.appendChild(el("div", { class: "field-group" }, [el("label", { class: "field-label", text: "2.0 Foundations Criteria" }), c20]));
+      body.appendChild(el("div", { class: "field-group" }, [el("label", { class: "field-label", text: "3.0 Proficient Criteria" }), c30]));
+      body.appendChild(el("div", { class: "field-group" }, [el("label", { class: "field-label", text: "4.0 Advanced Criteria (Complete at least one)" }), c40]));
       body.appendChild(
         el("button", {
           type: "button",
@@ -953,8 +960,8 @@ function openCreateCustomSkillDialog(domain, onCreated) {
                   summary: summaryInput.value.trim(),
                   scale: {
                     "2.0": { label: "Foundational Knowledge", criteria: l2 },
-                    "3.0": { label: "Independent Mastery", criteria: l3 },
-                    "4.0": { label: "Above & Beyond", criteria: l4 },
+                    "3.0": { label: "Proficient (Target)", criteria: l3 },
+                    "4.0": { label: "Advanced (Complete at least one)", criteria: l4 },
                   },
                 },
               });
@@ -989,14 +996,15 @@ function buildSkillInlineEditor(skill, onRefresh) {
     value: ((skill.scale && skill.scale["4.0"] && skill.scale["4.0"].criteria) || []).join("\n"),
   });
 
-  // Editable local copy of study resources
+  // Editable local copy of study resources (preserving workplace experience_level)
   const resources = (Array.isArray(skill.resources) ? skill.resources : []).map((r) => ({
     title: r.title || "",
     type: r.type || "guide",
     author_or_source: r.author_or_source || "",
     url: r.url || "",
     isbn: r.isbn || "",
-    age_band: r.age_band || "all-ages",
+    experience_level: r.experience_level || "",
+    age_band: r.age_band || "",
     covers_levels: Array.isArray(r.covers_levels) && r.covers_levels.length ? [...r.covers_levels] : ["2.0", "3.0"],
     duration_or_scope: r.duration_or_scope || "",
     notes: r.notes || "",
@@ -1095,11 +1103,28 @@ function buildSkillInlineEditor(skill, onRefresh) {
           ),
           el("div", { class: "form-grid" }, [
             typeSelect,
+            el(
+              "select",
+              {
+                class: "metro-select",
+                "aria-label": "Experience level",
+                value: res.experience_level || "all-levels",
+                onChange: (e) => {
+                  res.experience_level = e.target.value;
+                  res.age_band = "";
+                },
+              },
+              Object.entries(EXPERIENCE_LEVEL_LABELS).map(([k, lbl]) => {
+                const opt = el("option", { value: k, text: lbl });
+                if ((res.experience_level || "all-levels") === k) opt.selected = true;
+                return opt;
+              })
+            ),
             el("input", {
               type: "text",
               class: "metro-input",
               value: res.author_or_source,
-              placeholder: "Author or source (e.g., NFPA)",
+              placeholder: "Author or source (e.g., SRE Handbook, Internal Wiki)",
               onInput: (e) => {
                 res.author_or_source = e.target.value;
               },
@@ -1108,7 +1133,7 @@ function buildSkillInlineEditor(skill, onRefresh) {
               type: "text",
               class: "metro-input",
               value: res.duration_or_scope,
-              placeholder: "Length / scope (e.g., 8 min video)",
+              placeholder: "Length / scope (e.g., 10 min read)",
               onInput: (e) => {
                 res.duration_or_scope = e.target.value;
               },
@@ -1182,11 +1207,15 @@ function buildSkillInlineEditor(skill, onRefresh) {
               criteria: toLines(c20.value),
             },
             "3.0": {
-              label: (skill.scale && skill.scale["3.0"] && skill.scale["3.0"].label) || "Independent Mastery",
+              label:
+                (skill.scale && skill.scale["3.0"] && skill.scale["3.0"].label) ||
+                (skill.skill_type === "work_activity" ? "Entrusted (Target)" : "Proficient (Target)"),
               criteria: toLines(c30.value),
             },
             "4.0": {
-              label: (skill.scale && skill.scale["4.0"] && skill.scale["4.0"].label) || "Above & Beyond",
+              label:
+                (skill.scale && skill.scale["4.0"] && skill.scale["4.0"].label) ||
+                "Advanced (Complete at least one)",
               criteria: toLines(c40.value),
             },
           };
@@ -1195,12 +1224,18 @@ function buildSkillInlineEditor(skill, onRefresh) {
               title: r.title.trim(),
               type: r.type || "guide",
               author_or_source: r.author_or_source.trim() || "Team Resource",
-              age_band: r.age_band || "all-ages",
               covers_levels: r.covers_levels && r.covers_levels.length ? r.covers_levels : ["2.0", "3.0"],
               duration_or_scope: r.duration_or_scope.trim() || "Self-paced",
               notes: r.notes.trim() || "Recommended study resource.",
               co_review_recommended: Boolean(r.co_review_recommended),
             };
+            if (r.experience_level) {
+              out.experience_level = r.experience_level;
+            } else if (r.age_band) {
+              out.age_band = r.age_band;
+            } else {
+              out.experience_level = "all-levels";
+            }
             if (r.url && r.url.trim()) out.url = r.url.trim();
             if (r.type === "book" && r.isbn && r.isbn.trim()) out.isbn = r.isbn.trim();
             return out;
@@ -1265,9 +1300,9 @@ function buildSkillInlineEditor(skill, onRefresh) {
   return el("div", { class: "skill-inline-editor" }, [
     el("div", { class: "field-group" }, [el("label", { class: "field-label", text: "Skill Name" }), nameInput]),
     el("div", { class: "field-group" }, [el("label", { class: "field-label", text: "Summary" }), summaryInput]),
-    el("div", { class: "field-group" }, [el("label", { class: "field-label", text: "2.0 Foundational Criteria (one per line)" }), c20]),
-    el("div", { class: "field-group" }, [el("label", { class: "field-label", text: "3.0 Target Mastery Criteria (one per line)" }), c30]),
-    el("div", { class: "field-group" }, [el("label", { class: "field-label", text: "4.0 Above & Beyond Criteria (one per line)" }), c40]),
+    el("div", { class: "field-group" }, [el("label", { class: "field-label", text: "2.0 Foundations Criteria (one per line)" }), c20]),
+    el("div", { class: "field-group" }, [el("label", { class: "field-label", text: "3.0 Proficient / Target Criteria (one per line)" }), c30]),
+    el("div", { class: "field-group" }, [el("label", { class: "field-label", text: "4.0 Advanced Criteria (one per line)" }), c40]),
     el("div", { class: "field-group" }, [
       el(
         "div",
@@ -1285,7 +1320,8 @@ function buildSkillInlineEditor(skill, onRefresh) {
                 author_or_source: "",
                 url: "",
                 isbn: "",
-                age_band: "all-ages",
+                experience_level: "all-levels",
+                age_band: "",
                 covers_levels: ["2.0", "3.0"],
                 duration_or_scope: "",
                 notes: "",
@@ -1386,6 +1422,7 @@ export function renderInstalledPacksSection({
   domainsMap,
   skillsMap,
   syncSources,
+  packSyncAllowed = true,
   onRefresh,
   onUiChange,
 }) {
@@ -1465,7 +1502,9 @@ export function renderInstalledPacksSection({
     listBody.appendChild(
       el("p", {
         class: "muted-copy",
-        text: "No curriculum packs installed yet. Install a pack from any public GitHub repository to begin.",
+        text: packSyncAllowed
+          ? "No filesystem curriculum packs installed yet. Import a JSON bundle above or install a pack from GitHub."
+          : "No filesystem curriculum packs installed yet. Use Import Bundle above to upload a WorkCurriculumBuilder pack.",
       })
     );
   } else {
@@ -1508,8 +1547,8 @@ export function renderInstalledPacksSection({
 
       const isCorePack = pack.storage === "core";
 
-      // 2. Check for Updates (Refresh Icon — hidden for read-only image core packs)
-      if (repoUrl && !isCorePack) {
+      // 2. Check for Updates (Refresh Icon — hidden for read-only image core packs or when WC_ALLOW_PACK_SYNC=0)
+      if (packSyncAllowed && repoUrl && !isCorePack) {
         const refreshButton = iconBtn({
           icon: "refresh",
           label: `Check updates for ${pack.name}`,
@@ -1849,15 +1888,21 @@ export function renderInstalledPacksSection({
         el("span", { class: "eyebrow", text: "Modular Curriculum" }),
         el("h3", { class: "slot-title", text: "Installed Packs" }),
       ]),
-      el("div", { class: "card-actions-row" }, [
-        checkUpdatesBtn,
-        el("button", {
-          type: "button",
-          class: "metro-btn accent sm",
-          text: "+ Install from GitHub",
-          onClick: () => openInstallFromGitHubDialog(onRefresh),
-        }),
-      ]),
+      packSyncAllowed
+        ? el("div", { class: "card-actions-row" }, [
+            checkUpdatesBtn,
+            el("button", {
+              type: "button",
+              class: "metro-btn accent sm",
+              text: "+ Install from GitHub",
+              onClick: () => openInstallFromGitHubDialog(onRefresh),
+            }),
+          ])
+        : el("span", {
+            class: "badge subtle",
+            text: "GitHub sync disabled",
+            title: "WC_ALLOW_PACK_SYNC=0 — use Encrypted DB Packs & Bundle Import above.",
+          }),
     ]),
     listBody,
   ]);
@@ -1960,51 +2005,102 @@ function formatBundlePreviewLines(res) {
   return lines;
 }
 
-function openBundleImportDialog({ dbPacks = [], initialPack = null, onImported } = {}) {
+export function openBundleImportDialog({ dbPacks = [], initialPack = null, lockedOwner = null, onImported } = {}) {
   const existingById = new Map((dbPacks || []).map((p) => [String(p.id || ""), p]));
+  const canAuthorIndividual = Boolean(
+    lockedOwner || (appState.user && (isSuperAdmin(appState.user) || appState.user.has_reports))
+  );
+
+  const scopeOptions = lockedOwner
+    ? [el("option", { value: "individual", text: `Individual private track (${lockedOwner.name})` })]
+    : [
+        el("option", { value: "shared_db", text: "Shared org pack (encrypted DB)" }),
+        ...(canAuthorIndividual
+          ? [el("option", { value: "individual", text: "Individual private track (single member)" })]
+          : []),
+      ];
 
   const scopeSelect = el(
     "select",
-    { class: "metro-select", value: (initialPack && initialPack.scope) || "shared_db" },
-    [
-      el("option", { value: "shared_db", text: "Shared org pack (encrypted DB)" }),
-      el("option", { value: "individual", text: "Individual private track (single member)" }),
-    ]
+    {
+      class: "metro-select",
+      disabled: Boolean(lockedOwner),
+      value: lockedOwner ? "individual" : (initialPack && initialPack.scope) || "shared_db",
+    },
+    scopeOptions
   );
+  if (lockedOwner) scopeSelect.value = "individual";
 
   const ownerInput = el("input", {
-    type: "number",
-    class: "metro-input",
-    min: "1",
-    step: "1",
-    placeholder: "Owner user ID (required for individual scope)",
+    type: "hidden",
     value:
-      initialPack && initialPack.owner_user_id != null ? String(initialPack.owner_user_id) : "",
+      lockedOwner
+        ? String(lockedOwner.id)
+        : initialPack && initialPack.owner_user_id != null
+          ? String(initialPack.owner_user_id)
+          : "",
   });
+  const ownerSelect = el("select", { class: "metro-select", "aria-label": "Select track owner" }, [
+    el("option", {
+      value: ownerInput.value || "",
+      text: lockedOwner
+        ? `${lockedOwner.name} (#${lockedOwner.id})`
+        : ownerInput.value
+          ? `Member #${ownerInput.value}`
+          : "Loading team members…",
+    }),
+  ]);
+  ownerSelect.addEventListener("change", () => {
+    ownerInput.value = ownerSelect.value;
+  });
+  if (lockedOwner) {
+    ownerSelect.disabled = true;
+  } else if (canAuthorIndividual) {
+    apiFetch("/api/people/search?scope=subtree&q=")
+      .then((res) => {
+        const people = Array.isArray(res && res.people) ? res.people : [];
+        const currentVal = ownerInput.value;
+        clear(ownerSelect);
+        ownerSelect.appendChild(el("option", { value: "", text: "Choose a team member…" }));
+        people.forEach((p) => {
+          const opt = el("option", {
+            value: String(p.id),
+            text: `${p.display_name || p.name || `Member #${p.id}`}${p.job_title ? ` — ${p.job_title}` : ""}`,
+          });
+          if (currentVal && String(p.id) === String(currentVal)) opt.selected = true;
+          ownerSelect.appendChild(opt);
+        });
+      })
+      .catch(() => {
+        // Fallback if search fails
+      });
+  }
   const ownerFieldGroup = el("div", { class: "field-group" }, [
-    el("label", { class: "field-label", text: "Owner User ID" }),
+    el("label", { class: "field-label", text: "Track Owner" }),
+    ownerSelect,
     ownerInput,
   ]);
 
   const assignOrgCheckbox = el("input", {
     type: "checkbox",
-    checked: true,
+    checked: !lockedOwner,
   });
-  assignOrgCheckbox.checked = true;
+  assignOrgCheckbox.checked = !lockedOwner;
   const assignOrgFieldGroup = el("div", { class: "field-group" }, [
     el("label", { class: "checkbox-row" }, [
       assignOrgCheckbox,
-      el("span", { text: "Assign to entire organization on import" }),
+      el("span", { text: "Assign to entire organization on import (or manage team/user assignments after)" }),
     ]),
   ]);
 
   const revisionInput = el("input", {
-    type: "number",
-    class: "metro-input",
-    min: "0",
-    step: "1",
-    placeholder: "Auto-filled when updating an existing DB pack",
+    type: "hidden",
     value: initialPack && initialPack.revision != null ? String(initialPack.revision) : "",
+  });
+  const revisionStatusBadge = el("span", {
+    class: "badge subtle tabular",
+    hidden: !(initialPack && initialPack.revision != null),
+    text: initialPack && initialPack.revision != null ? `Updating from Rev ${initialPack.revision}` : "",
   });
 
   const fileInput = el("input", {
@@ -2145,23 +2241,39 @@ function openBundleImportDialog({ dbPacks = [], initialPack = null, onImported }
       const renderPreviewResult = (res, conflictErr = null) => {
         clear(previewWrap);
         if (conflictErr) {
-          previewWrap.appendChild(
-            el("div", { class: "callout-banner warning" }, [
-              el("strong", {
-                text:
-                  conflictErr.status === 409
-                    ? "Revision conflict (409)"
-                    : "Import failed",
-              }),
-              el("span", {
-                class: "muted-copy",
-                text:
-                  conflictErr.status === 409
-                    ? `${conflictErr.message || "This pack was modified by another session."} Refresh DB packs and re-validate before importing.`
-                    : conflictErr.message || "Could not import curriculum bundle.",
-              }),
-            ])
-          );
+          const is409 = conflictErr.status === 409;
+          const serverRev =
+            conflictErr.data && conflictErr.data.current_revision != null
+              ? Number(conflictErr.data.current_revision)
+              : null;
+          const children = [
+            el("strong", {
+              text: is409 ? "Revision conflict (409)" : "Import failed",
+            }),
+            el("span", {
+              class: "muted-copy",
+              text: is409
+                ? `${conflictErr.message || "This pack was modified by another session."}${serverRev != null ? ` Latest revision is Rev ${serverRev}.` : ""}`
+                : conflictErr.message || "Could not import curriculum bundle.",
+            }),
+          ];
+          if (is409 && serverRev != null) {
+            children.push(
+              el("button", {
+                type: "button",
+                class: "metro-btn subtle sm",
+                style: { marginTop: "6px" },
+                text: `Reload latest revision (Rev ${serverRev}) & re-validate`,
+                onClick: () => {
+                  revisionInput.value = String(serverRev);
+                  revisionStatusBadge.textContent = `Updating from Rev ${serverRev}`;
+                  revisionStatusBadge.hidden = false;
+                  validateBtn.click();
+                },
+              })
+            );
+          }
+          previewWrap.appendChild(el("div", { class: "callout-banner warning" }, children));
           return;
         }
         if (!res) return;
@@ -2336,12 +2448,12 @@ function openBundleImportDialog({ dbPacks = [], initialPack = null, onImported }
           renderPreviewResult(null, err);
           showToast(
             err && err.status === 409
-              ? "Revision conflict (409): pack was updated elsewhere."
+              ? "Revision conflict (409): reload latest revision and re-validate."
               : (err && err.message) || "Could not import pack.",
             "error"
           );
           importBtn.textContent = "Import Pack";
-          importBtn.disabled = false;
+          importBtn.disabled = Boolean(err && err.status === 409);
         }
       });
 
@@ -2352,12 +2464,10 @@ function openBundleImportDialog({ dbPacks = [], initialPack = null, onImported }
             scopeSelect,
           ]),
           ownerFieldGroup,
-          el("div", { class: "field-group" }, [
-            el("label", { class: "field-label", text: "Expected Revision (for updates)" }),
-            revisionInput,
-          ]),
+          revisionInput,
         ])
       );
+      body.appendChild(revisionStatusBadge);
 
       body.appendChild(assignOrgFieldGroup);
 
@@ -2389,6 +2499,176 @@ function openBundleImportDialog({ dbPacks = [], initialPack = null, onImported }
       );
 
       body.appendChild(previewWrap);
+    },
+  });
+}
+
+function openDbPackAssignmentsDialog(pack, onChanged) {
+  const canTargetPeople = Boolean(
+    appState.user && (isSuperAdmin(appState.user) || appState.user.has_reports)
+  );
+  openDialogModal({
+    eyebrow: `Shared DB Pack · ${pack.id}`,
+    title: `Assignments — ${pack.name || pack.id}`,
+    renderBody: (body) => {
+      const listWrap = el("div", { class: "slot-body", style: { padding: "0" } });
+      const errEl = el("p", { class: "form-error", role: "alert", hidden: true });
+      const targetTypeOpts = [
+        el("option", { value: "org", text: "Entire organization" }),
+        ...(canTargetPeople
+          ? [
+              el("option", { value: "subtree", text: "Manager subtree (team)" }),
+              el("option", { value: "user", text: "Specific person" }),
+            ]
+          : []),
+      ];
+      const targetTypeSelect = el("select", { class: "metro-select" }, targetTypeOpts);
+      const personSelect = el("select", { class: "metro-select", "aria-label": "Target person" }, [
+        el("option", { value: "", text: "Choose a person…" }),
+      ]);
+      const personField = el("div", { class: "field-group", hidden: true }, [
+        el("label", { class: "field-label", text: "Target person / team lead" }),
+        personSelect,
+      ]);
+
+      const syncTarget = () => {
+        personField.hidden = targetTypeSelect.value === "org";
+      };
+      targetTypeSelect.addEventListener("change", syncTarget);
+      syncTarget();
+
+      if (canTargetPeople) {
+        apiFetch("/api/people/search?scope=subtree&q=")
+          .then((res) => {
+            const people = Array.isArray(res && res.people) ? res.people : [];
+            clear(personSelect);
+            personSelect.appendChild(el("option", { value: "", text: "Choose a person…" }));
+            people.forEach((p) => {
+              personSelect.appendChild(
+                el("option", {
+                  value: String(p.id),
+                  text: `${p.display_name || p.name || `Member #${p.id}`}${p.job_title ? ` — ${p.job_title}` : ""}`,
+                })
+              );
+            });
+          })
+          .catch(() => {});
+      }
+
+      const loadAssignments = async () => {
+        clear(listWrap);
+        listWrap.appendChild(el("p", { class: "muted-copy", text: "Loading assignments…" }));
+        try {
+          const res = await fetchCurriculumAssignments(pack.id);
+          const rows = Array.isArray(res && res.assignments) ? res.assignments : [];
+          clear(listWrap);
+          if (rows.length === 0) {
+            listWrap.appendChild(
+              el("p", {
+                class: "muted-copy",
+                text: "Not assigned yet. Add an organization, team subtree, or person assignment below.",
+              })
+            );
+            return;
+          }
+          rows.forEach((a) => {
+            const targetDesc =
+              a.target_type === "org"
+                ? "Entire organization"
+                : a.target_type === "subtree"
+                  ? `Subtree: ${a.target_user_name || `Member #${a.target_user_id}`}`
+                  : `Person: ${a.target_user_name || `Member #${a.target_user_id}`}`;
+            listWrap.appendChild(
+              el(
+                "div",
+                {
+                  class: "metro-list-item",
+                  style: { display: "flex", justifyContent: "space-between", alignItems: "center", gap: "10px" },
+                },
+                [
+                  el("div", {}, [
+                    el("strong", { text: targetDesc }),
+                    a.created_at
+                      ? el("div", { class: "muted-copy", style: { fontSize: "12px" }, text: `Assigned ${formatDate(a.created_at)}` })
+                      : null,
+                  ]),
+                  el("button", {
+                    type: "button",
+                    class: "metro-btn danger sm",
+                    text: "Remove",
+                    onClick: async (evt) => {
+                      const b = evt.currentTarget;
+                      b.disabled = true;
+                      try {
+                        await revokeCurriculumAssignment(a.id);
+                        showToast("Assignment removed.");
+                        await loadAssignments();
+                        if (typeof onChanged === "function") await onChanged();
+                      } catch (err) {
+                        b.disabled = false;
+                        showToast((err && err.message) || "Could not remove assignment.", "error");
+                      }
+                    },
+                  }),
+                ]
+              )
+            );
+          });
+        } catch (err) {
+          clear(listWrap);
+          listWrap.appendChild(
+            el("p", { class: "form-error", text: (err && err.message) || "Could not load assignments." })
+          );
+        }
+      };
+
+      const addBtn = el("button", {
+        type: "button",
+        class: "metro-btn accent sm",
+        text: "+ Add assignment",
+        onClick: async () => {
+          if (addBtn.disabled) return;
+          errEl.hidden = true;
+          const targetType = targetTypeSelect.value;
+          const targetUserId = targetType === "org" ? null : Number(personSelect.value);
+          if (targetType !== "org" && (!Number.isFinite(targetUserId) || targetUserId <= 0)) {
+            errEl.textContent = "Select a person or team lead first.";
+            errEl.hidden = false;
+            return;
+          }
+          addBtn.disabled = true;
+          try {
+            await createCurriculumAssignment({
+              packId: pack.id,
+              targetType,
+              targetUserId,
+            });
+            showToast("Assignment saved.");
+            await loadAssignments();
+            if (typeof onChanged === "function") await onChanged();
+          } catch (err) {
+            errEl.textContent = (err && err.message) || "Could not save assignment.";
+            errEl.hidden = false;
+          } finally {
+            addBtn.disabled = false;
+          }
+        },
+      });
+
+      body.appendChild(el("span", { class: "section-label", text: "Active assignments" }));
+      body.appendChild(listWrap);
+      body.appendChild(
+        el("div", { class: "form-grid", style: { marginTop: "12px" } }, [
+          el("div", { class: "field-group" }, [
+            el("label", { class: "field-label", text: "Assign to" }),
+            targetTypeSelect,
+          ]),
+          personField,
+        ])
+      );
+      body.appendChild(errEl);
+      body.appendChild(el("div", { class: "card-actions-row" }, [addBtn]));
+      loadAssignments();
     },
   });
 }
@@ -2429,6 +2709,35 @@ export function renderDbPacksSection({ dbPacks = [], onRefresh } = {}) {
         metaBits.push(`Updated ${formatDate(pack.updated_at)}`);
       }
 
+      const toggleBtn = el("button", {
+        type: "button",
+        class: "metro-btn subtle sm",
+        text: pack.disabled ? "Enable" : "Disable",
+        onClick: async () => {
+          toggleBtn.disabled = true;
+          try {
+            await apiFetch(`/api/curricula/db-packs/${encodeURIComponent(pack.id)}`, {
+              method: "PUT",
+              body: { expected_revision: rev, disabled: !pack.disabled },
+            });
+            showToast(pack.disabled ? `Enabled "${pack.name || pack.id}".` : `Disabled "${pack.name || pack.id}".`);
+            if (typeof onRefresh === "function") await onRefresh();
+          } catch (err) {
+            toggleBtn.disabled = false;
+            showToast((err && err.message) || "Could not update DB pack.", "error");
+          }
+        },
+      });
+
+      const assignBtn = !isIndiv
+        ? el("button", {
+            type: "button",
+            class: "metro-btn subtle sm",
+            text: "Assignments",
+            onClick: () => openDbPackAssignmentsDialog(pack, onRefresh),
+          })
+        : null;
+
       const updateBtn = el("button", {
         type: "button",
         class: "metro-btn subtle sm",
@@ -2439,6 +2748,30 @@ export function renderDbPacksSection({ dbPacks = [], onRefresh } = {}) {
             initialPack: pack,
             onImported: onRefresh,
           }),
+      });
+
+      const deleteBtn = el("button", {
+        type: "button",
+        class: "metro-btn danger sm",
+        text: "Delete",
+        onClick: () => {
+          confirmActionDialog({
+            eyebrow: "Delete DB Pack",
+            title: `Delete "${pack.name || pack.id}"?`,
+            message:
+              "This removes the stored pack definition and assignments. Existing endorsement history in the ledger is preserved.",
+            confirmLabel: "Delete pack",
+            danger: true,
+            onConfirm: async () => {
+              await apiFetch(
+                `/api/curricula/db-packs/${encodeURIComponent(pack.id)}?expected_revision=${encodeURIComponent(rev)}`,
+                { method: "DELETE" }
+              );
+              showToast(`Deleted "${pack.name || pack.id}".`);
+              if (typeof onRefresh === "function") await onRefresh();
+            },
+          });
+        },
       });
 
       listBody.appendChild(
@@ -2458,7 +2791,7 @@ export function renderDbPacksSection({ dbPacks = [], onRefresh } = {}) {
                 ? el("div", { class: "muted-copy", text: pack.description })
                 : null,
             ]),
-            el("div", { class: "pack-actions-bar" }, [updateBtn]),
+            el("div", { class: "pack-actions-bar" }, [assignBtn, toggleBtn, updateBtn, deleteBtn]),
           ]),
         ])
       );

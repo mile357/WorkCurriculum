@@ -3,18 +3,19 @@
  * Powered by a single lightweight GET /api/team?root=<id> call (zero N+1 /api/state fan-out).
  */
 
-import { apiFetch } from "../api.js?v=45";
+import { apiFetch } from "../api.js?v=46";
 import {
   LEVELS_ALL,
   formatAuthorityLabel,
   formatDate,
   formatLevel,
   tierFallbackLabel,
-} from "../constants.js?v=45";
-import { openSignoffModal } from "../modals.js?v=45";
-import { appHooks, appState, userDisplayName } from "../state.js?v=45";
-import { clear, el, openDialogModal, showToast } from "../ui-kit.js?v=45";
-import { openPlacementReviewModal } from "./guide-placements.js?v=45";
+} from "../constants.js?v=46";
+import { openSignoffModal } from "../modals.js?v=46";
+import { appHooks, appState, userDisplayName } from "../state.js?v=46";
+import { clear, el, openDialogModal, showToast } from "../ui-kit.js?v=46";
+import { openBundleImportDialog } from "./guide-packs-panel.js?v=46";
+import { openPlacementReviewModal } from "./guide-placements.js?v=46";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
@@ -39,6 +40,9 @@ function overviewIcon(name) {
     add("path", { d: "M3 10.5 12 3l9 7.5" });
     add("path", { d: "M5 9.5V20h14V9.5" });
     add("path", { d: "M9.5 20v-6h5v6" });
+  } else if (name === "upload") {
+    add("path", { d: "M12 16V4m0 0-4 4m4-4 4 4" });
+    add("path", { d: "M4 17v2a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-2" });
   }
   return svg;
 }
@@ -114,6 +118,16 @@ function openQuickSkillPicker(person, data) {
             })
           );
           return;
+        }
+
+        if (matches.length > 40) {
+          listWrap.appendChild(
+            el("p", {
+              class: "muted-copy",
+              style: { fontSize: "12.5px", marginBottom: "6px" },
+              text: `Showing 40 of ${matches.length} skills — type to narrow.`,
+            })
+          );
         }
 
         matches.slice(0, 40).forEach((skill) => {
@@ -282,6 +296,10 @@ function openAdjustRequestDialog(req, { maxLevel = 4.0, requesterName = "", onRe
           text: `Requested ${formatLevel(req.target_level)} · currently ${formatLevel(req.current_level)}`,
         })
       );
+      const scaleDetails = buildScalePreviewDetails(req);
+      if (scaleDetails) {
+        body.appendChild(scaleDetails);
+      }
       body.appendChild(
         el("div", { class: "field-group" }, [
           el("span", { class: "field-label", text: "Select level to record" }),
@@ -711,6 +729,17 @@ export async function renderGuideOverviewTab(container, { switchTab, onRefreshHu
             onClick: () => openOnDemandSignoff(person, null),
           })
         : null,
+      !isSelf
+        ? iconBtn({
+            icon: "upload",
+            label: `Import private track for ${personName}`,
+            onClick: () =>
+              openBundleImportDialog({
+                lockedOwner: { id: person.id, name: personName },
+                onImported: reloadAll,
+              }),
+          })
+        : null,
     ]);
 
     // Band 3: Conditional Alert Band (Sign-off walkthrough requests + pending knowledge checks)
@@ -751,13 +780,17 @@ export async function renderGuideOverviewTab(container, { switchTab, onRefreshHu
           }),
       });
 
+      const alertScalePreview = buildScalePreviewDetails(req);
       alertItems.push(
-        el("div", { class: "team-alert-row" }, [
+        el("div", { class: "team-alert-row", style: { flexWrap: "wrap" } }, [
           el("span", {
             class: "team-alert-text tabular",
             text: `Ready to walk through: ${req.skill_name || req.skill_id} \u2192 ${formatLevel(req.target_level)}`,
           }),
           el("div", { class: "card-actions-row" }, [confirmBtn, adjustBtn]),
+          alertScalePreview
+            ? el("div", { style: { flexBasis: "100%", marginTop: "4px" } }, [alertScalePreview])
+            : null,
         ])
       );
     });

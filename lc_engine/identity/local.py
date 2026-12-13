@@ -18,11 +18,13 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from lc_engine.audit_log import record_security_event
 from lc_engine.db import DB_LOCK, utc_now_iso
-from lc_engine.errors import AuthError, ConflictError, ForbiddenError, RateLimitError, ValidationError
+from lc_engine.errors import AuthError, ConflictError, ForbiddenError, NotFoundError, RateLimitError, ValidationError
 from lc_engine.identity.qr import encode_qr_matrix
 from lc_engine.identity.throttle import (
     _format_wait_duration,
+    account_throttle_keys,
     build_throttle_keys,
+    clear_account_throttle_keys,
     clear_throttle_keys,
     pre_verify_throttle,
 )
@@ -31,6 +33,8 @@ USERNAME_RE = re.compile(r"^[a-zA-Z0-9._@-]{3,64}$")
 TOTP_CODE_RE = re.compile(r"^\d{6}$")
 
 MIN_PASSWORD_LEN = 12
+MIN_SINGLE_FACTOR_PASSWORD_LEN = 15
+MIN_TOTP_SECRET_BYTES = 16
 MAX_PASSWORD_LEN = 128
 DEFAULT_PBKDF2_ITERATIONS = 600_000
 
@@ -107,12 +111,18 @@ def validate_username(username: Any) -> str:
     return cleaned
 
 
-def validate_password(password: Any) -> str:
-    """Validate password per NIST SP 800-63B-4 (min 12 chars, max 128, common-password blocklist, no composition rules)."""
+def validate_password(password: Any, *, has_mfa: bool = False) -> str:
+    """Validate password per NIST SP 800-63B-4 (>=15 chars single-factor; >=12 chars with MFA; max 128; no composition rules)."""
     if not isinstance(password, str):
         raise ValidationError("Password must be a string.")
-    if len(password) < MIN_PASSWORD_LEN:
-        raise ValidationError(f"Password must be at least {MIN_PASSWORD_LEN} characters.")
+    min_len = MIN_PASSWORD_LEN if has_mfa else MIN_SINGLE_FACTOR_PASSWORD_LEN
+    if len(password) < min_len:
+        if has_mfa:
+            raise ValidationError(f"Password must be at least {MIN_PASSWORD_LEN} characters.")
+        raise ValidationError(
+            f"Single-factor passwords must be at least {MIN_SINGLE_FACTOR_PASSWORD_LEN} characters "
+            f"(or at least {MIN_PASSWORD_LEN} characters once 2FA is enabled)."
+        )
     if len(password) > MAX_PASSWORD_LEN:
         raise ValidationError(f"Password must be {MAX_PASSWORD_LEN} characters or fewer.")
     if not password.strip():
@@ -341,6 +351,7 @@ def bootstrap_super_admin(
     username: Any,
     password: Any,
     email: Any = None,
+    client_ip: Optional[str] = None,
 ) -> Tuple[Dict[str, Any], str]:
     """Create the initial Super Admin using the one-time setup token and return (user, session_token)."""
     from lc_engine.identity.sessions import create_session
@@ -350,13 +361,23 @@ def bootstrap_super_admin(
         if conn.execute("SELECT COUNT(*) FROM users").fetchone()[0] > 0:
             raise ConflictError("Initial admin setup has already been completed.")
 
+    keys = build_throttle_keys(username="bootstrap", client_ip=client_ip)
+    armed_cooldown = pre_verify_throttle(conn, keys)
+
     if not verify_setup_token(conn, setup_token):
+        record_security_event(conn, "bootstrap_failed", meta={"reason": "invalid_setup_token"})
+        if armed_cooldown > 0:
+            raise RateLimitError(
+                f"Too many failed setup attempts. Please wait {_format_wait_duration(armed_cooldown)}.",
+                retry_after=armed_cooldown,
+            )
         raise AuthError("Invalid setup token.")
 
+    clear_account_throttle_keys(conn, keys)
     clean_name = validate_display_name(display_name)
     clean_username = validate_username(username)
     clean_email = validate_email(email)
-    clean_password = validate_password(password)
+    clean_password = validate_password(password, has_mfa=False)
     pw_hash = hash_password(clean_password)
     now = utc_now_iso()
 
@@ -423,7 +444,7 @@ def login_with_password(
     with DB_LOCK:
         row = conn.execute(
             """
-            SELECT u.*, lc.username, lc.password_hash, lc.totp_enabled_at
+            SELECT u.*, lc.username, lc.password_hash, lc.totp_enabled_at, lc.must_change
             FROM local_credentials lc
             JOIN users u ON u.id = lc.user_id
             WHERE lc.username = ? COLLATE NOCASE
@@ -456,12 +477,12 @@ def login_with_password(
     # Check WC_LOCAL_AUTH policy (break-glass Super Admin always permitted)
     if mode == "disabled" and int(row["is_super_admin"]) != 1:
         record_security_event(conn, "login_denied_policy", actor_id=uid, subject_id=uid)
-        raise ForbiddenError("Local password sign-in is disabled; use Microsoft SSO.")
+        raise ForbiddenError("Local password sign-in is disabled; use your organization's SSO.")
     if mode == "admins-only" and int(row["is_super_admin"]) != 1:
         record_security_event(conn, "login_denied_policy", actor_id=uid, subject_id=uid)
-        raise ForbiddenError("Local password sign-in is restricted to Org Admins; use Microsoft SSO.")
+        raise ForbiddenError("Local password sign-in is restricted to Org Admins; use your organization's SSO.")
 
-    clear_throttle_keys(conn, keys)
+    clear_account_throttle_keys(conn, keys)
 
     totp_enabled = bool(row["totp_enabled_at"])
     if totp_enabled:
@@ -478,10 +499,12 @@ def login_with_password(
             record_security_event(conn, "login_success", actor_id=uid, subject_id=uid, meta={"method": "local"})
     token = create_session(conn, uid, auth_method="local")
     user = get_user_by_id(conn, uid)
+    user["must_change_password"] = bool(row["must_change"])
     return {
         "mfa_required": False,
         "user": user,
         "session_token": token,
+        "must_change_password": bool(row["must_change"]),
         "mfa_setup_recommended": bool(user["is_super_admin"] and not user["totp_enabled"]),
     }
 
@@ -625,9 +648,15 @@ def verify_mfa_challenge(
             )
         raise AuthError("Invalid verification code.")
 
-    clear_throttle_keys(conn, keys)
+    clear_account_throttle_keys(conn, keys)
     session_token = create_session(conn, user_id, auth_method="local")
-    return get_user_by_id(conn, user_id), session_token
+    user = get_user_by_id(conn, user_id)
+    with DB_LOCK:
+        mc_row = conn.execute(
+            "SELECT must_change FROM local_credentials WHERE user_id = ?", (user_id,)
+        ).fetchone()
+    user["must_change_password"] = bool(mc_row["must_change"]) if mc_row is not None else False
+    return user, session_token
 
 
 def change_own_password(
@@ -636,25 +665,37 @@ def change_own_password(
     current_password: Any,
     new_password: Any,
     keep_session_token: Optional[str] = None,
+    client_ip: Optional[str] = None,
 ) -> None:
-    """Update the current user's local password and revoke other sessions."""
+    """Update the current user's local password and revoke other sessions & MFA challenges."""
     from lc_engine.identity.sessions import revoke_all_user_sessions
 
     if not isinstance(current_password, str) or not current_password:
         raise ValidationError("current_password is required.")
-    clean_new = validate_password(new_password)
 
     with DB_LOCK:
         cred = conn.execute(
-            "SELECT username, password_hash FROM local_credentials WHERE user_id = ?",
+            "SELECT username, password_hash, totp_enabled_at FROM local_credentials WHERE user_id = ?",
             (user_id,),
         ).fetchone()
     if cred is None:
         raise NotFoundError("This account does not have local password credentials.")
 
+    clean_new = validate_password(new_password, has_mfa=bool(cred["totp_enabled_at"]))
+
+    keys = build_throttle_keys(username=f"pwchange:{cred['username']}", client_ip=client_ip)
+    armed_cooldown = pre_verify_throttle(conn, keys)
+
     if not verify_password(current_password, str(cred["password_hash"])):
+        record_security_event(conn, "password_change_failed", actor_id=user_id, subject_id=user_id)
+        if armed_cooldown > 0:
+            raise RateLimitError(
+                f"Too many failed attempts. Please wait {_format_wait_duration(armed_cooldown)}.",
+                retry_after=armed_cooldown,
+            )
         raise AuthError("Current password is incorrect.")
 
+    clear_account_throttle_keys(conn, keys)
     new_hash = hash_password(clean_new)
     now = utc_now_iso()
     with DB_LOCK:
@@ -663,13 +704,13 @@ def change_own_password(
                 "UPDATE local_credentials SET password_hash = ?, must_change = 0, updated_at = ? WHERE user_id = ?",
                 (new_hash, now, user_id),
             )
-            clear_throttle_keys(conn, [f"acct:{str(cred['username']).lower()}"])
+            clear_throttle_keys(conn, account_throttle_keys(str(cred["username"])))
             record_security_event(conn, "password_changed", actor_id=user_id, subject_id=user_id)
     revoke_all_user_sessions(conn, user_id, except_token=keep_session_token)
 
 
 def begin_totp_setup(conn: sqlite3.Connection, user_id: int) -> Dict[str, Any]:
-    """Generate a new pending TOTP secret + otpauth URI for the user."""
+    """Generate and bind a new pending TOTP secret + otpauth URI for the user."""
     with DB_LOCK:
         cred = conn.execute(
             "SELECT username, totp_enabled_at FROM local_credentials WHERE user_id = ?",
@@ -680,12 +721,21 @@ def begin_totp_setup(conn: sqlite3.Connection, user_id: int) -> Dict[str, Any]:
         ).fetchone()
     if cred is None:
         raise ForbiddenError("TOTP requires local password credentials on this account.")
+    if cred["totp_enabled_at"]:
+        raise ConflictError("Two-factor authentication is already enabled on this account.")
     secret = generate_totp_secret()
+    now = utc_now_iso()
+    with DB_LOCK:
+        with conn:
+            conn.execute(
+                "UPDATE local_credentials SET totp_pending_secret = ?, updated_at = ? WHERE user_id = ?",
+                (secret, now, user_id),
+            )
     account_label = str(cred["username"] or (user_row["email"] if user_row else "") or f"user-{user_id}")
     otpauth_uri = build_otpauth_uri(account_label, secret)
     qr_rows = encode_qr_matrix(otpauth_uri)
     return {
-        "totp_enabled": bool(cred["totp_enabled_at"]),
+        "totp_enabled": False,
         "secret": secret,
         "otpauth_uri": otpauth_uri,
         "qr_rows": qr_rows,
@@ -693,42 +743,85 @@ def begin_totp_setup(conn: sqlite3.Connection, user_id: int) -> Dict[str, Any]:
     }
 
 
-def enable_totp(conn: sqlite3.Connection, user_id: int, secret: Any, code: Any) -> List[str]:
+def enable_totp(
+    conn: sqlite3.Connection,
+    user_id: int,
+    secret: Any,
+    code: Any,
+    *,
+    keep_session_token: Optional[str] = None,
+    client_ip: Optional[str] = None,
+) -> List[str]:
     """Verify initial TOTP code, persist secret + 10 hashed recovery codes, return plaintext codes once."""
+    from lc_engine.identity.sessions import revoke_all_user_sessions
+
     if not isinstance(secret, str) or not secret.strip():
         raise ValidationError("TOTP secret is required.")
     if not isinstance(code, str) or not code.strip():
         raise ValidationError("6-digit verification code is required.")
 
     clean_secret = re.sub(r"[\s-]+", "", secret.strip()).upper()
+    decoded_secret = _decode_base32_secret(clean_secret)
+    if len(decoded_secret) < MIN_TOTP_SECRET_BYTES:
+        raise ValidationError("TOTP secret must be at least 128 bits (16 bytes).")
+
+    with DB_LOCK:
+        cred = conn.execute(
+            "SELECT user_id, username, totp_enabled_at, totp_pending_secret FROM local_credentials WHERE user_id = ?",
+            (user_id,),
+        ).fetchone()
+    if cred is None:
+        raise ForbiddenError("TOTP requires local password credentials on this account.")
+    if cred["totp_enabled_at"]:
+        raise ConflictError(
+            "Two-factor authentication is already enabled. Disable it first before enrolling a new authenticator."
+        )
+    pending = str(cred["totp_pending_secret"] or "").strip().upper()
+    if pending and not hmac.compare_digest(clean_secret, pending):
+        raise ValidationError("TOTP secret does not match your active setup session. Restart 2FA setup.")
+
+    keys = build_throttle_keys(username=f"totp_setup:{cred['username']}", client_ip=client_ip)
+    armed_cooldown = pre_verify_throttle(conn, keys)
+
     matched_step = verify_totp_code(clean_secret, code.strip())
     if matched_step is None:
+        if armed_cooldown > 0:
+            raise RateLimitError(
+                f"Too many failed verification attempts. Please wait {_format_wait_duration(armed_cooldown)}.",
+                retry_after=armed_cooldown,
+            )
         raise ValidationError("Invalid 6-digit verification code for that authenticator key.")
 
+    clear_account_throttle_keys(conn, keys)
     plaintext_codes, hashed_codes = generate_recovery_codes(10)
     now = utc_now_iso()
     with DB_LOCK:
-        cred = conn.execute(
-            "SELECT user_id FROM local_credentials WHERE user_id = ?", (user_id,)
-        ).fetchone()
-        if cred is None:
-            raise ForbiddenError("TOTP requires local password credentials on this account.")
         with conn:
-            conn.execute(
+            upd = conn.execute(
                 """
                 UPDATE local_credentials
-                SET totp_secret = ?, totp_enabled_at = ?, totp_last_step = ?,
+                SET totp_secret = ?, totp_pending_secret = NULL, totp_enabled_at = ?, totp_last_step = ?,
                     recovery_codes_json = ?, updated_at = ?
-                WHERE user_id = ?
+                WHERE user_id = ? AND totp_enabled_at IS NULL
                 """,
                 (clean_secret, now, matched_step, json.dumps(hashed_codes), now, user_id),
             )
+            if int(upd.rowcount or 0) == 0:
+                raise ConflictError("Two-factor authentication is already enabled.")
             record_security_event(conn, "totp_enabled", actor_id=user_id, subject_id=user_id)
+    revoke_all_user_sessions(conn, user_id, except_token=keep_session_token)
     return plaintext_codes
 
 
-def disable_totp(conn: sqlite3.Connection, user_id: int, password: Any, code: Any) -> None:
-    """Disable TOTP after verifying password + current TOTP/recovery code (unless local-only Super Admin policy blocks)."""
+def disable_totp(
+    conn: sqlite3.Connection,
+    user_id: int,
+    password: Any,
+    code: Any,
+    *,
+    client_ip: Optional[str] = None,
+) -> None:
+    """Disable TOTP after verifying password + current TOTP/recovery code (blocked for Super Admins with local credentials when policy requires MFA)."""
     if not isinstance(password, str) or not password:
         raise ValidationError("password is required.")
     if not isinstance(code, str) or not code.strip():
@@ -737,9 +830,8 @@ def disable_totp(conn: sqlite3.Connection, user_id: int, password: Any, code: An
     with DB_LOCK:
         row = conn.execute(
             """
-            SELECT u.is_super_admin, lc.password_hash, lc.totp_secret, lc.totp_enabled_at,
-                   lc.totp_last_step, lc.recovery_codes_json,
-                   EXISTS(SELECT 1 FROM user_identities ui WHERE ui.user_id = u.id AND ui.provider = 'entra') AS has_entra
+            SELECT u.is_super_admin, lc.username, lc.password_hash, lc.totp_secret, lc.totp_enabled_at,
+                   lc.totp_last_step, lc.recovery_codes_json
             FROM users u
             JOIN local_credentials lc ON lc.user_id = u.id
             WHERE u.id = ?
@@ -749,10 +841,18 @@ def disable_totp(conn: sqlite3.Connection, user_id: int, password: Any, code: An
     if row is None or not row["totp_enabled_at"] or not row["totp_secret"]:
         raise NotFoundError("TOTP is not currently enabled.")
 
-    if int(row["is_super_admin"]) == 1 and not bool(row["has_entra"]) and is_admin_mfa_required():
-        raise ForbiddenError("Two-factor authentication is required for local Org Admin accounts.")
+    if int(row["is_super_admin"]) == 1 and is_admin_mfa_required():
+        raise ForbiddenError("Two-factor authentication is required for Org Admin accounts with a local password.")
+
+    keys = build_throttle_keys(username=f"totp_disable:{row['username']}", client_ip=client_ip)
+    armed_cooldown = pre_verify_throttle(conn, keys)
 
     if not verify_password(password, str(row["password_hash"])):
+        if armed_cooldown > 0:
+            raise RateLimitError(
+                f"Too many failed attempts. Please wait {_format_wait_duration(armed_cooldown)}.",
+                retry_after=armed_cooldown,
+            )
         raise AuthError("Incorrect password.")
 
     matched_step = verify_totp_code(
@@ -765,16 +865,22 @@ def disable_totp(conn: sqlite3.Connection, user_id: int, password: Any, code: An
             stored_recovery = []
         ok_rec, _ = consume_recovery_code(code.strip(), stored_recovery if isinstance(stored_recovery, list) else [])
         if not ok_rec:
+            if armed_cooldown > 0:
+                raise RateLimitError(
+                    f"Too many failed verification attempts. Please wait {_format_wait_duration(armed_cooldown)}.",
+                    retry_after=armed_cooldown,
+                )
             raise AuthError("Invalid verification code.")
 
+    clear_account_throttle_keys(conn, keys)
     now = utc_now_iso()
     with DB_LOCK:
         with conn:
             conn.execute(
                 """
                 UPDATE local_credentials
-                SET totp_secret = NULL, totp_enabled_at = NULL, totp_last_step = NULL,
-                    recovery_codes_json = NULL, updated_at = ?
+                SET totp_secret = NULL, totp_pending_secret = NULL, totp_enabled_at = NULL,
+                    totp_last_step = NULL, recovery_codes_json = NULL, updated_at = ?
                 WHERE user_id = ?
                 """,
                 (now, user_id),

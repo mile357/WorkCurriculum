@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""CLI validator for LifeCurriculum pack manifests, domains, skills, quizzes, and unlock DAG."""
+"""CLI validator for WorkCurriculum pack manifests, domains, skills, quizzes, and unlock DAG."""
 
 from __future__ import annotations
 
@@ -25,7 +25,7 @@ from lc_engine.packs import get_packs_dir, load_catalog
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Validate all LifeCurriculum packs, skills, quizzes, and unlock DAG."
+        description="Validate all WorkCurriculum packs, skills, quizzes, and unlock DAG."
     )
     parser.add_argument(
         "--packs-dir",

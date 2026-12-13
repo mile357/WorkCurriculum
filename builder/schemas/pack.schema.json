@@ -8,8 +8,8 @@
   "properties": {
     "id": {
       "type": "string",
-      "pattern": "^[a-z0-9][a-z0-9._-]{0,127}$",
-      "description": "Unique lowercase pack identifier matching the pack folder name (e.g. 'incident-response-starter')."
+      "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+      "description": "Unique lowercase pack identifier (max 64 chars, no dots) matching the pack folder name (e.g. 'incident-response-starter')."
     },
     "name": {
       "type": "string",

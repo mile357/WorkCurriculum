@@ -6,6 +6,7 @@ import csv
 import io
 import json
 import re
+import secrets
 import sqlite3
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Set, Tuple
@@ -128,6 +129,7 @@ def serialize_user(row: sqlite3.Row) -> Dict[str, Any]:
         "has_reports": bool(row["has_reports"]) if "has_reports" in keys else False,
         "has_local_credentials": bool(row["has_local_credentials"]) if "has_local_credentials" in keys else False,
         "totp_enabled": bool(row["totp_enabled"]) if "totp_enabled" in keys else False,
+        "must_change_password": bool(row["must_change_password"]) if "must_change_password" in keys else False,
         "entra_linked": bool(row["entra_linked"]) if "entra_linked" in keys else False,
         "sso_linked": bool(row["sso_linked"])
         if "sso_linked" in keys
@@ -148,6 +150,7 @@ _USER_SELECT = """
 SELECT u.*,
        EXISTS(SELECT 1 FROM local_credentials lc WHERE lc.user_id = u.id) AS has_local_credentials,
        EXISTS(SELECT 1 FROM local_credentials lc WHERE lc.user_id = u.id AND lc.totp_enabled_at IS NOT NULL) AS totp_enabled,
+       COALESCE((SELECT lc.must_change FROM local_credentials lc WHERE lc.user_id = u.id), 0) AS must_change_password,
        EXISTS(SELECT 1 FROM user_identities ui WHERE ui.user_id = u.id AND ui.provider = 'entra') AS entra_linked,
        EXISTS(SELECT 1 FROM user_identities ui WHERE ui.user_id = u.id AND ui.provider != 'local') AS sso_linked,
        EXISTS(SELECT 1 FROM users r WHERE r.manager_id = u.id AND r.archived_at IS NULL) AS has_reports
@@ -357,6 +360,7 @@ def create_user(
     mentor_listing_opt_in: Any = False,
     username: Any = None,
     password: Any = None,
+    must_change: Any = False,
     actor_id: Optional[int] = None,
 ) -> Dict[str, Any]:
     from lc_engine.identity.local import hash_password, validate_password, validate_username
@@ -367,12 +371,13 @@ def create_user(
     flag_admin = _parse_bool_flag(is_super_admin, False)
     flag_author = _parse_bool_flag(can_author_curricula, False)
     flag_mentor = _parse_bool_flag(mentor_listing_opt_in, False)
+    flag_must_change = _parse_bool_flag(must_change, False)
 
     clean_username: Optional[str] = None
     pw_hash: Optional[str] = None
     if (username is not None and str(username).strip() != "") or (password is not None and str(password) != ""):
         clean_username = validate_username(username)
-        clean_pw = validate_password(password)
+        clean_pw = validate_password(password, has_mfa=False)
         pw_hash = hash_password(clean_pw)  # Strictly outside DB_LOCK
 
     now = utc_now_iso()
@@ -420,9 +425,9 @@ def create_user(
                     conn.execute(
                         """
                         INSERT INTO local_credentials (user_id, username, password_hash, must_change, updated_at)
-                        VALUES (?, ?, ?, 0, ?)
+                        VALUES (?, ?, ?, ?, ?)
                         """,
-                        (uid, clean_username, pw_hash, now),
+                        (uid, clean_username, pw_hash, 1 if flag_must_change else 0, now),
                     )
                     conn.execute(
                         """
@@ -456,10 +461,11 @@ def update_user(
     mentor_listing_opt_in: Any = _UNSET,
     username: Any = _UNSET,
     password: Any = _UNSET,
+    must_change: Any = _UNSET,
     actor_id: Optional[int] = None,
 ) -> Dict[str, Any]:
     from lc_engine.identity.local import hash_password, validate_password, validate_username
-    from lc_engine.identity.throttle import clear_throttle_keys
+    from lc_engine.identity.throttle import account_throttle_keys, clear_throttle_keys
 
     uid = int(target_user_id)
     updates: List[str] = []
@@ -468,9 +474,11 @@ def update_user(
     if display_name is not _UNSET and display_name is not None:
         updates.append("display_name = ?")
         params.append(validate_display_name(display_name))
+    clean_email_update: Any = _UNSET
     if email is not _UNSET:
+        clean_email_update = validate_email(email)
         updates.append("email = ?")
-        params.append(validate_email(email))
+        params.append(clean_email_update)
     if job_title is not _UNSET and job_title is not None:
         updates.append("job_title = ?")
         params.append(validate_job_title(job_title))
@@ -491,9 +499,22 @@ def update_user(
         updates.append("mentor_listing_opt_in = ?")
         params.append(1 if _parse_bool_flag(mentor_listing_opt_in) else 0)
 
-    new_pw_hash: Optional[str] = None
+    has_mfa_existing = False
     if password is not _UNSET and password is not None and str(password) != "":
-        new_pw_hash = hash_password(validate_password(password))  # Outside DB_LOCK
+        with DB_LOCK:
+            mfa_row = conn.execute(
+                "SELECT totp_enabled_at FROM local_credentials WHERE user_id = ?", (uid,)
+            ).fetchone()
+            has_mfa_existing = bool(mfa_row and mfa_row["totp_enabled_at"])
+        new_pw_hash: Optional[str] = hash_password(
+            validate_password(password, has_mfa=has_mfa_existing)
+        )  # Outside DB_LOCK
+    else:
+        new_pw_hash = None
+
+    new_must_change: Optional[bool] = None
+    if must_change is not _UNSET and must_change is not None:
+        new_must_change = _parse_bool_flag(must_change)
 
     clean_username: Optional[str] = None
     if username is not _UNSET and username is not None and str(username).strip() != "":
@@ -504,6 +525,14 @@ def update_user(
         existing = conn.execute("SELECT * FROM users WHERE id = ?", (uid,)).fetchone()
         if existing is None:
             raise NotFoundError("User not found.")
+
+        if clean_email_update is not _UNSET and clean_email_update is not None:
+            dup_email = conn.execute(
+                "SELECT 1 FROM users WHERE email = ? COLLATE NOCASE AND id != ?",
+                (clean_email_update, uid),
+            ).fetchone()
+            if dup_email is not None:
+                raise ConflictError("A user with that email already exists.")
 
         if (
             new_admin is False
@@ -547,13 +576,14 @@ def update_user(
                     )
                 if new_pw_hash is not None:
                     uname = clean_username or (str(cred_row["username"]) if cred_row else "")
+                    mc_val = 1 if (new_must_change is True) else 0
                     if cred_row is None:
                         conn.execute(
                             """
                             INSERT INTO local_credentials (user_id, username, password_hash, must_change, updated_at)
-                            VALUES (?, ?, ?, 0, ?)
+                            VALUES (?, ?, ?, ?, ?)
                             """,
-                            (uid, uname, new_pw_hash, now),
+                            (uid, uname, new_pw_hash, mc_val, now),
                         )
                         conn.execute(
                             """
@@ -564,15 +594,21 @@ def update_user(
                             (uname.lower(), uid, now),
                         )
                     else:
-                        conn.execute(
-                            "UPDATE local_credentials SET username = ?, password_hash = ?, updated_at = ? WHERE user_id = ?",
-                            (uname, new_pw_hash, now, uid),
-                        )
+                        if new_must_change is not None:
+                            conn.execute(
+                                "UPDATE local_credentials SET username = ?, password_hash = ?, must_change = ?, updated_at = ? WHERE user_id = ?",
+                                (uname, new_pw_hash, mc_val, now, uid),
+                            )
+                        else:
+                            conn.execute(
+                                "UPDATE local_credentials SET username = ?, password_hash = ?, updated_at = ? WHERE user_id = ?",
+                                (uname, new_pw_hash, now, uid),
+                            )
                         conn.execute(
                             "UPDATE user_identities SET subject = ? WHERE provider = 'local' AND user_id = ?",
                             (uname.lower(), uid),
                         )
-                    clear_throttle_keys(conn, [f"acct:{uname.lower()}"])
+                    clear_throttle_keys(conn, account_throttle_keys(uname))
                 elif clean_username is not None and cred_row is not None:
                     conn.execute(
                         "UPDATE local_credentials SET username = ?, updated_at = ? WHERE user_id = ?",
@@ -582,9 +618,15 @@ def update_user(
                         "UPDATE user_identities SET subject = ? WHERE provider = 'local' AND user_id = ?",
                         (clean_username.lower(), uid),
                     )
+                elif new_must_change is not None and cred_row is not None:
+                    conn.execute(
+                        "UPDATE local_credentials SET must_change = ?, updated_at = ? WHERE user_id = ?",
+                        (1 if new_must_change else 0, now, uid),
+                    )
 
                 if invalidate_sessions:
                     conn.execute("DELETE FROM sessions WHERE user_id = ?", (uid,))
+                    conn.execute("DELETE FROM mfa_challenges WHERE user_id = ?", (uid,))
 
                 record_security_event(
                     conn,
@@ -637,10 +679,12 @@ def archive_user(
             conn.execute("DELETE FROM sessions WHERE user_id = ?", (uid,))
             conn.execute("DELETE FROM mfa_challenges WHERE user_id = ?", (uid,))
             if cred is not None:
-                conn.execute(
-                    "DELETE FROM auth_throttle WHERE key = ?",
-                    (f"acct:{str(cred['username']).lower()}",),
-                )
+                from lc_engine.identity.throttle import account_throttle_keys
+
+                t_keys = account_throttle_keys(str(cred["username"]))
+                if t_keys:
+                    ph = ",".join("?" for _ in t_keys)
+                    conn.execute(f"DELETE FROM auth_throttle WHERE key IN ({ph})", tuple(t_keys))
             conn.execute(
                 """
                 UPDATE signoff_requests
@@ -716,7 +760,13 @@ def purge_archived_user(
         ).fetchone()
         with conn:
             # Anonymize coworker endorsements & operational audit FKs so no coworker loses mastery.
-            conn.execute("UPDATE endorsements SET approver_id = NULL WHERE approver_id = ?", (uid,))
+            # Stamp one anonymous per-purged-user token so multiple rows by the same purged peer
+            # never self-quorum into 2 distinct peers.
+            purged_token = f"purged:{secrets.token_hex(8)}"
+            conn.execute(
+                "UPDATE endorsements SET approver_id = NULL, purged_approver_token = ? WHERE approver_id = ?",
+                (purged_token, uid),
+            )
             conn.execute("UPDATE revocation_batches SET target_approver_a = NULL WHERE target_approver_a = ?", (uid,))
             conn.execute("UPDATE revocation_batches SET target_approver_b = NULL WHERE target_approver_b = ?", (uid,))
             conn.execute("UPDATE revocation_batches SET created_by_admin_id = NULL WHERE created_by_admin_id = ?", (uid,))
@@ -757,11 +807,12 @@ def purge_archived_user(
             conn.execute("DELETE FROM sessions WHERE user_id = ?", (uid,))
             conn.execute("DELETE FROM mfa_challenges WHERE user_id = ?", (uid,))
             if cred_row is not None:
-                uname_lower = str(cred_row["username"]).lower()
-                conn.execute(
-                    "DELETE FROM auth_throttle WHERE key IN (?, ?)",
-                    (f"acct:{uname_lower}", f"mfa:{uname_lower}"),
-                )
+                from lc_engine.identity.throttle import account_throttle_keys
+
+                t_keys = account_throttle_keys(str(cred_row["username"]))
+                if t_keys:
+                    ph = ",".join("?" for _ in t_keys)
+                    conn.execute(f"DELETE FROM auth_throttle WHERE key IN ({ph})", tuple(t_keys))
             conn.execute("DELETE FROM local_credentials WHERE user_id = ?", (uid,))
             conn.execute("DELETE FROM user_identities WHERE user_id = ?", (uid,))
             conn.execute("DELETE FROM users WHERE id = ?", (uid,))

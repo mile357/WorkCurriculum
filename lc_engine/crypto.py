@@ -218,6 +218,13 @@ def load_raw_key_hex(
     _ensure_key_outside_db_dir(path, db_path, label)
     try:
         st = path.stat()
+        if os.name == "posix" and (st.st_mode & 0o004):
+            try:
+                from lc_engine.logging_setup import log_event
+
+                log_event("key_file_world_readable", level="warning", label=label)
+            except Exception:
+                pass
         if st.st_size > MAX_KEY_FILE_BYTES:
             raise RuntimeError(
                 f"{label} file is unexpectedly large ({st.st_size} bytes; expected a 256-bit raw key)."

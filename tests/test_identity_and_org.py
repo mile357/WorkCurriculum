@@ -93,11 +93,15 @@ class TestIdentityAndOrg(unittest.TestCase):
         self.assertTrue(res["mfa_setup_recommended"])
 
     def test_password_policy_nist_800_63b4_and_pbkdf2_hashing(self) -> None:
-        for bad in ("short", "12345678901", "password1234", "aaaaaaaaaaaa", "            "):
+        for bad in ("short", "12345678901", "12345678901234", "password123456", "aaaaaaaaaaaaaaa", "               "):
             with self.assertRaises(ValidationError):
                 local.validate_password(bad)
-        # Passphrases with lowercase spaces >= 12 chars MUST succeed (no arbitrary symbol/upper rules!)
-        good = local.validate_password("correct horse")
+        # 13-char passphrase is rejected for single-factor, allowed once MFA is enabled (12+ chars).
+        with self.assertRaises(ValidationError):
+            local.validate_password("correct horse", has_mfa=False)
+        self.assertEqual(local.validate_password("correct horse", has_mfa=True), "correct horse")
+        # Passphrases with lowercase spaces >= 15 chars MUST succeed (no arbitrary symbol/upper rules!)
+        good = local.validate_password("correct horse battery")
         h = local.hash_password(good)
         self.assertTrue(h.startswith("pbkdf2_sha256$10000$"))
         self.assertTrue(local.verify_password(good, h))
@@ -811,6 +815,182 @@ class TestIdentityAndOrg(unittest.TestCase):
             self.assertEqual(rec_results.count("rejected"), 3)
         finally:
             local._TOTP_CLOCK = orig_clock
+
+    def test_holistic_security_regressions_oidc_totp_throttle_must_change_and_purge(self) -> None:
+        import server
+
+        admin = org.create_user(
+            self.conn,
+            "Root Admin",
+            email="root@corp.example",
+            is_super_admin=True,
+            username="rootadmin",
+            password="root admin strong passphrase",
+        )
+        alice = org.create_user(
+            self.conn,
+            "Alice Temp",
+            email="alice@corp.example",
+            username="alice",
+            password="alice initial strong passphrase",
+            must_change=True,
+        )
+        bob = org.create_user(
+            self.conn,
+            "Bob Member",
+            email="bob@corp.example",
+            username="bob",
+            password="bob initial strong passphrase",
+        )
+
+        # 1. must_change_password enforced by login, session, and server._enforce_policy
+        login_res = local.login_with_password(self.conn, "alice", "alice initial strong passphrase")
+        self.assertTrue(login_res["must_change_password"])
+        alice_user = sessions.get_session_user(self.conn, login_res["session_token"])
+        self.assertTrue(alice_user["must_change_password"])
+        fake_handler = object.__new__(server.WorkCurriculumHandler)
+        fake_handler._require_auth = lambda: alice_user
+        state_route, _ = server.resolve_route("GET", "/api/state")
+        pw_route, _ = server.resolve_route("PUT", "/api/me/password")
+        with self.assertRaises(ForbiddenError):
+            fake_handler._enforce_policy(state_route)
+        # /api/me/password is allowed while must_change_password is true
+        self.assertEqual(fake_handler._enforce_policy(pw_route)["id"], alice["id"])
+        local.change_own_password(
+            self.conn,
+            alice["id"],
+            "alice initial strong passphrase",
+            "alice rotated strong passphrase",
+            keep_session_token=login_res["session_token"],
+        )
+        self.assertFalse(sessions.get_session_user(self.conn, login_res["session_token"])["must_change_password"])
+
+        # 2. TOTP hardening: server-bound pending secret, min 16-byte secret, 409 on overwrite, Super Admin disable block even with SSO
+        fake_now = [1_750_100_020.0]
+        orig_clock = local._TOTP_CLOCK
+        local._TOTP_CLOCK = lambda: fake_now[0]
+        try:
+            setup = local.begin_totp_setup(self.conn, admin["id"])
+            step = int(fake_now[0] // 30)
+            # Weak secret rejected
+            with self.assertRaises(ValidationError):
+                local.enable_totp(self.conn, admin["id"], "JBSWY3DP", "000000")
+            # Mismatched secret (not matching totp_pending_secret) rejected
+            other_secret = local.generate_totp_secret()
+            with self.assertRaises(ValidationError):
+                local.enable_totp(self.conn, admin["id"], other_secret, local.compute_totp_code(other_secret, step))
+            # Valid enrollment succeeds
+            local.enable_totp(self.conn, admin["id"], setup["secret"], local.compute_totp_code(setup["secret"], step))
+            # Re-starting or overwriting TOTP while enabled fails with 409 Conflict
+            with self.assertRaises(ConflictError):
+                local.begin_totp_setup(self.conn, admin["id"])
+            with self.assertRaises(ConflictError):
+                local.enable_totp(self.conn, admin["id"], setup["secret"], local.compute_totp_code(setup["secret"], step))
+            # Linking SSO does NOT allow Super Admin with local_credentials to disable TOTP when WC_ADMIN_MFA_REQUIRED=1
+            with self.conn:
+                self.conn.execute(
+                    "INSERT INTO user_identities (provider, subject, user_id, created_at) VALUES ('entra', 'tid:oid-admin', ?, '2026-01-01T00:00:00Z')",
+                    (admin["id"],),
+                )
+            fake_now[0] += 30.0
+            with self.assertRaises(ForbiddenError):
+                local.disable_totp(
+                    self.conn,
+                    admin["id"],
+                    "root admin strong passphrase",
+                    local.compute_totp_code(setup["secret"], step + 1),
+                )
+        finally:
+            local._TOTP_CLOCK = orig_clock
+
+        # 3. OIDC Login CSRF browser-binding cookie, NaN exp, and azp mismatch
+        import urllib.parse
+        oidc_env = {
+            "WC_PUBLIC_ORIGIN": "https://wc.corp.example",
+            "WC_OIDC_TENANT_ID": "tenant-1",
+            "WC_OIDC_CLIENT_ID": "client-1",
+            "WC_OIDC_CLIENT_SECRET": "secret-1",
+        }
+        with mock.patch.dict(os.environ, oidc_env, clear=False):
+            cb_uri = "https://wc.corp.example/api/auth/oidc/entra/callback"
+            auth_url = oidc.start_oidc_login(self.conn, cb_uri, provider="entra", browser_binding="cookie-tok-1")
+            state1 = urllib.parse.parse_qs(urllib.parse.urlparse(auth_url).query)["state"][0]
+            # Wrong browser binding cookie rejected before token exchange
+            with self.assertRaises(AuthError):
+                oidc.complete_oidc_callback(
+                    self.conn,
+                    "code123",
+                    state1,
+                    cb_uri,
+                    token_fetcher=lambda *_: {"id_token": ""},
+                    provider="entra",
+                    browser_binding="wrong-cookie-token",
+                )
+            # NaN exp & azp mismatch rejected
+            for bad_claims in (
+                {"iss": "https://login.microsoftonline.com/tenant-1/v2.0", "aud": "client-1", "tid": "tenant-1", "oid": "u1", "nonce": "n", "exp": float("nan"), "email": "bob@corp.example"},
+                {"iss": "https://login.microsoftonline.com/tenant-1/v2.0", "aud": ["client-1", "other"], "azp": "wrong-client", "tid": "tenant-1", "oid": "u1", "nonce": "n", "exp": time.time() + 600, "email": "bob@corp.example"},
+            ):
+                u_i = oidc.start_oidc_login(self.conn, cb_uri, provider="entra", browser_binding="cookie-tok-2")
+                st_val = urllib.parse.parse_qs(urllib.parse.urlparse(u_i).query)["state"][0]
+                nonce_row = self.conn.execute("SELECT nonce FROM oidc_auth_states WHERE state = ?", (st_val,)).fetchone()
+                claims = dict(bad_claims, nonce=nonce_row["nonce"])
+                tok = _fake_jwt(claims)
+                with self.assertRaises(AuthError):
+                    oidc.complete_oidc_callback(
+                        self.conn,
+                        "code123",
+                        st_val,
+                        cb_uri,
+                        token_fetcher=lambda *_, t=tok: {"id_token": t},
+                        provider="entra",
+                        browser_binding="cookie-tok-2",
+                    )
+
+        # 4. Horizontal IP throttle preserved on valid login; multi-header X-Forwarded-For takes rightmost
+        ip_key = "ip:203.0.113.9"
+        for _ in range(3):
+            throttle.pre_verify_throttle(self.conn, [ip_key])
+        local.login_with_password(self.conn, "bob", "bob initial strong passphrase", client_ip="203.0.113.9")
+        ip_row = self.conn.execute("SELECT failures FROM auth_throttle WHERE key = ?", (ip_key,)).fetchone()
+        self.assertEqual(ip_row["failures"], 3)
+        with mock.patch.dict(os.environ, {"TRUST_PROXY": "1"}):
+            self.assertEqual(
+                throttle.extract_client_ip(
+                    {"X-Forwarded-For": "198.51.100.1", "x-forwarded-for": "203.0.113.50, 203.0.113.99"},
+                    "10.0.0.1",
+                ),
+                "203.0.113.99",
+            )
+
+        # 5. update_user duplicate email -> 409 & mfa_challenges revoked on manager change
+        with self.assertRaises(ConflictError):
+            org.update_user(self.conn, bob["id"], email="ALICE@corp.example", actor_id=admin["id"])
+        mfa_tok = sessions.create_mfa_challenge(self.conn, bob["id"])
+        org.update_user(self.conn, bob["id"], manager_id=alice["id"], actor_id=admin["id"])
+        self.assertFalse(sessions.consume_mfa_challenge(self.conn, mfa_tok))
+
+        # 6. Single purged peer who endorsed twice CANNOT self-quorum into 3.0 + purge clears acct:mfa:* throttle
+        solo_peer = org.create_user(self.conn, "Solo Peer", username="solopeer", password="solo peer strong passphrase", mentor_listing_opt_in=True)
+        throttle.pre_verify_throttle(self.conn, ["acct:mfa:solopeer"])
+        cat = _simple_catalog()
+        ledger.grant_endorsement(self.conn, solo_peer["id"], "d1.s1", 4.0, admin["id"], cat)
+        # Two endorsements from the SAME peer (e.g. 2.0 then 3.0)
+        r1 = ledger.create_signoff_request(self.conn, bob["id"], "d1.s1", 2.0, solo_peer["id"], cat)
+        ledger.resolve_signoff_request(self.conn, r1["id"], solo_peer["id"], "approve", cat)
+        r2 = ledger.create_signoff_request(self.conn, bob["id"], "d1.s1", 3.0, solo_peer["id"], cat)
+        ledger.resolve_signoff_request(self.conn, r2["id"], solo_peer["id"], "approve", cat)
+        # Before purge: 1 distinct peer endorsed twice (2.0 & 3.0) -> still 1 peer, so achieved stays 0.0!
+        before_st = ledger.get_learner_standings(self.conn, bob["id"])["d1.s1"]
+        self.assertEqual(before_st["achieved_level"], 0.0)
+        self.assertEqual(before_st["pending_peer_endorsement"]["target_level"], 3.0)
+        # Archive & purge solo_peer -> MUST remain achieved 0.0 (NOT falsely promoted to 2.0/3.0!) and throttle cleared
+        org.archive_user(self.conn, solo_peer["id"], acting_admin_id=admin["id"])
+        org.purge_archived_user(self.conn, solo_peer["id"], actor_id=admin["id"])
+        after_st = ledger.get_learner_standings(self.conn, bob["id"])["d1.s1"]
+        self.assertEqual(after_st["achieved_level"], 0.0)
+        self.assertEqual(after_st["pending_peer_endorsement"]["target_level"], 3.0)
+        self.assertIsNone(self.conn.execute("SELECT 1 FROM auth_throttle WHERE key = 'acct:mfa:solopeer'").fetchone())
 
 
 if __name__ == "__main__":

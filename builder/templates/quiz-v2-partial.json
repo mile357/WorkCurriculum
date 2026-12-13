@@ -47,7 +47,7 @@
           "options": [
             {
               "id": "a",
-              "label": "The application container hostname",
+              "label": "The application container hostname and local process memory usage",
               "correct": false
             },
             {
@@ -57,7 +57,7 @@
             },
             {
               "id": "c",
-              "label": "The HTTP response body byte length",
+              "label": "The HTTP response body byte length and upstream TLS cipher suite",
               "correct": false
             },
             {

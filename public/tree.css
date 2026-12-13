@@ -1,5 +1,5 @@
 /*
- * LifeCurriculum — Interactive 3-Ring Skill Tree ("Modern Field Atlas")
+ * WorkCurriculum — Interactive N-Ring Skill Tree ("Modern Field Atlas")
  * Light Mode: Field Atlas / Cartographic Roadmap
  * Dark Mode:  Night Observatory / Star Chart
  */
@@ -522,7 +522,7 @@
   stroke-width: 2.5;
 }
 
-/* Day-1 Welcoming Highlight for Ring 1 Starter Roots (total_xp === 0) */
+/* Day-1 Welcoming Highlight for Ring 1 Starter Roots (zero endorsements) */
 .lc-node-welcome-halo {
   fill: none;
   stroke: var(--accent-text);

@@ -145,7 +145,7 @@ class TestApiIntegration(unittest.TestCase):
         m_ver = re.search(r'ASSET_VERSION\s*=\s*"(\d+)"', theme_engine_js)
         self.assertIsNotNone(m_ver)
         ver = m_ver.group(1)
-        self.assertEqual(ver, "45")
+        self.assertEqual(ver, "46")
         self.assertIn(f'/theme-boot.js?v={ver}', html)
         self.assertIn(f'/styles.css?v={ver}', html)
         self.assertIn(f'/tree.css?v={ver}', html)

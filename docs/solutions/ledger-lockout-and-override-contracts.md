@@ -1,5 +1,7 @@
 # Ledger Conditional Lockout, Override Clearing, and CSP/Locking Invariants
 
+> **Historical terminology note**: The append-only lockout, `override_data: null` clearing, CSP, cache-busting, and PBKDF2-outside-`DB_LOCK` invariants below remain active in WorkCurriculum; legacy mentions of XP, Character Levels, and Guide PINs have since been superseded by non-fungible Skill/Domain Badges (`lc_engine/ledger/`) and NIST SP 800-63B-4 passwords + OIDC (`lc_engine/identity/`).
+
 - **Area**: Data Model / Ledger / Persistence / Security & Caching
 - **Key Files**: `lc_engine/graph.py`, `lc_engine/ledger.py`, `lc_engine/packs.py`, `lc_engine/auth.py`, `server.py`, `public/print.js`, `public/theme-boot.js`, `public/theme-engine.js`, `public/index.html`
 
