@@ -54,13 +54,13 @@ def _check_one_url(url: str, timeout: float) -> Tuple[str, int, str]:
 
 def main(argv: List[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Verify external https:// resource URLs across LifeCurriculum packs."
+        description="Verify external https:// resource URLs across WorkCurriculum packs."
     )
     parser.add_argument(
         "--packs-dir",
         type=Path,
         default=None,
-        help="Optional packs directory (defaults to LC_PACKS_DIR or ./packs).",
+        help="Optional packs directory (defaults to WC_PACKS_LOCAL_DIR or ./packs).",
     )
     parser.add_argument(
         "--domain",

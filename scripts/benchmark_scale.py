@@ -94,14 +94,14 @@ def _sample_scale(skill_name: str, skill_type: str) -> Dict[str, Any]:
             ],
         },
         "3.0": {
-            "label": "Independent Mastery (Target)",
+            "label": "Proficient (Target)",
             "criteria": [
                 f"Applies {skill_name} reliably across real team systems without prompting.",
                 f"Reviews peer changes for {skill_name} accuracy and completeness.",
             ],
         },
         "4.0": {
-            "label": "Above & Beyond",
+            "label": "Advanced (Complete at least one)",
             "criteria": [
                 f"Designs reusable patterns for {skill_name} and coaches colleagues across teams.",
             ],

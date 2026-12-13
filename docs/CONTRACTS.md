@@ -159,7 +159,7 @@ packs/
 ```
 *(Filename for `<skill-id>.json` uses the skill slug, e.g., `kitchen-safety.json`, while the `id` inside is `<domain-id>.<slug>`, e.g., `safety-home-basics.kitchen-safety`.)*
 
-### 5.2 `pack.json`
+### 5.2 `pack.json` *(illustrated with the optional bundled starter pack)*
 ```json
 {
   "id": "life-ring-1",
@@ -671,11 +671,11 @@ export function createSkillTree(containerEl, callbacks)
 // callbacks: { onSelectSkill(skillId), onSelectDomain(domainId), onTakeQuiz(domainId), onToggleActive(skillId) }
 // returns controller: { update(state, opts), focusDomain(domainId), resetView(), destroy() }
 ```
-- Renders an interactive, responsive **RPG Skill Tree SVG** (pan/drag, wheel/pinch + `+/-` buttons, Fit-to-View button, Ring filter / Domain focus pills) using strictly CSS theme tokens (`var(--bg-canvas)`, `var(--bg-tile)`, `var(--accent)`, `var(--accent-fg)`, `var(--accent-text)`, `var(--text-primary)`, `var(--text-muted)`, `var(--border-color)`, `var(--success-color)`, `var(--warning-color)`, `var(--danger-color)`).
+- Renders an interactive, responsive **Radial Skill Tree SVG** (pan/drag, wheel/pinch + `+/-` buttons, Fit-to-View button, Ring filter / Domain focus pills) using strictly CSS theme tokens (`var(--bg-canvas)`, `var(--bg-tile)`, `var(--accent)`, `var(--accent-fg)`, `var(--accent-text)`, `var(--text-primary)`, `var(--text-muted)`, `var(--border-color)`, `var(--success-color)`, `var(--warning-color)`, `var(--danger-color)`).
 - **Frontier Horizon Progressive Map Disclosure (Default Mode)**:
   - Supports `"frontier"` (default for new users) and `"full"` view modes persisted in `localStorage` (`lc_tree_view_mode`) via an accessible `Frontier` / `Full Map` toggle pill (`>= 44px` height).
   - **Stable World Coordinates**: `computeConstellationLayout()` computes identical world positions in both modes so blooming a newly unlocked portal or toggling `Frontier ↔ Full Map` never jumps existing nodes.
-  - **`"frontier"` Mode Visibility**: Renders unlocked skills (including `mastered` and `locked_suspended`) + 1-hop next skills inside unlocked domains (muted dashed silhouettes), hiding locked nodes `2+` hops deep. Locked Ring 2 domains (and locked Ring 3 domains once at least one Ring 2 domain unlocks) render as **collapsed single-emblem Domain Portals** (icon + short name + 1-line unlock teaser from `unmet_requirements[0]`) without internal locked skill nodes; on Day 1 (0 Ring 2 domains unlocked), Ring 3 renders as a soft outer horizon ring (*"Adulthood Domains Ahead"*).
+  - **`"frontier"` Mode Visibility**: Renders unlocked skills (including `mastered` and `locked_suspended`) + 1-hop next skills inside unlocked domains (muted dashed silhouettes), hiding locked nodes `2+` hops deep. Locked Ring 2 domains (and locked Ring 3 domains once at least one Ring 2 domain unlocks) render as **collapsed single-emblem Domain Portals** (icon + short name + 1-line unlock teaser from `unmet_requirements[0]`) without internal locked skill nodes; on Day 1 (0 Ring 2 domains unlocked), Ring 3 renders as a soft outer horizon ring using the tree's configured `ring_horizon_label` (e.g., *"Outer Ring Domains Ahead"*).
   - **HUD & Roots Progress Crest**: In `"frontier"` mode, the domain quick-jump bar displays unlocked domains only (no padlock wall); when `state.ring_breadth["1"]` is present, renders a compact **Roots Progress Crest** pill (`Roots X/5` → accent-glowing `Roots Ready 5/5` when `roots_ready_2` is true).
 - Distinct, immediately readable visual states:
   - **Locked**: subtle muted node + dashed prereq edges.

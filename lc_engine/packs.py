@@ -56,8 +56,8 @@ PACKS_DIR = next(
 _REQUIRED_SCALE_KEYS = ("2.0", "3.0", "4.0")
 _DEFAULT_SCALE_LABELS = {
     "2.0": "Foundational Knowledge",
-    "3.0": "Independent Mastery (Target)",
-    "4.0": "Above & Beyond",
+    "3.0": "Proficient (Target)",
+    "4.0": "Advanced (Complete at least one)",
 }
 
 
