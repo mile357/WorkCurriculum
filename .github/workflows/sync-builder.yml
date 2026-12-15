@@ -1,0 +1,86 @@
+name: Sync WorkCurriculumBuilder
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "builder/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sync-workcurriculum-builder
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    name: Test & Mirror builder/ to WorkCurriculumBuilder
+    runs-on: ubuntu-latest
+    env:
+      TARGET_REPO: git@github.com:mile357/WorkCurriculumBuilder.git
+      TARGET_BRANCH: main
+    steps:
+      - name: Checkout WorkCurriculum
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run standalone builder tests
+        run: python3 -m unittest discover -s builder/tests -v
+
+      - name: Mirror builder/ to WorkCurriculumBuilder
+        env:
+          BUILDER_SYNC_SSH_KEY: ${{ secrets.BUILDER_SYNC_SSH_KEY }}
+          SOURCE_SHA: ${{ github.sha }}
+          ACTOR_NAME: ${{ github.actor }}
+        run: |
+          set -euo pipefail
+
+          if [ -z "${BUILDER_SYNC_SSH_KEY}" ]; then
+            echo "::error::Missing BUILDER_SYNC_SSH_KEY secret. Add an SSH deploy key with write access to mile357/WorkCurriculumBuilder and store its private key in this repo's Actions secrets."
+            exit 1
+          fi
+
+          WORK_DIR="$(mktemp -d)"
+          trap 'rm -rf "$WORK_DIR"' EXIT
+
+          SSH_DIR="$WORK_DIR/ssh"
+          mkdir -p "$SSH_DIR"
+          chmod 700 "$SSH_DIR"
+
+          KEY_FILE="$SSH_DIR/id_ed25519"
+          printf '%s\n' "$BUILDER_SYNC_SSH_KEY" | tr -d '\r' > "$KEY_FILE"
+          chmod 600 "$KEY_FILE"
+
+          ssh-keyscan -t ed25519,rsa github.com > "$SSH_DIR/known_hosts" 2>/dev/null
+          export GIT_SSH_COMMAND="ssh -i $KEY_FILE -o UserKnownHostsFile=$SSH_DIR/known_hosts -o StrictHostKeyChecking=yes"
+
+          DEST_DIR="$WORK_DIR/WorkCurriculumBuilder"
+          git clone --depth 1 --branch "$TARGET_BRANCH" "$TARGET_REPO" "$DEST_DIR"
+
+          rsync -a --delete \
+            --exclude='.git' \
+            --exclude='__pycache__' \
+            --exclude='*.pyc' \
+            builder/ "$DEST_DIR/"
+
+          cd "$DEST_DIR"
+          if [ -z "$(git status --porcelain)" ]; then
+            echo "WorkCurriculumBuilder is already in sync with builder/."
+            exit 0
+          fi
+
+          SHORT_SHA="${SOURCE_SHA:0:7}"
+          git config user.name "${ACTOR_NAME:-WorkCurriculum Sync Bot}"
+          git config user.email "${ACTOR_NAME:-workcurriculum-bot}@users.noreply.github.com"
+
+          git add -A
+          git commit -m "Sync builder kit from WorkCurriculum@${SHORT_SHA}"
+          git push origin "$TARGET_BRANCH"
+          echo "Mirrored builder/ (${SHORT_SHA}) to mile357/WorkCurriculumBuilder@${TARGET_BRANCH}."
