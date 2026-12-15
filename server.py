@@ -35,6 +35,7 @@ from lc_engine.db_packs import (
     catalog_for,
     clone_skill_to_individual_pack,
     create_assignment,
+    create_assignments_batch,
     create_db_pack,
     delete_db_pack,
     get_db_pack,
@@ -1519,8 +1520,21 @@ class WorkCurriculumHandler(BaseHTTPRequestHandler):
         scope = ctx.q("scope") or "subtree"
         q = ctx.q("q") or ""
         skill_id = ctx.q("skill_id")
+        limit = _parse_optional_int(ctx.q("limit"), "limit") or 25
+        managers_only = str(ctx.q("managers_only") or "").strip().lower() in ("1", "true", "yes")
+        assignable_only = str(ctx.q("assignable_only") or "").strip().lower() in ("1", "true", "yes")
         cat = self._catalog_for(ctx, user["id"]) if scope.strip().lower() == "mentors" else None
-        people = search_people(ctx.conn, user, query=q, scope=scope, skill_id=skill_id, catalog=cat)
+        people = search_people(
+            ctx.conn,
+            user,
+            query=q,
+            scope=scope,
+            skill_id=skill_id,
+            catalog=cat,
+            limit=limit,
+            managers_only=managers_only,
+            assignable_only=assignable_only,
+        )
         self._send_json(200, {"people": people})
 
     def h_celebrations_ack(self, ctx: RequestContext) -> None:
@@ -2186,13 +2200,29 @@ class WorkCurriculumHandler(BaseHTTPRequestHandler):
     def h_assignments_list(self, ctx: RequestContext) -> None:
         user = ctx.user
         assert user is not None
-        items = list_assignments(ctx.conn, user, pack_id=ctx.q("pack_id"))
+        include_revoked = str(ctx.q("include_revoked") or "").strip().lower() in ("1", "true", "yes")
+        items = list_assignments(
+            ctx.conn,
+            user,
+            pack_id=ctx.q("pack_id"),
+            include_revoked=include_revoked,
+        )
         self._send_json(200, {"assignments": items})
 
     def h_assignments_create(self, ctx: RequestContext) -> None:
         user = ctx.user
         assert user is not None
         body = self._read_json_body()
+        if "target_user_ids" in body and body.get("target_user_ids") is not None:
+            created_list = create_assignments_batch(
+                ctx.conn,
+                user,
+                pack_id=body.get("pack_id", ""),
+                target_type=body.get("target_type", ""),
+                target_user_ids=body.get("target_user_ids"),
+            )
+            self._send_json(201, {"assignments": created_list})
+            return
         created = create_assignment(
             ctx.conn,
             user,
@@ -2200,7 +2230,7 @@ class WorkCurriculumHandler(BaseHTTPRequestHandler):
             target_type=body.get("target_type", ""),
             target_user_id=body.get("target_user_id"),
         )
-        self._send_json(201, {"assignment": created})
+        self._send_json(201, {"assignment": created, "assignments": [created]})
 
     def h_assignments_revoke(self, ctx: RequestContext) -> None:
         user = ctx.user

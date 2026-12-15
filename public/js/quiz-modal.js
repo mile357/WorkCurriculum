@@ -2,7 +2,7 @@
  * WorkCurriculum — Domain Knowledge Check & Results Modal
  */
 
-import { apiFetch } from "./api.js?v=46";
+import { apiFetch } from "./api.js?v=47";
 import {
   QUIZ_LEVELS,
   clampQuizLevel,
@@ -10,9 +10,9 @@ import {
   getQuestionOptionKey,
   scoreSkillCheck,
   shuffleQuestionOptions,
-} from "./constants.js?v=46";
-import { renderHomeView } from "./home-view.js?v=46";
-import { openSkillModal } from "./modals.js?v=46";
+} from "./constants.js?v=47";
+import { renderHomeView } from "./home-view.js?v=47";
+import { openSkillModal } from "./modals.js?v=47";
 import {
   appHooks,
   appState,
@@ -20,14 +20,14 @@ import {
   getSkillById,
   isViewingOtherLearner,
   isViewingOwnLearnerState,
-} from "./state.js?v=46";
+} from "./state.js?v=47";
 import {
   clear,
   closeModal,
   el,
   openModal,
   showToast,
-} from "./ui-kit.js?v=46";
+} from "./ui-kit.js?v=47";
 
 export function getShineTierLabel(level) {
   const lvl = clampQuizLevel(level);

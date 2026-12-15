@@ -64,31 +64,31 @@ Paste a short kickoff prompt pointing the agent at [`AGENT_PROMPT.md`](AGENT_PRO
 >
 > *"Read `AGENT_PROMPT.md` and inspect `schemas/`, `templates/`, and `examples/incident-response-starter/`. Using the attached growth goals and task list, build an individual WorkCurriculum pack for user ID `42` under `ind-u42-<slug>/` (all pack, domain, and skill IDs prefixed with `ind-u42-`, with `"peer_mentorable": false` on every skill). Run `python3 validate.py ind-u42-<slug> --strict` until it passes with 0 errors, then run `python3 export_bundle.py ind-u42-<slug> --scope individual --owner-user-id 42 --strict -o ind-u42-<slug>-bundle.json`."*
 
-### 4. Review & Iterate in Plain English
+### 4. Run the 4-Lens Review Panel & 5-Persona Fresh Eyes Simulation
 
-Treat the first generated tree as a draft and refine it in plain English until it mirrors how your team actually works — for example:
+After `validate.py --strict` passes with **0 errors**, generate a secret-free review dossier and stress-test the curriculum before importing it:
 
-- *"Split skill X into two smaller skills — someone could be 3.0 on the first half and 0.0 on the second."*
-- *"Add two more swappable `work_context[]` examples to the deployment `work_activity` skill."*
-- *"Lower the Ring 2 unlock prerequisites to `2.0` so new hires can start supervised work earlier."*
-- *"Turn this 6-month criterion into a bounded 1–2 week operational vehicle we can actually sign off cleanly."*
+```bash
+python3 persona_sim_brief.py --pack <pack-id>
+```
 
-After each tweak, the agent re-runs `validate.py --strict` and regenerates `<pack-id>-bundle.json`.
+- Score the pack against the **4-Lens Curriculum Design Review Panel** ([`review/04-review-rubric.md`](review/04-review-rubric.md)) across Marzano Rigor, Gordon L.E.T., Adult Learning / EPAs, and BJ Fogg Behavior Design.
+- Run the **5-Persona Fresh Eyes Simulation** ([`review/persona-simulation.md`](review/persona-simulation.md)) to catch multidimensional skills, unlock bottlenecks, weak quiz distractors, or Day-1 onboarding friction.
+
+Refine in plain English until every P1 finding is resolved, then re-run `validate.py --strict` and regenerate `<pack-id>-bundle.json`.
 
 *(Run the commands below from inside `builder/` in a `WorkCurriculum` checkout, or from the root of your standalone `WorkCurriculumBuilder` repository.)*
 
-### 5. Import Into WorkCurriculum
+### 5. Import & Assign Inside WorkCurriculum
 
-1. **Via the WorkCurriculum UI**:
-   - **Shared org/team packs (`shared_db`)**: Sign in as an **Org Admin** or **`can_author_curricula`** author, open **Team → Curriculum & Sync → Encrypted DB Packs & Bundle Import**, and upload `<pack-id>-bundle.json`.
-   - **Individual private tracks (`individual`)**: Any **Line Manager** (even without `can_author_curricula`) can click **Import private track** directly on a direct report's card in **Team → My team** — the owner is bound automatically without looking up a numeric user ID.
+1. **Upload the bundle**:
+   - **Reusable DB packs (recommended)**: Sign in as an **Org Admin** or **`can_author_curricula`** author, open **Team → Curriculum & Sync → Encrypted DB Packs & Bundle Import**, and upload `<pack-id>-bundle.json`.
+   - **Private individual tracks (`individual`)**: Any **Line Manager** (even without `can_author_curricula`) can click **Import private track** directly on a direct report's card in **Team → My team** — the owner is bound automatically without looking up a numeric user ID.
 2. Click **Validate & Preview** to inspect the domains, skills, quizzes, and revision number with zero database writes.
-3. For a `shared_db` pack, leave **Assign to entire organization on import** checked, or uncheck it and click **Assignments** on the imported DB pack card to assign it to a specific team subtree or person.
-4. Click **Import Pack** — your new encrypted track is live immediately.
+3. Click **Import Pack** — reusable packs are saved **unassigned by default (`0` active assignments)** so nothing is accidentally exposed org-wide.
+4. Click **Manage assignments →** right on the confirmation banner (or **Assignments** on the pack card anytime later) to assign the pack to **specific person(s)**, **manager subtree(s)**, or the **entire organization** using the searchable multi-select picker.
 
-*(Optional pre-rollout quality check: run `python3 ../scripts/persona_sim_brief.py --bundle <pack-id>-bundle.json` from a `WorkCurriculum` checkout to generate a 5-persona simulation brief before onboarding real teammates.)*
-
-*(Updating an existing pack later? Edit your pack in Git, bump `"version"` in `pack.json`, re-export `<pack-id>-bundle.json`, and re-upload — WorkCurriculum increments the pack revision cleanly while preserving everyone's endorsement history.)*
+*(Updating an existing pack later? Edit your pack in Git, bump `"version"` in `pack.json`, re-export `<pack-id>-bundle.json`, and re-upload — WorkCurriculum increments the pack revision cleanly while preserving all assignments and endorsement history.)*
 
 *(Advanced alternatives: automate imports via `POST /api/curricula/import` over HTTP, or copy the raw `<pack-id>/` folder into WorkCurriculum's `packs/` / `WC_PACKS_LOCAL_DIR` directory for filesystem-backed shared packs.)*
 
@@ -118,6 +118,10 @@ WorkCurriculumBuilder/
 ├── AGENT_PROMPT.md                    # Complete 4-lens authoring instructions for your AI agent
 ├── validate.py                        # Standalone CLI validator, DAG checker & Method I linter
 ├── export_bundle.py                   # Packages a pack folder into a single JSON import bundle
+├── persona_sim_brief.py               # Generates a secret-free Markdown dossier for 5-persona review
+├── review/                            # Human-centered curriculum quality gates
+│   ├── 04-review-rubric.md            # 4-lens Curriculum Design Review Panel scorecard
+│   └── persona-simulation.md          # 5-persona Fresh Eyes simulation playbook
 ├── schemas/                           # JSON Schema (Draft 2020-12) definitions
 │   ├── pack.schema.json
 │   ├── domain.schema.json
@@ -167,6 +171,9 @@ Your agent runs these automatically, or you can wire them into CI / GitHub Actio
 ```bash
 # Validate and lint a pack (add --json for CI, or --internal-hosts wiki.corp.local,*.internal.corp)
 python3 validate.py examples/incident-response-starter --strict
+
+# Generate the secret-free review dossier for the 4-lens review panel & 5-persona simulation
+python3 persona_sim_brief.py --pack examples/incident-response-starter
 
 # Export a shared org/team bundle
 python3 export_bundle.py examples/incident-response-starter \

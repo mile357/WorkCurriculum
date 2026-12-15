@@ -13,7 +13,7 @@ import {
   getDomainBadgePaths,
   getSkillBadgePaths,
   resolveIconNamePaths,
-} from "./badges.js?v=46";
+} from "./badges.js?v=47";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 const VIEW_MODE_STORAGE_KEY = "lc_tree_view_mode";

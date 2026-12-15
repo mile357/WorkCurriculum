@@ -8,9 +8,10 @@ import {
   fetchCurriculumAssignments,
   importCurriculumBundle,
   revokeCurriculumAssignment,
-} from "../api.js?v=46";
-import { EXPERIENCE_LEVEL_LABELS, formatDate } from "../constants.js?v=46";
-import { appState, isSuperAdmin } from "../state.js?v=46";
+  searchPeople,
+} from "../api.js?v=47";
+import { EXPERIENCE_LEVEL_LABELS, formatDate } from "../constants.js?v=47";
+import { appState, isSuperAdmin } from "../state.js?v=47";
 import {
   buildPrivateTrackChip,
   clear,
@@ -18,7 +19,7 @@ import {
   el,
   openDialogModal,
   showToast,
-} from "../ui-kit.js?v=46";
+} from "../ui-kit.js?v=47";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
@@ -2007,91 +2008,16 @@ function formatBundlePreviewLines(res) {
 
 export function openBundleImportDialog({ dbPacks = [], initialPack = null, lockedOwner = null, onImported } = {}) {
   const existingById = new Map((dbPacks || []).map((p) => [String(p.id || ""), p]));
-  const canAuthorIndividual = Boolean(
-    lockedOwner || (appState.user && (isSuperAdmin(appState.user) || appState.user.has_reports))
+  const isLockedIndividual = Boolean(lockedOwner);
+  const isUpdatingIndividual = Boolean(
+    !isLockedIndividual && initialPack && (initialPack.scope === "individual" || initialPack.is_individual)
   );
-
-  const scopeOptions = lockedOwner
-    ? [el("option", { value: "individual", text: `Individual private track (${lockedOwner.name})` })]
-    : [
-        el("option", { value: "shared_db", text: "Shared org pack (encrypted DB)" }),
-        ...(canAuthorIndividual
-          ? [el("option", { value: "individual", text: "Individual private track (single member)" })]
-          : []),
-      ];
-
-  const scopeSelect = el(
-    "select",
-    {
-      class: "metro-select",
-      disabled: Boolean(lockedOwner),
-      value: lockedOwner ? "individual" : (initialPack && initialPack.scope) || "shared_db",
-    },
-    scopeOptions
-  );
-  if (lockedOwner) scopeSelect.value = "individual";
-
-  const ownerInput = el("input", {
-    type: "hidden",
-    value:
-      lockedOwner
-        ? String(lockedOwner.id)
-        : initialPack && initialPack.owner_user_id != null
-          ? String(initialPack.owner_user_id)
-          : "",
-  });
-  const ownerSelect = el("select", { class: "metro-select", "aria-label": "Select track owner" }, [
-    el("option", {
-      value: ownerInput.value || "",
-      text: lockedOwner
-        ? `${lockedOwner.name} (#${lockedOwner.id})`
-        : ownerInput.value
-          ? `Member #${ownerInput.value}`
-          : "Loading team members…",
-    }),
-  ]);
-  ownerSelect.addEventListener("change", () => {
-    ownerInput.value = ownerSelect.value;
-  });
-  if (lockedOwner) {
-    ownerSelect.disabled = true;
-  } else if (canAuthorIndividual) {
-    apiFetch("/api/people/search?scope=subtree&q=")
-      .then((res) => {
-        const people = Array.isArray(res && res.people) ? res.people : [];
-        const currentVal = ownerInput.value;
-        clear(ownerSelect);
-        ownerSelect.appendChild(el("option", { value: "", text: "Choose a team member…" }));
-        people.forEach((p) => {
-          const opt = el("option", {
-            value: String(p.id),
-            text: `${p.display_name || p.name || `Member #${p.id}`}${p.job_title ? ` — ${p.job_title}` : ""}`,
-          });
-          if (currentVal && String(p.id) === String(currentVal)) opt.selected = true;
-          ownerSelect.appendChild(opt);
-        });
-      })
-      .catch(() => {
-        // Fallback if search fails
-      });
-  }
-  const ownerFieldGroup = el("div", { class: "field-group" }, [
-    el("label", { class: "field-label", text: "Track Owner" }),
-    ownerSelect,
-    ownerInput,
-  ]);
-
-  const assignOrgCheckbox = el("input", {
-    type: "checkbox",
-    checked: !lockedOwner,
-  });
-  assignOrgCheckbox.checked = !lockedOwner;
-  const assignOrgFieldGroup = el("div", { class: "field-group" }, [
-    el("label", { class: "checkbox-row" }, [
-      assignOrgCheckbox,
-      el("span", { text: "Assign to entire organization on import (or manage team/user assignments after)" }),
-    ]),
-  ]);
+  const effectiveScope = isLockedIndividual || isUpdatingIndividual ? "individual" : "shared_db";
+  const effectiveOwnerId = isLockedIndividual
+    ? Number(lockedOwner.id)
+    : isUpdatingIndividual && initialPack && initialPack.owner_user_id != null
+      ? Number(initialPack.owner_user_id)
+      : null;
 
   const revisionInput = el("input", {
     type: "hidden",
@@ -2118,28 +2044,19 @@ export function openBundleImportDialog({ dbPacks = [], initialPack = null, locke
 
   const previewWrap = el("div", { class: "slot-body", style: { padding: "8px 0 0" } });
 
-  const syncScopeFields = () => {
-    const isIndiv = scopeSelect.value === "individual";
-    ownerFieldGroup.hidden = !isIndiv;
-    assignOrgFieldGroup.hidden = isIndiv;
-    assignOrgCheckbox.disabled = isIndiv;
-  };
-  syncScopeFields();
-
   openDialogModal({
-    eyebrow: "Encrypted Database Storage",
+    eyebrow: isLockedIndividual ? "Private Individual Track" : "Encrypted Database Storage",
     title: initialPack
       ? `Update DB Pack: ${initialPack.name || initialPack.id}`
-      : "Import Curriculum Bundle",
+      : isLockedIndividual
+        ? `Import Private Track — ${lockedOwner.name}`
+        : "Import Curriculum Bundle",
     renderBody: (body, close) => {
       let validatedSignature = null;
       let validatedBundle = null;
-      let scopeTouched = Boolean(initialPack);
-      let ownerTouched = Boolean(initialPack && initialPack.owner_user_id != null);
-      let assignOrgTouched = false;
 
       const computeSignature = () =>
-        `${scopeSelect.value}|${ownerInput.value.trim()}|${revisionInput.value.trim()}|${jsonTextarea.value}`;
+        `${effectiveScope}|${effectiveOwnerId ?? ""}|${revisionInput.value.trim()}|${jsonTextarea.value}`;
 
       const importBtn = el("button", {
         type: "button",
@@ -2154,24 +2071,8 @@ export function openBundleImportDialog({ dbPacks = [], initialPack = null, locke
         }
       };
 
-      const applyEnvelopeHints = (normalized, { force = false } = {}) => {
+      const applyEnvelopeHints = (normalized) => {
         if (!normalized) return;
-        if (normalized.scope && (force || !scopeTouched)) {
-          scopeSelect.value = normalized.scope;
-          syncScopeFields();
-        }
-        if (
-          normalized.owner_user_id != null &&
-          (force || !ownerTouched || !ownerInput.value.trim())
-        ) {
-          ownerInput.value = String(normalized.owner_user_id);
-        }
-        if (
-          (normalized.assign_to === "org" || normalized.assign_to === "none") &&
-          (force || !assignOrgTouched)
-        ) {
-          assignOrgCheckbox.checked = normalized.assign_to === "org";
-        }
         if (normalized.expected_revision != null && !revisionInput.value.trim()) {
           revisionInput.value = String(normalized.expected_revision);
         }
@@ -2182,21 +2083,11 @@ export function openBundleImportDialog({ dbPacks = [], initialPack = null, locke
         const match = pid ? existingById.get(String(pid)) : null;
         if (match && match.revision != null && !revisionInput.value.trim()) {
           revisionInput.value = String(match.revision);
+          revisionStatusBadge.textContent = `Updating from Rev ${match.revision}`;
+          revisionStatusBadge.hidden = false;
         }
       };
 
-      scopeSelect.addEventListener("change", () => {
-        scopeTouched = true;
-        syncScopeFields();
-        invalidatePreview();
-      });
-      ownerInput.addEventListener("input", () => {
-        ownerTouched = true;
-        invalidatePreview();
-      });
-      assignOrgCheckbox.addEventListener("change", () => {
-        assignOrgTouched = true;
-      });
       revisionInput.addEventListener("input", invalidatePreview);
       jsonTextarea.addEventListener("input", () => {
         const raw = jsonTextarea.value.trim();
@@ -2205,7 +2096,7 @@ export function openBundleImportDialog({ dbPacks = [], initialPack = null, locke
             const parsed = JSON.parse(raw);
             const normalized = normalizeImportedBundle(parsed);
             if (normalized.isEnvelope) {
-              applyEnvelopeHints(normalized, { force: false });
+              applyEnvelopeHints(normalized);
             }
           } catch {
             // Leave JSON parse validation for Validate & Preview
@@ -2224,11 +2115,10 @@ export function openBundleImportDialog({ dbPacks = [], initialPack = null, locke
           validatedBundle = null;
           importBtn.disabled = true;
           clear(previewWrap);
-          // Apply envelope hints (scope, owner, assign_to, expected_revision) & match existing DB pack
           try {
             const parsed = JSON.parse(text);
             const normalized = normalizeImportedBundle(parsed);
-            applyEnvelopeHints(normalized, { force: !initialPack });
+            applyEnvelopeHints(normalized);
           } catch {
             // Leave JSON parse validation for Validate & Preview
           }
@@ -2351,22 +2241,9 @@ export function openBundleImportDialog({ dbPacks = [], initialPack = null, locke
         }
 
         const normalized = normalizeImportedBundle(parsed);
-        applyEnvelopeHints(normalized, { force: false });
+        applyEnvelopeHints(normalized);
 
-        const scope = scopeSelect.value;
-        const ownerRaw = ownerInput.value.trim();
-        if (scope === "individual" && !ownerRaw) {
-          showToast("Provide an Owner User ID for an individual private track.", "error");
-          return;
-        }
-
-        const assignTo =
-          scope === "shared_db"
-            ? assignOrgCheckbox.checked
-              ? "org"
-              : "none"
-            : "owner";
-
+        const assignTo = effectiveScope === "individual" ? "owner" : "none";
         const revRaw = revisionInput.value.trim();
         validateBtn.disabled = true;
         validateBtn.textContent = "Validating…";
@@ -2374,8 +2251,8 @@ export function openBundleImportDialog({ dbPacks = [], initialPack = null, locke
         try {
           const res = await importCurriculumBundle({
             bundle: normalized.bundle,
-            scope,
-            ownerUserId: scope === "individual" ? Number(ownerRaw) : null,
+            scope: effectiveScope,
+            ownerUserId: effectiveOwnerId,
             assignTo,
             commit: false,
             expectedRevision: revRaw !== "" ? Number(revRaw) : null,
@@ -2411,22 +2288,15 @@ export function openBundleImportDialog({ dbPacks = [], initialPack = null, locke
           showToast("Run Validate & Preview on the current bundle first.", "error");
           return;
         }
-        const scope = scopeSelect.value;
-        const ownerRaw = ownerInput.value.trim();
         const revRaw = revisionInput.value.trim();
-        const assignTo =
-          scope === "shared_db"
-            ? assignOrgCheckbox.checked
-              ? "org"
-              : "none"
-            : "owner";
+        const assignTo = effectiveScope === "individual" ? "owner" : "none";
         importBtn.disabled = true;
         importBtn.textContent = "Importing…";
         try {
           const res = await importCurriculumBundle({
             bundle: validatedBundle,
-            scope,
-            ownerUserId: scope === "individual" ? Number(ownerRaw) : null,
+            scope: effectiveScope,
+            ownerUserId: effectiveOwnerId,
             assignTo,
             commit: true,
             expectedRevision: revRaw !== "" ? Number(revRaw) : null,
@@ -2434,16 +2304,53 @@ export function openBundleImportDialog({ dbPacks = [], initialPack = null, locke
           if (res && res.committed === false) {
             renderPreviewResult(res);
             showToast("Bundle could not be committed; review validation errors.", "error");
+            importBtn.textContent = "Import Pack";
             return;
           }
           const packLabel =
             (res && res.pack && (res.pack.name || res.pack.id)) ||
             (validatedBundle && validatedBundle.pack && validatedBundle.pack.id) ||
             "pack";
-          const revSuffix = res && res.revision != null ? ` (rev ${res.revision})` : "";
+          const revSuffix = res && res.revision != null ? ` (Rev ${res.revision})` : "";
           showToast(`Imported "${packLabel}"${revSuffix}.`);
-          close();
           if (typeof onImported === "function") await onImported();
+
+          if (effectiveScope === "shared_db" && res && res.pack) {
+            const wasCreate = res.preview && res.preview.action === "create";
+            clear(body);
+            body.appendChild(
+              el("div", { class: "callout-banner info" }, [
+                el("strong", { text: `Imported "${packLabel}"${revSuffix}` }),
+                el("div", {
+                  class: "muted-copy",
+                  text: wasCreate
+                    ? "Saved to encrypted database storage with 0 active assignments. Choose who should receive this pack now, or manage assignments anytime from Encrypted DB Packs."
+                    : "Pack updated cleanly. Existing assignments were preserved.",
+                }),
+              ])
+            );
+            body.appendChild(
+              el("div", { class: "card-actions-row", style: { marginTop: "12px" } }, [
+                el("button", {
+                  type: "button",
+                  class: "metro-btn accent",
+                  text: "Manage assignments →",
+                  onClick: () => {
+                    close();
+                    openDbPackAssignmentsDialog(res.pack, onImported);
+                  },
+                }),
+                el("button", {
+                  type: "button",
+                  class: "metro-btn subtle",
+                  text: "Done",
+                  onClick: close,
+                }),
+              ])
+            );
+            return;
+          }
+          close();
         } catch (err) {
           renderPreviewResult(null, err);
           showToast(
@@ -2457,19 +2364,38 @@ export function openBundleImportDialog({ dbPacks = [], initialPack = null, locke
         }
       });
 
-      body.appendChild(
-        el("div", { class: "form-grid" }, [
-          el("div", { class: "field-group" }, [
-            el("label", { class: "field-label", text: "Pack Scope" }),
-            scopeSelect,
-          ]),
-          ownerFieldGroup,
-          revisionInput,
-        ])
-      );
-      body.appendChild(revisionStatusBadge);
+      if (isLockedIndividual) {
+        body.appendChild(
+          el("div", { class: "callout-banner info" }, [
+            el("strong", { text: `Track owner: ${lockedOwner.name} (#${lockedOwner.id})` }),
+            el("div", {
+              class: "muted-copy",
+              text: `Private individual tracks use pack IDs prefixed with ind-u${lockedOwner.id}- and are automatically assigned only to ${lockedOwner.name}.`,
+            }),
+          ])
+        );
+      } else if (isUpdatingIndividual) {
+        body.appendChild(
+          el("div", { class: "callout-banner info" }, [
+            el("strong", {
+              text: `Updating private track${initialPack && initialPack.owner_name ? ` (${initialPack.owner_name})` : ""}`,
+            }),
+            el("div", { class: "muted-copy", text: "Existing owner assignment is preserved." }),
+          ])
+        );
+      } else {
+        body.appendChild(
+          el("p", {
+            class: "muted-copy",
+            text: initialPack
+              ? "Validate and import an updated bundle revision. Existing assignments are preserved."
+              : "Step 1 of 2: Validate and store this pack unassigned in encrypted database storage. Assign it to specific people, manager subtrees, or the entire organization after import.",
+          })
+        );
+      }
 
-      body.appendChild(assignOrgFieldGroup);
+      body.appendChild(revisionInput);
+      body.appendChild(revisionStatusBadge);
 
       body.appendChild(
         el("div", { class: "field-group" }, [
@@ -2504,116 +2430,468 @@ export function openBundleImportDialog({ dbPacks = [], initialPack = null, locke
 }
 
 function openDbPackAssignmentsDialog(pack, onChanged) {
+  const canAssignOrg = Boolean(
+    appState.user && (isSuperAdmin(appState.user) || appState.user.can_author_curricula)
+  );
   const canTargetPeople = Boolean(
     appState.user && (isSuperAdmin(appState.user) || appState.user.has_reports)
   );
+
   openDialogModal({
-    eyebrow: `Shared DB Pack · ${pack.id}`,
+    eyebrow: `DB Pack · ${pack.id}`,
     title: `Assignments — ${pack.name || pack.id}`,
     renderBody: (body) => {
       const listWrap = el("div", { class: "slot-body", style: { padding: "0" } });
       const errEl = el("p", { class: "form-error", role: "alert", hidden: true });
-      const targetTypeOpts = [
-        el("option", { value: "org", text: "Entire organization" }),
-        ...(canTargetPeople
-          ? [
-              el("option", { value: "subtree", text: "Manager subtree (team)" }),
-              el("option", { value: "user", text: "Specific person" }),
-            ]
-          : []),
-      ];
-      const targetTypeSelect = el("select", { class: "metro-select" }, targetTypeOpts);
-      const personSelect = el("select", { class: "metro-select", "aria-label": "Target person" }, [
-        el("option", { value: "", text: "Choose a person…" }),
-      ]);
-      const personField = el("div", { class: "field-group", hidden: true }, [
-        el("label", { class: "field-label", text: "Target person / team lead" }),
-        personSelect,
-      ]);
 
-      const syncTarget = () => {
-        personField.hidden = targetTypeSelect.value === "org";
-      };
-      targetTypeSelect.addEventListener("change", syncTarget);
-      syncTarget();
-
+      const targetTypeOpts = [];
       if (canTargetPeople) {
-        apiFetch("/api/people/search?scope=subtree&q=")
-          .then((res) => {
-            const people = Array.isArray(res && res.people) ? res.people : [];
-            clear(personSelect);
-            personSelect.appendChild(el("option", { value: "", text: "Choose a person…" }));
-            people.forEach((p) => {
-              personSelect.appendChild(
-                el("option", {
-                  value: String(p.id),
-                  text: `${p.display_name || p.name || `Member #${p.id}`}${p.job_title ? ` — ${p.job_title}` : ""}`,
-                })
-              );
-            });
-          })
-          .catch(() => {});
+        targetTypeOpts.push(
+          el("option", { value: "user", text: "Specific person(s)" }),
+          el("option", { value: "subtree", text: "Manager subtree(s)" })
+        );
       }
+      if (canAssignOrg) {
+        targetTypeOpts.push(el("option", { value: "org", text: "Entire organization" }));
+      }
+      if (targetTypeOpts.length === 0) {
+        targetTypeOpts.push(el("option", { value: "org", text: "Entire organization" }));
+      }
+
+      const targetTypeSelect = el("select", { class: "metro-select", "aria-label": "Assign to" }, targetTypeOpts);
+
+      // Assignment state tracked live so the picker avoids duplicates
+      let assignedOrg = false;
+      let assignedUserIds = new Set();
+      let assignedSubtreeIds = new Set();
+
+      // Multi-select picker state
+      const selectedMap = new Map(); // id -> person object
+      let loadedCandidates = [];
+      let visibleCandidates = [];
+      let highlightedIdx = -1;
+      let searchDebounceTimer = null;
+      let searchRequestSeq = 0;
+      let isSearching = false;
+
+      const searchInput = el("input", {
+        type: "search",
+        class: "metro-input",
+        placeholder: "Filter by name, title, email, or manager…",
+        "aria-label": "Search people to assign",
+        autocomplete: "off",
+      });
+      const chipsWrap = el("div", { class: "picker-chips-row", hidden: true });
+      const pickerStatusEl = el("div", { class: "muted-copy picker-status" });
+      const listboxEl = el("div", {
+        class: "picker-listbox",
+        role: "listbox",
+        "aria-multiselectable": "true",
+        tabindex: "0",
+      });
+
+      const pickerWrap = el("div", { class: "field-group", hidden: true }, [
+        el("label", { class: "field-label", text: "Search & select targets" }),
+        searchInput,
+        chipsWrap,
+        pickerStatusEl,
+        listboxEl,
+      ]);
+
+      const orgHintEl = el("p", { class: "muted-copy", hidden: true });
+
+      const addBtn = el("button", {
+        type: "button",
+        class: "metro-btn accent sm",
+        text: "Assign",
+      });
+
+      const getAssignedSetForMode = () =>
+        targetTypeSelect.value === "subtree" ? assignedSubtreeIds : assignedUserIds;
+
+      const updateSubmitButton = () => {
+        const mode = targetTypeSelect.value;
+        if (mode === "org") {
+          orgHintEl.hidden = false;
+          if (assignedOrg) {
+            orgHintEl.textContent = "This pack is already assigned to the entire organization.";
+            addBtn.textContent = "Already assigned to organization";
+            addBtn.disabled = true;
+          } else {
+            orgHintEl.textContent = "Makes this pack visible to every active member in the organization.";
+            addBtn.textContent = "Assign to entire organization";
+            addBtn.disabled = false;
+          }
+          return;
+        }
+        orgHintEl.hidden = true;
+        const count = selectedMap.size;
+        if (mode === "subtree") {
+          addBtn.textContent =
+            count === 0
+              ? "Select manager subtree(s) to assign"
+              : count === 1
+                ? "Assign to 1 selected subtree"
+                : `Assign to ${count} selected subtrees`;
+        } else {
+          addBtn.textContent =
+            count === 0
+              ? "Select people to assign"
+              : count === 1
+                ? "Assign to 1 selected person"
+                : `Assign to ${count} selected people`;
+        }
+        addBtn.disabled = count === 0;
+      };
+
+      const renderSelectedChips = () => {
+        clear(chipsWrap);
+        if (selectedMap.size === 0) {
+          chipsWrap.hidden = true;
+          updateSubmitButton();
+          return;
+        }
+        chipsWrap.hidden = false;
+        for (const [uid, person] of selectedMap.entries()) {
+          const removeBtn = el("button", {
+            type: "button",
+            class: "picker-chip-remove",
+            "aria-label": `Remove ${person.display_name || `Member #${uid}`}`,
+            text: "×",
+            onClick: () => {
+              selectedMap.delete(uid);
+              renderSelectedChips();
+              renderCandidates();
+            },
+          });
+          chipsWrap.appendChild(
+            el("span", { class: "picker-chip" }, [
+              el("span", { text: person.display_name || `Member #${uid}` }),
+              removeBtn,
+            ])
+          );
+        }
+        if (selectedMap.size > 1) {
+          chipsWrap.appendChild(
+            el("button", {
+              type: "button",
+              class: "picker-clear-btn",
+              text: "Clear all",
+              onClick: () => {
+                selectedMap.clear();
+                renderSelectedChips();
+                renderCandidates();
+              },
+            })
+          );
+        }
+        updateSubmitButton();
+      };
+
+      const toggleCandidate = (person) => {
+        const uid = Number(person.id);
+        const assignedSet = getAssignedSetForMode();
+        if (assignedSet.has(uid)) return;
+        if (selectedMap.has(uid)) {
+          selectedMap.delete(uid);
+        } else {
+          selectedMap.set(uid, person);
+        }
+        renderSelectedChips();
+        renderCandidates();
+      };
+
+      const applyLocalFilter = () => {
+        const q = searchInput.value.trim().toLowerCase();
+        if (!q) {
+          visibleCandidates = loadedCandidates.slice();
+        } else {
+          visibleCandidates = loadedCandidates.filter((p) => {
+            const hay = [p.display_name, p.job_title, p.email, p.manager_name]
+              .filter(Boolean)
+              .join(" ")
+              .toLowerCase();
+            return hay.includes(q);
+          });
+        }
+        if (highlightedIdx >= visibleCandidates.length) {
+          highlightedIdx = visibleCandidates.length - 1;
+        }
+      };
+
+      const renderCandidates = () => {
+        applyLocalFilter();
+        clear(listboxEl);
+        const mode = targetTypeSelect.value;
+        const assignedSet = getAssignedSetForMode();
+
+        if (isSearching && visibleCandidates.length === 0) {
+          pickerStatusEl.textContent = "Searching…";
+          listboxEl.appendChild(el("div", { class: "picker-empty muted-copy", text: "Loading…" }));
+          return;
+        }
+
+        if (visibleCandidates.length === 0) {
+          const hasQuery = searchInput.value.trim().length > 0;
+          pickerStatusEl.textContent = hasQuery ? "0 matches" : "No eligible targets found";
+          listboxEl.appendChild(
+            el("div", {
+              class: "picker-empty muted-copy",
+              text: hasQuery
+                ? "No matching people found. Try another name, title, email, or manager."
+                : mode === "subtree"
+                  ? "No managers with direct reports found in your scope."
+                  : "No eligible team members found in your scope.",
+            })
+          );
+          return;
+        }
+
+        const selectableCount = visibleCandidates.filter((p) => !assignedSet.has(Number(p.id))).length;
+        pickerStatusEl.textContent = `${visibleCandidates.length} shown · ${selectableCount} available${isSearching ? " (updating…)" : ""}`;
+
+        visibleCandidates.forEach((p, idx) => {
+          const uid = Number(p.id);
+          const alreadyAssigned = assignedSet.has(uid);
+          const isSelected = selectedMap.has(uid);
+          const isHighlighted = idx === highlightedIdx;
+
+          const checkbox = el("input", {
+            type: "checkbox",
+            class: "picker-option-check",
+            tabindex: "-1",
+            checked: alreadyAssigned || isSelected,
+            disabled: alreadyAssigned,
+          });
+          checkbox.checked = alreadyAssigned || isSelected;
+
+          const metaParts = [];
+          if (p.job_title) metaParts.push(p.job_title);
+          if (p.email) metaParts.push(p.email);
+          if (p.manager_name) metaParts.push(`Reports to ${p.manager_name}`);
+          if (mode === "subtree") {
+            const direct = Number(p.report_count || 0);
+            const total = Number(p.subtree_count || direct);
+            metaParts.push(
+              total > direct
+                ? `${total} in subtree (${direct} direct)`
+                : `${direct} direct report${direct === 1 ? "" : "s"}`
+            );
+          }
+
+          const row = el(
+            "div",
+            {
+              class: `picker-option${isSelected ? " is-selected" : ""}${alreadyAssigned ? " is-assigned" : ""}${isHighlighted ? " is-highlighted" : ""}`,
+              role: "option",
+              "aria-selected": String(isSelected || alreadyAssigned),
+              "aria-disabled": String(alreadyAssigned),
+              onClick: () => {
+                if (alreadyAssigned) return;
+                highlightedIdx = idx;
+                toggleCandidate(p);
+              },
+            },
+            [
+              checkbox,
+              el("div", { class: "picker-option-body" }, [
+                el("div", { class: "picker-option-name", text: p.display_name || `Member #${uid}` }),
+                metaParts.length > 0
+                  ? el("div", { class: "picker-option-meta muted-copy", text: metaParts.join(" · ") })
+                  : null,
+              ]),
+              alreadyAssigned
+                ? el("span", { class: "badge subtle", text: "Already assigned" })
+                : null,
+            ]
+          );
+          listboxEl.appendChild(row);
+          if (isHighlighted && typeof row.scrollIntoView === "function") {
+            row.scrollIntoView({ block: "nearest" });
+          }
+        });
+      };
+
+      const fetchCandidates = async (query) => {
+        if (!canTargetPeople || targetTypeSelect.value === "org") return;
+        const seq = ++searchRequestSeq;
+        isSearching = true;
+        renderCandidates();
+        try {
+          const res = await searchPeople({
+            scope: "subtree",
+            query: query || "",
+            limit: 100,
+            assignableOnly: true,
+            managersOnly: targetTypeSelect.value === "subtree",
+          });
+          if (seq !== searchRequestSeq) return;
+          loadedCandidates = Array.isArray(res && res.people) ? res.people : [];
+        } catch {
+          if (seq !== searchRequestSeq) return;
+        } finally {
+          if (seq === searchRequestSeq) {
+            isSearching = false;
+            renderCandidates();
+          }
+        }
+      };
+
+      const scheduleSearch = () => {
+        if (searchDebounceTimer) clearTimeout(searchDebounceTimer);
+        renderCandidates();
+        searchDebounceTimer = setTimeout(() => {
+          fetchCandidates(searchInput.value.trim());
+        }, 180);
+      };
+
+      const moveHighlight = (delta) => {
+        if (visibleCandidates.length === 0) return;
+        const assignedSet = getAssignedSetForMode();
+        const len = visibleCandidates.length;
+        let next = highlightedIdx;
+        for (let step = 0; step < len; step += 1) {
+          next = next < 0 ? (delta > 0 ? 0 : len - 1) : (next + delta + len) % len;
+          if (!assignedSet.has(Number(visibleCandidates[next].id))) {
+            highlightedIdx = next;
+            renderCandidates();
+            return;
+          }
+        }
+      };
+
+      const handlePickerKeydown = (evt) => {
+        if (evt.key === "ArrowDown") {
+          evt.preventDefault();
+          moveHighlight(1);
+        } else if (evt.key === "ArrowUp") {
+          evt.preventDefault();
+          moveHighlight(-1);
+        } else if (evt.key === "Enter" || (evt.key === " " && evt.target === listboxEl)) {
+          if (highlightedIdx >= 0 && visibleCandidates[highlightedIdx]) {
+            evt.preventDefault();
+            toggleCandidate(visibleCandidates[highlightedIdx]);
+          }
+        } else if (evt.key === "Escape") {
+          if (searchInput.value.trim()) {
+            evt.preventDefault();
+            evt.stopPropagation();
+            searchInput.value = "";
+            highlightedIdx = -1;
+            fetchCandidates("");
+          }
+        }
+      };
+
+      searchInput.addEventListener("input", scheduleSearch);
+      searchInput.addEventListener("keydown", handlePickerKeydown);
+      listboxEl.addEventListener("keydown", handlePickerKeydown);
+
+      const syncTargetMode = () => {
+        const mode = targetTypeSelect.value;
+        errEl.hidden = true;
+        selectedMap.clear();
+        highlightedIdx = -1;
+        searchInput.value = "";
+        pickerWrap.hidden = mode === "org";
+        if (mode === "subtree") {
+          searchInput.placeholder = "Filter managers by name, title, or email…";
+        } else {
+          searchInput.placeholder = "Filter by name, title, email, or manager…";
+        }
+        renderSelectedChips();
+        updateSubmitButton();
+        if (mode !== "org") {
+          loadedCandidates = [];
+          fetchCandidates("");
+        }
+      };
+
+      targetTypeSelect.addEventListener("change", syncTargetMode);
 
       const loadAssignments = async () => {
         clear(listWrap);
         listWrap.appendChild(el("p", { class: "muted-copy", text: "Loading assignments…" }));
         try {
-          const res = await fetchCurriculumAssignments(pack.id);
-          const rows = Array.isArray(res && res.assignments) ? res.assignments : [];
+          const res = await fetchCurriculumAssignments({ packId: pack.id });
+          const rows = (Array.isArray(res && res.assignments) ? res.assignments : []).filter(
+            (a) => !a.revoked_at
+          );
+          assignedOrg = false;
+          assignedUserIds = new Set();
+          assignedSubtreeIds = new Set();
+          for (const a of rows) {
+            if (a.target_type === "org") {
+              assignedOrg = true;
+            } else if (a.target_type === "user" && a.target_user_id != null) {
+              assignedUserIds.add(Number(a.target_user_id));
+              selectedMap.delete(Number(a.target_user_id));
+            } else if (a.target_type === "subtree" && a.target_user_id != null) {
+              assignedSubtreeIds.add(Number(a.target_user_id));
+              selectedMap.delete(Number(a.target_user_id));
+            }
+          }
+
           clear(listWrap);
           if (rows.length === 0) {
             listWrap.appendChild(
               el("p", {
                 class: "muted-copy",
-                text: "Not assigned yet. Add an organization, team subtree, or person assignment below.",
+                text: "Not assigned yet (0 active assignments). Choose an assignment target below.",
               })
             );
-            return;
+          } else {
+            rows.forEach((a) => {
+              const targetDesc =
+                a.target_type === "org"
+                  ? "Entire organization"
+                  : a.target_type === "subtree"
+                    ? `Subtree: ${a.target_user_name || `Member #${a.target_user_id}`}`
+                    : `Person: ${a.target_user_name || `Member #${a.target_user_id}`}`;
+              listWrap.appendChild(
+                el(
+                  "div",
+                  {
+                    class: "metro-list-item",
+                    style: { display: "flex", justifyContent: "space-between", alignItems: "center", gap: "10px" },
+                  },
+                  [
+                    el("div", {}, [
+                      el("strong", { text: targetDesc }),
+                      a.created_at
+                        ? el("div", {
+                            class: "muted-copy",
+                            style: { fontSize: "12px" },
+                            text: `Assigned ${formatDate(a.created_at)}`,
+                          })
+                        : null,
+                    ]),
+                    el("button", {
+                      type: "button",
+                      class: "metro-btn danger sm",
+                      text: "Remove",
+                      onClick: async (evt) => {
+                        const b = evt.currentTarget;
+                        b.disabled = true;
+                        try {
+                          await revokeCurriculumAssignment(a.id);
+                          showToast("Assignment removed.");
+                          await loadAssignments();
+                          if (typeof onChanged === "function") await onChanged();
+                        } catch (err) {
+                          b.disabled = false;
+                          showToast((err && err.message) || "Could not remove assignment.", "error");
+                        }
+                      },
+                    }),
+                  ]
+                )
+              );
+            });
           }
-          rows.forEach((a) => {
-            const targetDesc =
-              a.target_type === "org"
-                ? "Entire organization"
-                : a.target_type === "subtree"
-                  ? `Subtree: ${a.target_user_name || `Member #${a.target_user_id}`}`
-                  : `Person: ${a.target_user_name || `Member #${a.target_user_id}`}`;
-            listWrap.appendChild(
-              el(
-                "div",
-                {
-                  class: "metro-list-item",
-                  style: { display: "flex", justifyContent: "space-between", alignItems: "center", gap: "10px" },
-                },
-                [
-                  el("div", {}, [
-                    el("strong", { text: targetDesc }),
-                    a.created_at
-                      ? el("div", { class: "muted-copy", style: { fontSize: "12px" }, text: `Assigned ${formatDate(a.created_at)}` })
-                      : null,
-                  ]),
-                  el("button", {
-                    type: "button",
-                    class: "metro-btn danger sm",
-                    text: "Remove",
-                    onClick: async (evt) => {
-                      const b = evt.currentTarget;
-                      b.disabled = true;
-                      try {
-                        await revokeCurriculumAssignment(a.id);
-                        showToast("Assignment removed.");
-                        await loadAssignments();
-                        if (typeof onChanged === "function") await onChanged();
-                      } catch (err) {
-                        b.disabled = false;
-                        showToast((err && err.message) || "Could not remove assignment.", "error");
-                      }
-                    },
-                  }),
-                ]
-              )
-            );
-          });
+          renderSelectedChips();
+          renderCandidates();
+          updateSubmitButton();
         } catch (err) {
           clear(listWrap);
           listWrap.appendChild(
@@ -2622,52 +2900,64 @@ function openDbPackAssignmentsDialog(pack, onChanged) {
         }
       };
 
-      const addBtn = el("button", {
-        type: "button",
-        class: "metro-btn accent sm",
-        text: "+ Add assignment",
-        onClick: async () => {
-          if (addBtn.disabled) return;
-          errEl.hidden = true;
-          const targetType = targetTypeSelect.value;
-          const targetUserId = targetType === "org" ? null : Number(personSelect.value);
-          if (targetType !== "org" && (!Number.isFinite(targetUserId) || targetUserId <= 0)) {
-            errEl.textContent = "Select a person or team lead first.";
-            errEl.hidden = false;
-            return;
-          }
-          addBtn.disabled = true;
-          try {
+      addBtn.addEventListener("click", async () => {
+        if (addBtn.disabled) return;
+        errEl.hidden = true;
+        const targetType = targetTypeSelect.value;
+        const selectedIds = Array.from(selectedMap.keys());
+        if (targetType !== "org" && selectedIds.length === 0) {
+          errEl.textContent = "Select at least one person or manager subtree first.";
+          errEl.hidden = false;
+          return;
+        }
+        addBtn.disabled = true;
+        try {
+          if (targetType === "org") {
+            await createCurriculumAssignment({
+              packId: pack.id,
+              targetType: "org",
+            });
+            showToast("Assigned to entire organization.");
+          } else {
             await createCurriculumAssignment({
               packId: pack.id,
               targetType,
-              targetUserId,
+              targetUserIds: selectedIds,
             });
-            showToast("Assignment saved.");
-            await loadAssignments();
-            if (typeof onChanged === "function") await onChanged();
-          } catch (err) {
-            errEl.textContent = (err && err.message) || "Could not save assignment.";
-            errEl.hidden = false;
-          } finally {
-            addBtn.disabled = false;
+            const noun =
+              targetType === "subtree"
+                ? selectedIds.length === 1
+                  ? "manager subtree"
+                  : "manager subtrees"
+                : selectedIds.length === 1
+                  ? "person"
+                  : "people";
+            showToast(`Assigned to ${selectedIds.length} ${noun}.`);
           }
-        },
+          selectedMap.clear();
+          await loadAssignments();
+          if (typeof onChanged === "function") await onChanged();
+        } catch (err) {
+          errEl.textContent = (err && err.message) || "Could not save assignment.";
+          errEl.hidden = false;
+          updateSubmitButton();
+        }
       });
 
       body.appendChild(el("span", { class: "section-label", text: "Active assignments" }));
       body.appendChild(listWrap);
       body.appendChild(
-        el("div", { class: "form-grid", style: { marginTop: "12px" } }, [
-          el("div", { class: "field-group" }, [
-            el("label", { class: "field-label", text: "Assign to" }),
-            targetTypeSelect,
-          ]),
-          personField,
+        el("div", { class: "field-group", style: { marginTop: "12px" } }, [
+          el("label", { class: "field-label", text: "Assign to" }),
+          targetTypeSelect,
         ])
       );
+      body.appendChild(orgHintEl);
+      body.appendChild(pickerWrap);
       body.appendChild(errEl);
       body.appendChild(el("div", { class: "card-actions-row" }, [addBtn]));
+
+      syncTargetMode();
       loadAssignments();
     },
   });
@@ -2782,7 +3072,16 @@ export function renderDbPacksSection({ dbPacks = [], onRefresh } = {}) {
                 el("strong", { text: pack.name || pack.id }),
                 isIndiv
                   ? buildPrivateTrackChip({ label: "Individual" })
-                  : el("span", { class: "badge accent", text: "Shared DB" }),
+                  : el("span", { class: "badge accent", text: "DB Pack" }),
+                !isIndiv && pack.active_assignment_count != null
+                  ? el("span", {
+                      class: "badge subtle tabular",
+                      text:
+                        pack.active_assignment_count === 0
+                          ? "Unassigned"
+                          : `${pack.active_assignment_count} assigned`,
+                    })
+                  : null,
                 el("span", { class: "badge subtle tabular", text: `Rev ${rev}` }),
                 pack.disabled ? el("span", { class: "badge subtle", text: "Disabled" }) : null,
               ]),

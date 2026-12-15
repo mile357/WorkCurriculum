@@ -3627,6 +3627,138 @@ a {
 }
 
 /* ==========================================================================
+   Searchable Multi-Select Assignment Picker
+   ========================================================================== */
+
+.picker-chips-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.picker-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px 3px 10px;
+  border-radius: 999px;
+  background: var(--accent-soft, rgba(31, 138, 136, 0.14));
+  border: 1px solid var(--accent);
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.picker-chip-remove {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  font-size: 14px;
+  line-height: 1;
+  padding: 0 2px;
+  border-radius: 50%;
+}
+
+.picker-chip-remove:hover,
+.picker-chip-remove:focus-visible {
+  color: var(--text-primary);
+}
+
+.picker-clear-btn {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--accent-text, var(--accent));
+  cursor: pointer;
+  font-size: 12px;
+  padding: 2px 6px;
+  text-decoration: underline;
+}
+
+.picker-status {
+  font-size: 12px;
+  margin-top: 6px;
+}
+
+.picker-listbox {
+  margin-top: 4px;
+  max-height: 240px;
+  overflow-y: auto;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  background: var(--bg-canvas);
+}
+
+.picker-listbox:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.picker-option {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  cursor: pointer;
+  border-bottom: 1px solid var(--border-color);
+  transition: background-color 120ms ease;
+}
+
+.picker-option:last-child {
+  border-bottom: none;
+}
+
+.picker-option:hover,
+.picker-option.is-highlighted {
+  background: var(--bg-tile);
+}
+
+.picker-option.is-selected {
+  background: var(--accent-soft, rgba(31, 138, 136, 0.12));
+}
+
+.picker-option.is-assigned {
+  opacity: 0.72;
+  cursor: default;
+}
+
+.picker-option-check {
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  accent-color: var(--accent);
+  pointer-events: none;
+}
+
+.picker-option-body {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.picker-option-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.picker-option-meta {
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.picker-empty {
+  padding: 14px 12px;
+  font-size: 13px;
+  text-align: center;
+}
+
+/* ==========================================================================
    Responsive & Print
    ========================================================================== */
 

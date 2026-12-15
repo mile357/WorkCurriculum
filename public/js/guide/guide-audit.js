@@ -2,10 +2,10 @@
  * WorkCurriculum — Team: Direct-Manipulation Sign-Off Ledger & Inline Rollback
  */
 
-import { apiFetch } from "../api.js?v=46";
-import { formatAuthorityLabel, formatDate, formatLevel } from "../constants.js?v=46";
-import { appState, userDisplayName } from "../state.js?v=46";
-import { clear, confirmActionDialog, el, showToast } from "../ui-kit.js?v=46";
+import { apiFetch } from "../api.js?v=47";
+import { formatAuthorityLabel, formatDate, formatLevel } from "../constants.js?v=47";
+import { appState, userDisplayName } from "../state.js?v=47";
+import { clear, confirmActionDialog, el, showToast } from "../ui-kit.js?v=47";
 
 let auditLoadSeq = 0;
 

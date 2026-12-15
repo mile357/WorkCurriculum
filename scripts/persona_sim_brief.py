@@ -15,6 +15,8 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, List
 
+ROOT_DIR = Path(__file__).resolve().parent.parent
+
 
 def _is_empty_unlock_rule(rule: Any) -> bool:
     if rule is None:

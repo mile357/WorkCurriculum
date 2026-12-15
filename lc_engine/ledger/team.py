@@ -17,7 +17,7 @@ from lc_engine.ledger.standings import (
     get_learner_achieved_levels,
     get_learners_achieved_levels_batch,
 )
-from lc_engine.org import get_ancestor_ids, get_direct_reports, get_user_by_id
+from lc_engine.org import get_ancestor_ids, get_descendant_ids, get_direct_reports, get_user_by_id
 
 
 def build_team_view(
@@ -202,12 +202,15 @@ def search_people(
     skill_id: Optional[str] = None,
     catalog: Optional[Dict[str, Any]] = None,
     limit: int = 25,
+    managers_only: bool = False,
+    assignable_only: bool = False,
 ) -> List[Dict[str, Any]]:
     clean_scope = str(scope or "subtree").strip().lower()
     if clean_scope not in ("subtree", "mentors"):
         raise ValidationError("scope must be 'subtree' or 'mentors'.")
     q_lower = str(query or "").strip().lower()
-    safe_limit = max(1, min(int(limit or 25), 50))
+    max_limit = 50 if clean_scope == "mentors" else 200
+    safe_limit = max(1, min(int(limit or 25), max_limit))
     vid = int(viewer["id"])
 
     if clean_scope == "mentors":
@@ -267,7 +270,13 @@ def search_people(
         return results
 
     # scope == "subtree"
-    visible = authz.visible_subject_ids(conn, viewer)
+    if assignable_only:
+        if viewer.get("is_super_admin"):
+            visible = authz.visible_subject_ids(conn, viewer)
+        else:
+            visible = get_descendant_ids(conn, vid)
+    else:
+        visible = authz.visible_subject_ids(conn, viewer)
     if not visible:
         return []
     placeholders = ",".join("?" for _ in visible)
@@ -275,31 +284,69 @@ def search_people(
         rows = conn.execute(
             f"""
             SELECT u.id, u.display_name, u.email, u.job_title, u.manager_id,
+                   m.display_name AS manager_name,
                    (SELECT COUNT(*) FROM users r WHERE r.manager_id = u.id AND r.archived_at IS NULL) AS report_count
             FROM users u
+            LEFT JOIN users m ON m.id = u.manager_id AND m.archived_at IS NULL
             WHERE u.id IN ({placeholders}) AND u.archived_at IS NULL
             ORDER BY u.display_name COLLATE NOCASE ASC, u.id ASC
             """,
             tuple(sorted(visible)),
         ).fetchall()
 
+    # Compute total active subtree size (direct + indirect reports) within visible org in O(N)
+    children_by_mgr: Dict[int, List[int]] = defaultdict(list)
+    for r in rows:
+        mid = r["manager_id"]
+        if mid is not None:
+            children_by_mgr[int(mid)].append(int(r["id"]))
+
+    subtree_memo: Dict[int, int] = {}
+
+    def _subtree_size(uid: int) -> int:
+        if uid in subtree_memo:
+            return subtree_memo[uid]
+        seen_local: Set[int] = set()
+        stack = list(children_by_mgr.get(uid, ()))
+        while stack:
+            cur = stack.pop()
+            if cur == uid or cur in seen_local:
+                continue
+            seen_local.add(cur)
+            stack.extend(children_by_mgr.get(cur, ()))
+        subtree_memo[uid] = len(seen_local)
+        return len(seen_local)
+
     out: List[Dict[str, Any]] = []
     for r in rows:
+        rcount = int(r["report_count"] or 0)
+        if managers_only and rcount <= 0:
+            continue
+        mgr_name = str(r["manager_name"] or "")
         if q_lower:
             haystack = " ".join(
-                [str(r["display_name"] or ""), str(r["job_title"] or ""), str(r["email"] or "")]
+                [
+                    str(r["display_name"] or ""),
+                    str(r["job_title"] or ""),
+                    str(r["email"] or ""),
+                    mgr_name,
+                ]
             ).lower()
             if q_lower not in haystack:
                 continue
-        rcount = int(r["report_count"] or 0)
+        uid = int(r["id"])
+        scount = max(rcount, _subtree_size(uid))
         out.append(
             {
-                "id": r["id"],
+                "id": uid,
                 "display_name": r["display_name"],
+                "email": r["email"] or "",
                 "job_title": r["job_title"] or "",
                 "manager_id": r["manager_id"],
+                "manager_name": mgr_name,
                 "has_reports": rcount > 0,
                 "report_count": rcount,
+                "subtree_count": scount,
             }
         )
         if len(out) >= safe_limit:

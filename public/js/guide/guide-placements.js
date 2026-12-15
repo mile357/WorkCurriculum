@@ -2,14 +2,14 @@
  * WorkCurriculum — Team: Contextual Knowledge Check Review Modal
  */
 
-import { apiFetch } from "../api.js?v=46";
+import { apiFetch } from "../api.js?v=47";
 import {
   QUIZ_LEVELS,
   clampQuizLevel,
   formatDate,
   formatLevel,
-} from "../constants.js?v=46";
-import { clear, el, openDialogModal, showToast } from "../ui-kit.js?v=46";
+} from "../constants.js?v=47";
+import { clear, el, openDialogModal, showToast } from "../ui-kit.js?v=47";
 
 export function openPlacementReviewModal(submissions, { learnerName = "", onReviewed } = {}) {
   const queue = Array.isArray(submissions) ? [...submissions] : [];

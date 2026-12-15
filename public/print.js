@@ -9,7 +9,7 @@ import {
   isIndividualTrack,
   isSafeHttpsUrl,
   tierFallbackLabel,
-} from "./js/constants.js?v=46";
+} from "./js/constants.js?v=47";
 
 function escHtml(value) {
   return String(value == null ? "" : value)

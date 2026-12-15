@@ -21,11 +21,13 @@ if str(BUILDER_DIR) not in sys.path:
     sys.path.insert(0, str(BUILDER_DIR))
 
 import export_bundle  # noqa: E402
+import persona_sim_brief  # noqa: E402
 import validate  # noqa: E402
 
 EXAMPLE_PACK_DIR = BUILDER_DIR / "examples" / "incident-response-starter"
 TEMPLATES_DIR = BUILDER_DIR / "templates"
 SCHEMAS_DIR = BUILDER_DIR / "schemas"
+REVIEW_DIR = BUILDER_DIR / "review"
 
 
 class TestBuilderStandalone(unittest.TestCase):
@@ -340,6 +342,40 @@ class TestBuilderStandalone(unittest.TestCase):
         cat_long["skills"]["incident-triage.initial-alert-triage"]["work_context"] = ["x" * 241]
         errs_long = validate.validate_catalog(cat_long, strict=True)
         self.assertTrue(any("exceeds maximum length of 240 characters" in e for e in errs_long), errs_long)
+
+    def test_persona_sim_brief_and_review_kit_bundled(self) -> None:
+        self.assertTrue((REVIEW_DIR / "04-review-rubric.md").is_file())
+        self.assertTrue((REVIEW_DIR / "persona-simulation.md").is_file())
+
+        # Default (no-arg) invocation runs cleanly on examples/incident-response-starter
+        buf_default = io.StringIO()
+        with contextlib.redirect_stdout(buf_default):
+            rc_default = persona_sim_brief.main([])
+        self.assertEqual(rc_default, 0)
+        out_default = buf_default.getvalue()
+        self.assertIn("incident-response-starter", out_default)
+        self.assertIn("Day-1 Roots", out_default)
+        self.assertIn("Level 2.0 Knowledge Checks", out_default)
+
+        # Explicit --pack invocation
+        buf_pack = io.StringIO()
+        with contextlib.redirect_stdout(buf_pack):
+            rc_pack = persona_sim_brief.main(["--pack", str(EXAMPLE_PACK_DIR)])
+        self.assertEqual(rc_pack, 0)
+        self.assertIn("incident-triage.severity-classification", buf_pack.getvalue())
+
+        # --bundle invocation on an exported bundle JSON
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle_path = Path(tmp) / "starter-bundle.json"
+            rc_exp = export_bundle.main(
+                [str(EXAMPLE_PACK_DIR), "--scope", "shared_db", "--strict", "-o", str(bundle_path)]
+            )
+            self.assertEqual(rc_exp, 0)
+            buf_bundle = io.StringIO()
+            with contextlib.redirect_stdout(buf_bundle):
+                rc_bundle = persona_sim_brief.main(["--bundle", str(bundle_path)])
+            self.assertEqual(rc_bundle, 0)
+            self.assertIn("incident-response-starter", buf_bundle.getvalue())
 
 
 if __name__ == "__main__":

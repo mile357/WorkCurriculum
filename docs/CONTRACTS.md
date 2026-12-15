@@ -21,7 +21,7 @@
   - Auth verification (`/api/auth/login`, `/api/auth/mfa/verify`) enforces atomic pre-verify throttling persisted in SQLite (`auth_throttle`, surviving restarts, keyed by both `acct:<username>` and `ip:<client_ip>` using the rightmost `X-Forwarded-For` entry only when `TRUST_PROXY=1`), with escalating cooldown (`429 Too Many Requests` + `Retry-After`) and generic `401 Invalid credentials.` responses (zero account-existence oracle).
   - All `/api/*` responses MUST include `Cache-Control: no-store`.
   - Container hardening (`Dockerfile`, `docker-compose.yml`, `docs/DEPLOYMENT.md`): pinned `python:3.12.8-slim-bookworm`, deterministic non-root UID/GID `10001:10001`, `read_only: true`, `tmpfs: /tmp:rw,noexec,nosuid,size=64m`, `cap_drop: [ALL]`, `no-new-privileges:true`, loopback-only `127.0.0.1:8080:8080`, Docker `secrets` for `/run/secrets/wc_db_key` & `/run/secrets/wc_backup_key`.
-  - All static asset references (`styles.css`, `tree.css`, `app.js`, `js/*.js`, `js/guide/*.js`, `tree.js`, `print.js`, `badges.js`, `theme-boot.js`, `theme-engine.js`, `manifest.webmanifest`) use `?v=46` matching `ASSET_VERSION = "46"` in `public/theme-engine.js`.
+  - All static asset references (`styles.css`, `tree.css`, `app.js`, `js/*.js`, `js/guide/*.js`, `tree.js`, `print.js`, `badges.js`, `theme-boot.js`, `theme-engine.js`, `manifest.webmanifest`) use `?v=47` matching `ASSET_VERSION = "47"` in `public/theme-engine.js`.
 - **Bounded Invalidation-Safe Performance Cache (`lc_engine/perf_cache.py`)**: Per-DB-identity bounded LRU caches for base filesystem catalogs (`64`), subject-scoped catalogs (`512`), and pure graph evaluations (`1024`), with fresh copy materialization (`TrackedCatalogDict` + `MappingProxyType` metadata), batched endorsement/active-skill lookups, and explicit generation-counter invalidation across every catalog/org/endorsement mutation. Verified at **300 users × 150-skill `CyberCurriculum` under SQLCipher AES-256** (`GET /api/state` p95 ≈ 25 ms, `GET /api/team` p95 ≈ 86 ms, mentor search p95 ≈ 8 ms — all well under the 250 ms target).
 - **Target Form Factors**: Personal desktop/laptop browsers (employees picking their next skill, or a manager sitting alongside a report) and printed offline 1-on-1 / desk-side skill sheets (`public/print.js`).
 
@@ -581,7 +581,7 @@ curriculum_assignments (
 
 ## 8. REST API Contract (`server.py` — Milestones 2–4)
 
-All endpoints return JSON with `Cache-Control: no-store`. Errors return `{"error": "<message>"}` with appropriate HTTP status (`400`, `401`, `403`, `404`, `409`, `429`).
+All endpoints return JSON with `Cache-Control: no-store` and use **`snake_case`** as the canonical HTTP JSON & query-parameter wire contract (matching SQLite columns, Python domain models, and pack JSON schemas 1:1; frontend helpers in `public/js/api.js` normalize JS `camelCase` option objects at the client boundary). Errors return `{"error": "<message>"}` with appropriate HTTP status (`400`, `401`, `403`, `404`, `409`, `429`).
 
 ### Health, Auth & Account Security
 - `GET /api/health` → lightweight liveness/DB check (`{"ok": true}`)
@@ -610,7 +610,7 @@ All endpoints return JSON with `Cache-Control: no-store`. Errors return `{"error
   - `ring_breadth`, `ring_breadth_by_tree`, `active_skill_ids`, `visible_tree_ids`, `trees`, `domains` (incl. `unlock_rules`), `celebrations`
   - `skills`: each skill includes `approval: {"viewer_can_approve": bool, "viewer_max_level": 4.0|3.0|null, "chips": [{"id", "name", "relation": "line"|"mentor"}], "pending_request": {"id", "target_level", "approver_id", "approver_name", "created_at"} | null}` and `endorsements: [{"id","level","approver_id","approver_name","approver_authority","created_at"}]` (`approver_name = "Former member"` when `approver_id IS NULL`). *(No org-wide `eligible_approvers_by_skill`.)*
 - `GET /api/team?root=<user_id>` → lightweight one-level subtree view (`authz` checks `root in visible_subject_ids(viewer)`): returns `{root, breadcrumbs, members: [{id, display_name, job_title, is_super_admin, can_author_curricula, has_reports, report_count, focus: [{skill_id, name, effective_level}], pending_requests_for_viewer: [...], pending_placements_count}], incoming_peer_requests: [...]}`. *(Zero mastery counts, zero `last_activity`.)*
-- `GET /api/people/search?q=<query>&scope=<subtree|mentors>&skill_id=<optional>` → `scope=subtree` searches within `visible_subject_ids(viewer)`; `scope=mentors&skill_id=<id>` returns names/IDs of opted-in `4.0` peers on `skill_id` (never self).
+- `GET /api/people/search?q=<query>&scope=<subtree|mentors>&skill_id=<optional>&limit=<optional>&managers_only=<0|1>&assignable_only=<0|1>` → `scope=subtree` searches within `visible_subject_ids(viewer)` (or strictly assignable targets when `assignable_only=1`, capped at `limit <= 200`, returning `display_name`, `email`, `job_title`, `manager_id`, `manager_name`, `has_reports`, `report_count`, `subtree_count`; `managers_only=1` filters to managers with direct reports); `scope=mentors&skill_id=<id>` returns names/IDs of opted-in `4.0` peers on `skill_id` (never self).
 - `POST /api/active-skills/toggle` `{skill_id}` → toggles pinned focus for current user.
 - `PUT /api/me/trees` `{tree_id, visible, learner_id?}` → non-destructively toggles visible tree (`learner_id` requires `is_self` or `can_endorse`/Super Admin).
 - `POST /api/me/celebrations/ack` `{scope: "home"|"map"|"both", source_skill_ids?}` → advances celebration watermark for current user.
@@ -656,9 +656,11 @@ All endpoints return JSON with `Cache-Control: no-store`. Errors return `{"error
   - `DELETE /api/curricula/db-packs/<pack_id>` `{expected_revision}` (or `?expected_revision=` / `If-Match`) → deletes pack (`409` on mismatch).
   - `PUT /api/curricula/db-packs/<pack_id>/entities` `{expected_revision, entity_type, entity_id, payload, disabled?}` → validates entity schema/DAG/cycles/SVG depth/collisions, upserts, bumps `revision`.
   - `POST /api/curricula/db-packs/clone-skill` `{owner_user_id, source_skill_id, pack_id?, expected_revision?, overrides?}` → clones a shared skill into an immutable `ind-u<owner_id>-*` skill (`peer_mentorable: false`) without mutating the source skill.
-  - `GET/POST /api/curricula/assignments`, `DELETE /api/curricula/assignments/<id>` → manage `org`, `user`, and `subtree` pack assignments.
-  - `POST /api/curricula/import` `{bundle: {pack, domains, skills, quizzes?, icons?}, scope?, owner_user_id?, commit?, expected_revision?, assign_to?}` → full schema/DAG/SVG/collision validate+preview (`commit: false` makes zero DB writes; `commit: true` commits atomically or fails `400`/`409` and logs `curriculum_pack_imported`).
-- **Standalone Authoring Kit (`builder/`)**: Zero-dependency Python 3 stdlib kit (`builder/validate.py`, `builder/export_bundle.py`, Draft 2020-12 JSON schemas, templates, `AGENT_PROMPT.md`, and `builder/examples/incident-response-starter/`) exportable directly to `mile357/WorkCurriculumBuilder`.
+  - `GET /api/curricula/assignments?pack_id=<optional>&include_revoked=<0|1>` → authz-filtered list of active assignments (excludes revoked rows by default; includes `target_user_name`).
+  - `POST /api/curricula/assignments` `{pack_id, target_type, target_user_id? | target_user_ids?}` → creates single or atomic idempotent batch `org`/`user`/`subtree` assignments (`201`, returns `{"assignments": [...]}` plus `"assignment"` for single-target requests).
+  - `DELETE /api/curricula/assignments/<id>` → revokes an assignment.
+  - `POST /api/curricula/import` `{bundle: {pack, domains, skills, quizzes?, icons?}, scope?, owner_user_id?, commit?, expected_revision?, assign_to?}` → full schema/DAG/SVG/collision validate+preview (`commit: false` makes zero DB writes; `commit: true` commits atomically with `assign_to` defaulting to `"none"` for reusable `shared_db` packs or fails `400`/`409` and logs `curriculum_pack_imported`).
+- **Standalone Authoring Kit (`builder/`)**: Zero-dependency Python 3 stdlib kit (`builder/validate.py`, `builder/export_bundle.py`, `builder/persona_sim_brief.py`, `builder/review/04-review-rubric.md`, `builder/review/persona-simulation.md`, Draft 2020-12 JSON schemas, templates, `AGENT_PROMPT.md`, and `builder/examples/incident-response-starter/`) exportable directly to `mile357/WorkCurriculumBuilder`.
 
 ---
 

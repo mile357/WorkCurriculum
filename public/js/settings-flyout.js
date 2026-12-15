@@ -9,17 +9,17 @@ import {
   getEffectiveThemeAccent,
   getEffectiveThemeMode,
   getThemeAccents,
-} from "../theme-engine.js?v=46";
-import { apiFetch } from "./api.js?v=46";
+} from "../theme-engine.js?v=47";
+import { apiFetch } from "./api.js?v=47";
 import {
   appHooks,
   appState,
   isSuperAdmin,
   registerSessionResetHook,
   userDisplayName,
-} from "./state.js?v=46";
-import { openHelpModal, openTourModal } from "./tour-and-help.js?v=46";
-import { clear, el, showToast } from "./ui-kit.js?v=46";
+} from "./state.js?v=47";
+import { openHelpModal, openTourModal } from "./tour-and-help.js?v=47";
+import { clear, el, showToast } from "./ui-kit.js?v=47";
 
 let totpSetupState = null; // { secret, otpauth_uri, qr_rows?, recovery_codes? } | null
 

@@ -181,11 +181,14 @@ def _serialize_entity_row(row: sqlite3.Row) -> Dict[str, Any]:
 
 
 def _serialize_assignment_row(row: sqlite3.Row) -> Dict[str, Any]:
+    keys = row.keys()
+    target_user_name = row["target_user_name"] if "target_user_name" in keys else None
     return {
         "id": int(row["id"]),
         "pack_id": row["pack_id"],
         "target_type": row["target_type"],
         "target_user_id": row["target_user_id"],
+        "target_user_name": target_user_name,
         "assigned_by": row["assigned_by"],
         "created_at": row["created_at"],
         "revoked_at": row["revoked_at"],
@@ -773,7 +776,12 @@ def list_db_packs(
 
     with DB_LOCK:
         rows = conn.execute(
-            "SELECT * FROM db_packs ORDER BY scope ASC, pack_id ASC"
+            """
+            SELECT p.*, ou.display_name AS owner_name
+            FROM db_packs p
+            LEFT JOIN users ou ON ou.id = p.owner_user_id
+            ORDER BY p.scope ASC, p.pack_id ASC
+            """
         ).fetchall()
         ent_counts_rows = conn.execute(
             """
@@ -782,10 +790,24 @@ def list_db_packs(
             GROUP BY pack_id, entity_type
             """
         ).fetchall()
+        active_assign_rows = conn.execute(
+            """
+            SELECT a.*, tu.display_name AS target_user_name
+            FROM curriculum_assignments a
+            LEFT JOIN users tu ON tu.id = a.target_user_id
+            WHERE a.revoked_at IS NULL
+            ORDER BY a.id ASC
+            """
+        ).fetchall()
 
     counts_by_pack: Dict[str, Dict[str, int]] = {}
     for cr in ent_counts_rows:
         counts_by_pack.setdefault(str(cr["pack_id"]), {})[str(cr["entity_type"])] = int(cr["cnt"])
+
+    visible_assign_counts: Dict[str, int] = {}
+    for va in _filter_visible_assignments(conn, viewer, active_assign_rows):
+        pid_key = str(va["pack_id"])
+        visible_assign_counts[pid_key] = visible_assign_counts.get(pid_key, 0) + 1
 
     out: List[Dict[str, Any]] = []
     for row in rows:
@@ -806,11 +828,14 @@ def list_db_packs(
                 continue
 
         item = _serialize_pack_row(row)
+        if row["owner_name"] is not None:
+            item["owner_name"] = row["owner_name"]
         c = counts_by_pack.get(row["pack_id"], {})
         item["domain_count"] = c.get("domain", 0)
         item["skill_count"] = c.get("skill", 0)
         item["quiz_count"] = c.get("quiz", 0)
         item["icon_count"] = c.get("icon", 0)
+        item["active_assignment_count"] = visible_assign_counts.get(row["pack_id"], 0)
         out.append(item)
     return out
 
@@ -855,9 +880,11 @@ def get_db_pack(
         ).fetchall()
         assign_rows = conn.execute(
             """
-            SELECT * FROM curriculum_assignments
-            WHERE pack_id = ?
-            ORDER BY id ASC
+            SELECT a.*, tu.display_name AS target_user_name
+            FROM curriculum_assignments a
+            LEFT JOIN users tu ON tu.id = a.target_user_id
+            WHERE a.pack_id = ? AND a.revoked_at IS NULL
+            ORDER BY a.id ASC
             """,
             (pid,),
         ).fetchall()
@@ -1811,6 +1838,7 @@ def list_assignments(
     conn: sqlite3.Connection,
     viewer: Mapping[str, Any],
     pack_id: Optional[str] = None,
+    include_revoked: bool = False,
 ) -> List[Dict[str, Any]]:
     if not authz._is_active_user(viewer):
         raise ForbiddenError("Authentication required.")
@@ -1830,13 +1858,16 @@ def list_assignments(
         return []
 
     placeholders = ",".join("?" for _ in target_pack_ids)
+    revoked_clause = "" if include_revoked else "AND a.revoked_at IS NULL"
     with DB_LOCK:
         rows = conn.execute(
             f"""
-            SELECT a.*, p.scope AS pack_scope, p.owner_user_id AS pack_owner_user_id
+            SELECT a.*, p.scope AS pack_scope, p.owner_user_id AS pack_owner_user_id,
+                   tu.display_name AS target_user_name
             FROM curriculum_assignments a
             JOIN db_packs p ON p.pack_id = a.pack_id
-            WHERE a.pack_id IN ({placeholders})
+            LEFT JOIN users tu ON tu.id = a.target_user_id
+            WHERE a.pack_id IN ({placeholders}) {revoked_clause}
             ORDER BY a.id ASC
             """,
             tuple(target_pack_ids),
@@ -1887,11 +1918,13 @@ def create_assignment(
 
         existing = conn.execute(
             """
-            SELECT * FROM curriculum_assignments
-            WHERE pack_id = ? AND target_type = ?
-              AND ((target_user_id IS NULL AND ? IS NULL) OR target_user_id = ?)
-              AND revoked_at IS NULL
-            ORDER BY id DESC LIMIT 1
+            SELECT a.*, tu.display_name AS target_user_name
+            FROM curriculum_assignments a
+            LEFT JOIN users tu ON tu.id = a.target_user_id
+            WHERE a.pack_id = ? AND a.target_type = ?
+              AND ((a.target_user_id IS NULL AND ? IS NULL) OR a.target_user_id = ?)
+              AND a.revoked_at IS NULL
+            ORDER BY a.id DESC LIMIT 1
             """,
             (pid, ttype, tuid, tuid),
         ).fetchone()
@@ -1916,11 +1949,120 @@ def create_assignment(
                 meta={"assignment_id": aid, "pack_id": pid, "target_type": ttype},
             )
             row = conn.execute(
-                "SELECT * FROM curriculum_assignments WHERE id = ?", (aid,)
+                """
+                SELECT a.*, tu.display_name AS target_user_name
+                FROM curriculum_assignments a
+                LEFT JOIN users tu ON tu.id = a.target_user_id
+                WHERE a.id = ?
+                """,
+                (aid,),
             ).fetchone()
 
     perf_cache.bump_catalog(conn)
     return _serialize_assignment_row(row)
+
+
+def create_assignments_batch(
+    conn: sqlite3.Connection,
+    actor: Mapping[str, Any],
+    pack_id: str,
+    target_type: str,
+    target_user_ids: Any,
+) -> List[Dict[str, Any]]:
+    """Atomically and idempotently assign `pack_id` to multiple `user` or `subtree` targets."""
+    pid = str(pack_id or "").strip()
+    ttype = str(target_type or "").strip()
+    if not pid:
+        raise ValidationError("pack_id is required.")
+    if ttype not in ("user", "subtree"):
+        raise ValidationError("target_user_ids is only supported when target_type is 'user' or 'subtree'.")
+    if not isinstance(target_user_ids, list) or len(target_user_ids) == 0:
+        raise ValidationError("target_user_ids must be a non-empty list of user IDs.")
+    if len(target_user_ids) > 500:
+        raise ValidationError("target_user_ids cannot exceed 500 targets per request.")
+
+    deduped_ids: List[int] = []
+    seen: Set[int] = set()
+    for raw_uid in target_user_ids:
+        uid = _parse_optional_int(raw_uid, "target_user_ids")
+        if uid is None or uid <= 0:
+            raise ValidationError("Each entry in target_user_ids must be a positive integer.")
+        if uid not in seen:
+            seen.add(uid)
+            deduped_ids.append(uid)
+
+    # Enforce authz for ALL targets BEFORE revealing pack existence
+    for uid in deduped_ids:
+        if not authz.can_assign_pack(conn, actor, ttype, uid):
+            raise ForbiddenError("You do not have permission to assign this curriculum pack to one or more selected targets.")
+
+    now = utc_now_iso()
+    actor_id = int(actor["id"])
+    is_super = bool(actor.get("is_super_admin"))
+    results: List[Dict[str, Any]] = []
+    created_any = False
+
+    with DB_LOCK:
+        prow = conn.execute("SELECT * FROM db_packs WHERE pack_id = ?", (pid,)).fetchone()
+        if prow is None:
+            if not is_super and pid.startswith("ind-"):
+                raise ForbiddenError(_IND_PACK_FORBIDDEN_MSG)
+            raise NotFoundError(f"DB pack '{pid}' not found.")
+
+        if str(prow["scope"]) == "individual":
+            if ttype != "user" or any(uid != prow["owner_user_id"] for uid in deduped_ids):
+                if not is_super:
+                    raise ForbiddenError(_IND_PACK_FORBIDDEN_MSG)
+                raise ForbiddenError("Individual packs can only be assigned to their owner.")
+
+        with conn:
+            for uid in deduped_ids:
+                existing = conn.execute(
+                    """
+                    SELECT a.*, tu.display_name AS target_user_name
+                    FROM curriculum_assignments a
+                    LEFT JOIN users tu ON tu.id = a.target_user_id
+                    WHERE a.pack_id = ? AND a.target_type = ?
+                      AND a.target_user_id = ? AND a.revoked_at IS NULL
+                    ORDER BY a.id DESC LIMIT 1
+                    """,
+                    (pid, ttype, uid),
+                ).fetchone()
+                if existing is not None:
+                    results.append(_serialize_assignment_row(existing))
+                    continue
+
+                cur = conn.execute(
+                    """
+                    INSERT INTO curriculum_assignments
+                      (pack_id, target_type, target_user_id, assigned_by, created_at, revoked_at)
+                    VALUES (?, ?, ?, ?, ?, NULL)
+                    """,
+                    (pid, ttype, uid, actor_id, now),
+                )
+                aid = int(cur.lastrowid)
+                created_any = True
+                record_security_event(
+                    conn,
+                    "curriculum_assignment_created",
+                    actor_id=actor_id,
+                    subject_id=uid,
+                    meta={"assignment_id": aid, "pack_id": pid, "target_type": ttype},
+                )
+                row = conn.execute(
+                    """
+                    SELECT a.*, tu.display_name AS target_user_name
+                    FROM curriculum_assignments a
+                    LEFT JOIN users tu ON tu.id = a.target_user_id
+                    WHERE a.id = ?
+                    """,
+                    (aid,),
+                ).fetchone()
+                results.append(_serialize_assignment_row(row))
+
+    if created_any:
+        perf_cache.bump_catalog(conn)
+    return results
 
 
 def revoke_assignment(
@@ -1960,7 +2102,13 @@ def revoke_assignment(
                 meta={"assignment_id": aid, "pack_id": row["pack_id"]},
             )
             updated = conn.execute(
-                "SELECT * FROM curriculum_assignments WHERE id = ?", (aid,)
+                """
+                SELECT a.*, tu.display_name AS target_user_name
+                FROM curriculum_assignments a
+                LEFT JOIN users tu ON tu.id = a.target_user_id
+                WHERE a.id = ?
+                """,
+                (aid,),
             ).fetchone()
 
     perf_cache.bump_catalog(conn)

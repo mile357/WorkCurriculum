@@ -6,23 +6,23 @@ import {
   THEME_CACHE_KEY,
   applyThemeAndAccent,
   discoverAndLoadThemes,
-} from "./theme-engine.js?v=46";
-import { createSkillTree } from "./tree.js?v=46";
-import { setCustomIcons } from "./badges.js?v=46";
-import { renderGuideHub } from "./js/guide/guide-hub.js?v=46";
-import { apiFetch, setSessionExpiredHandler } from "./js/api.js?v=46";
-import { renderLoginView, renderMustChangePasswordView, renderSetupView } from "./js/auth-views.js?v=46";
+} from "./theme-engine.js?v=47";
+import { createSkillTree } from "./tree.js?v=47";
+import { setCustomIcons } from "./badges.js?v=47";
+import { renderGuideHub } from "./js/guide/guide-hub.js?v=47";
+import { apiFetch, setSessionExpiredHandler } from "./js/api.js?v=47";
+import { renderLoginView, renderMustChangePasswordView, renderSetupView } from "./js/auth-views.js?v=47";
 import {
   acknowledgeCelebrations,
   renderHomeView,
   toggleActiveSkill,
-} from "./js/home-view.js?v=46";
-import { openDomainModal, openSkillModal } from "./js/modals.js?v=46";
-import { openQuizModal } from "./js/quiz-modal.js?v=46";
+} from "./js/home-view.js?v=47";
+import { openDomainModal, openSkillModal } from "./js/modals.js?v=47";
+import { openQuizModal } from "./js/quiz-modal.js?v=47";
 import {
   closeSettingsFlyout,
   openSettingsFlyout,
-} from "./js/settings-flyout.js?v=46";
+} from "./js/settings-flyout.js?v=47";
 import {
   appState,
   canAuthorCurricula,
@@ -36,8 +36,8 @@ import {
   resetSessionState,
   syncThemeFromUser,
   userDisplayName,
-} from "./js/state.js?v=46";
-import { maybeLaunchFirstTimeTour } from "./js/tour-and-help.js?v=46";
+} from "./js/state.js?v=47";
+import { maybeLaunchFirstTimeTour } from "./js/tour-and-help.js?v=47";
 import {
   buildViewingBanner,
   clear,
@@ -46,7 +46,7 @@ import {
   modalStack,
   openDialogModal,
   showToast,
-} from "./js/ui-kit.js?v=46";
+} from "./js/ui-kit.js?v=47";
 
 // ============================================================================
 // Learner State & Tree Lifecycle

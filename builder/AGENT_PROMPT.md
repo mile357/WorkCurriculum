@@ -69,18 +69,35 @@ Follow the JSON Schemas in `schemas/` (`pack.schema.json`, `domain.schema.json`,
 - Set `"partial_coverage": true` if covering only a subset of domain skills (otherwise cover 100% of domain skills).
 - For every covered skill: **3–4 questions** (4 required if `scale["2.0"].criteria` has 4 bullets), covering **every** `criterion_index` (`0..k-1`), 3–4 plausible non-unsure options of comparable length (exactly 1 `"correct": true`) + exactly 1 `"is_unsure": true` option (`"I'm not sure yet"`), a concise 1-sentence `explanation`, and `"critical_safety": true` on high-risk operational/security rules (caps missed skill at `1.0`).
 
-### 4. Required Verification & Export Commands
+### 4. Required Verification, Human-Centered Quality Gate & Export
 
-After creating or editing pack files, run:
+After creating or editing pack files, run these **two** gates before handing off the bundle:
+
+#### Step A — Automated Schema, DAG & Method I Validation
+```bash
+python3 validate.py <pack-dir> --strict
+```
+Fix every single error reported by `validate.py --strict` until it exits with **0 errors**.
+
+#### Step B — 4-Lens Review Panel & 5-Persona Fresh Eyes Simulation
+Automated linting catches syntax and banned words, while human-centered review catches multidimensional skills, unlock bottlenecks, obvious quiz distractors, and real-world onboarding friction:
 
 ```bash
-# Shared team / org pack
-python3 validate.py <pack-dir> --strict
+# Generate a compact, secret-free Markdown dossier of the pack:
+python3 persona_sim_brief.py --pack <pack-dir>
+```
+
+1. **4-Lens Curriculum Design Review Panel**: Score the dossier against [`review/04-review-rubric.md`](review/04-review-rubric.md) across Marzano Rigor, Gordon L.E.T., Adult Learning / EPAs, and BJ Fogg Behavior Design.
+2. **5-Persona Fresh Eyes Simulation**: Follow [`review/persona-simulation.md`](review/persona-simulation.md) — evaluate the dossier from all 5 adversarial personas (Day-1 New Hire, Skeptical Senior Engineer, Time-Crunched Manager, Compliance/PIP-Minded Director, and Neurodivergent/Accessibility-First IC) and resolve every **P1** clarity, safety, unlock-bottleneck, or Method I finding.
+3. Re-run `python3 validate.py <pack-dir> --strict` after applying revisions.
+
+#### Step C — Export the Importable JSON Bundle
+```bash
+# Reusable DB pack (recommended default — assign to individuals, subtrees, or the org after import)
 python3 export_bundle.py <pack-dir> --scope shared_db --strict -o <pack-id>-bundle.json
 
-# Or individual track for user ID <uid> (pack ID must start with ind-u<uid>-)
-python3 validate.py <pack-dir> --strict
+# Or private individual track for user ID <uid> (pack ID must start with ind-u<uid>-)
 python3 export_bundle.py <pack-dir> --scope individual --owner-user-id <uid> --strict -o <pack-id>-bundle.json
 ```
 
-Fix every single error reported by `validate.py --strict` before presenting your work, and tell the user the exact exported `*-bundle.json` path ready to upload in WorkCurriculum (**Team → Curriculum & Sync → Encrypted DB Packs & Bundle Import**, or directly from a report's card on **Team → My team** for an individual track).
+Tell the user the exact exported `*-bundle.json` path ready to upload in WorkCurriculum (**Team → Curriculum & Sync → Encrypted DB Packs & Bundle Import**, where new packs are stored unassigned until explicitly assigned to specific people, manager subtrees, or the entire organization — or directly from a report's card on **Team → My team** for a private individual track).

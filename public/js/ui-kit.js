@@ -2,7 +2,7 @@
  * WorkCurriculum — DOM Primitives, Modals, Confirmation Dialogs & Shared UI Components
  */
 
-import { registerSessionResetHook } from "./state.js?v=46";
+import { registerSessionResetHook } from "./state.js?v=47";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 

@@ -138,17 +138,36 @@ export async function cloneSkillToIndividual(opts = {}) {
 }
 
 export async function fetchCurriculumAssignments(opts = {}) {
+  const normalized =
+    typeof opts === "string" ? { packId: opts } : opts && typeof opts === "object" ? opts : {};
   const params = new URLSearchParams();
-  const packId = opts.packId ?? opts.pack_id;
+  const packId = normalized.packId ?? normalized.pack_id;
+  const includeRevoked = normalized.includeRevoked ?? normalized.include_revoked;
   if (packId) params.set("pack_id", String(packId));
+  if (includeRevoked) params.set("include_revoked", "1");
   const qs = params.toString();
   return apiFetch(`/api/curricula/assignments${qs ? `?${qs}` : ""}`);
 }
 
 export async function createCurriculumAssignment(payload = {}) {
+  const src = payload && typeof payload === "object" ? payload : {};
+  const packId = src.packId ?? src.pack_id ?? "";
+  const targetType = src.targetType ?? src.target_type ?? "";
+  const targetUserId = src.targetUserId ?? src.target_user_id;
+  const targetUserIds = src.targetUserIds ?? src.target_user_ids;
+
+  const body = {
+    pack_id: String(packId),
+    target_type: String(targetType),
+  };
+  if (Array.isArray(targetUserIds)) {
+    body.target_user_ids = targetUserIds.map((id) => Number(id));
+  } else if (targetUserId != null && targetUserId !== "") {
+    body.target_user_id = Number(targetUserId);
+  }
   return apiFetch("/api/curricula/assignments", {
     method: "POST",
-    body: payload,
+    body,
   });
 }
 
@@ -156,4 +175,22 @@ export async function revokeCurriculumAssignment(assignmentId) {
   return apiFetch(`/api/curricula/assignments/${encodeURIComponent(assignmentId)}`, {
     method: "DELETE",
   });
+}
+
+export async function searchPeople(opts = {}) {
+  const src = opts && typeof opts === "object" ? opts : {};
+  const params = new URLSearchParams();
+  const scope = src.scope || "subtree";
+  const query = src.q ?? src.query ?? "";
+  const skillId = src.skillId ?? src.skill_id;
+  const limit = src.limit;
+  const managersOnly = src.managersOnly ?? src.managers_only;
+  const assignableOnly = src.assignableOnly ?? src.assignable_only;
+  params.set("scope", String(scope));
+  params.set("q", String(query));
+  if (skillId) params.set("skill_id", String(skillId));
+  if (limit != null && limit !== "") params.set("limit", String(Number(limit)));
+  if (managersOnly) params.set("managers_only", "1");
+  if (assignableOnly) params.set("assignable_only", "1");
+  return apiFetch(`/api/people/search?${params.toString()}`);
 }

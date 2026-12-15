@@ -2,9 +2,9 @@
  * WorkCurriculum — Domain, Skill Detail & Capability-Driven Sign-Off Modals
  */
 
-import { createBadgeSvg, formatBadgeTitle } from "../badges.js?v=46";
-import { printProficiencyScale } from "../print.js?v=46";
-import { apiFetch, cloneSkillToIndividual } from "./api.js?v=46";
+import { createBadgeSvg, formatBadgeTitle } from "../badges.js?v=47";
+import { printProficiencyScale } from "../print.js?v=47";
+import { apiFetch, cloneSkillToIndividual } from "./api.js?v=47";
 import {
   LEVELS_ALL,
   SKILL_TYPE_CHIP_LABELS,
@@ -18,9 +18,9 @@ import {
   isIndividualTrack,
   isSafeHttpsUrl,
   tierFallbackLabel,
-} from "./constants.js?v=46";
-import { renderHomeView, showShineToast, toggleActiveSkill } from "./home-view.js?v=46";
-import { openQuizModal } from "./quiz-modal.js?v=46";
+} from "./constants.js?v=47";
+import { renderHomeView, showShineToast, toggleActiveSkill } from "./home-view.js?v=47";
+import { openQuizModal } from "./quiz-modal.js?v=47";
 import {
   appHooks,
   appState,
@@ -29,7 +29,7 @@ import {
   getSkillById,
   isViewingOwnLearnerState,
   userDisplayName,
-} from "./state.js?v=46";
+} from "./state.js?v=47";
 import {
   buildCalmCheckTip,
   buildPrivateTrackChip,
@@ -40,7 +40,7 @@ import {
   openDialogModal,
   openModal,
   showToast,
-} from "./ui-kit.js?v=46";
+} from "./ui-kit.js?v=47";
 
 function approverRelationLabel(relation) {
   const rel = String(relation || "").toLowerCase();

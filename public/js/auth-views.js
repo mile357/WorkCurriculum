@@ -2,9 +2,9 @@
  * WorkCurriculum — First-Run Setup, Enterprise SSO (Entra / Google / OIDC), Local Password & TOTP Sign-In
  */
 
-import { apiFetch } from "./api.js?v=46";
-import { appHooks, appState, syncThemeFromUser, userDisplayName } from "./state.js?v=46";
-import { clear, el, showToast } from "./ui-kit.js?v=46";
+import { apiFetch } from "./api.js?v=47";
+import { appHooks, appState, syncThemeFromUser, userDisplayName } from "./state.js?v=47";
+import { clear, el, showToast } from "./ui-kit.js?v=47";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
